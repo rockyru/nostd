@@ -1,15 +1,24 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import type { AgentEvent } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
-import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
+
+interface ChatTimelineItem {
+  id: string;
+  kind: 'user' | 'assistant' | 'thought' | 'tool';
+  text: string;
+  title?: string;
+  status?: string;
+  raw?: unknown;
+}
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 const promptText = ref('');
 const showInspector = ref(true);
 const showSlashMenu = ref(false);
+const chatScrollRef = ref<HTMLElement | null>(null);
 
 const acpProvider = computed(() =>
   agents.providers.find((p) => p.transport === 'acp-v1' && p.enabled),
@@ -56,33 +65,162 @@ onMounted(() => {
   }
 });
 
-function extractEventText(ev: AgentEvent): string | null {
-  const payload = ev.payload;
-  if (typeof payload === 'string') return payload;
-  if (!payload || typeof payload !== 'object') return null;
-  const obj = payload as Record<string, unknown>;
-  for (const key of ['text', 'message', 'content', 'delta', 'prompt']) {
-    if (typeof obj[key] === 'string' && obj[key].trim()) {
-      return obj[key] as string;
+function extractTextFromUpdate(u: Record<string, unknown>): string {
+  const content = u.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && typeof (part as Record<string, unknown>).text === 'string') {
+          return (part as Record<string, unknown>).text as string;
+        }
+        return '';
+      })
+      .join('');
+  }
+  if (content && typeof content === 'object') {
+    const cObj = content as Record<string, unknown>;
+    if (typeof cObj.text === 'string') return cObj.text;
+  }
+  for (const key of ['text', 'delta', 'message', 'prompt']) {
+    if (typeof u[key] === 'string') {
+      return u[key] as string;
     }
   }
-  return null;
+  return '';
 }
 
-function eventSummaryTitle(ev: AgentEvent): string {
-  const payload = ev.payload as Record<string, unknown> | null;
-  if (payload && typeof payload === 'object') {
-    const title = payload.title ?? payload.toolName ?? payload.name;
-    if (typeof title === 'string' && title.trim()) {
-      return title;
+function formatToolTitle(u: Record<string, unknown>): string {
+  if (typeof u.title === 'string' && u.title.trim()) return u.title.trim();
+  if (typeof u.toolName === 'string' && u.toolName.trim()) return u.toolName.trim();
+  if (typeof u.name === 'string' && u.name.trim()) return u.name.trim();
+  const args = (u.args ?? u.rawInput) as Record<string, unknown> | undefined;
+  if (args && typeof args === 'object') {
+    const cmd = args.CommandLine ?? args.command ?? args.Path ?? args.path;
+    if (typeof cmd === 'string' && cmd.trim()) {
+      return cmd.trim().slice(0, 90);
     }
   }
-  return ev.method;
+  if (typeof u.kind === 'string' && u.kind.trim()) return u.kind.trim();
+  return 'Tool step';
 }
 
-function isConversationalEvent(ev: AgentEvent): boolean {
-  return extractEventText(ev) !== null;
-}
+const chatTimeline = computed<ChatTimelineItem[]>(() => {
+  const sid = agents.activeSessionId;
+  if (!sid) return [];
+
+  const events: AgentEvent[] = agents.activeDetail?.events ?? [];
+  const prompts = agents.userPrompts.filter((p) => p.sessionId === sid);
+  const items: ChatTimelineItem[] = [];
+  let promptIdx = 0;
+
+  const flushPromptsUpTo = (seq: number) => {
+    while (promptIdx < prompts.length && prompts[promptIdx].afterSequence <= seq) {
+      const p = prompts[promptIdx];
+      items.push({
+        id: p.id,
+        kind: 'user',
+        text: p.text,
+      });
+      promptIdx += 1;
+    }
+  };
+
+  flushPromptsUpTo(0);
+
+  for (const ev of events) {
+    flushPromptsUpTo(ev.sequence - 1);
+
+    const payload = ev.payload as Record<string, unknown> | null;
+    const update =
+      payload && typeof payload === 'object' && payload.update && typeof payload.update === 'object'
+        ? (payload.update as Record<string, unknown>)
+        : payload && typeof payload === 'object'
+          ? payload
+          : {};
+
+    const updateType = String(update.sessionUpdate ?? update.type ?? ev.method ?? '');
+    const text = extractTextFromUpdate(update);
+
+    if (
+      updateType === 'agent_message_chunk' ||
+      updateType === 'agent_message' ||
+      updateType === 'assistant_message'
+    ) {
+      if (!text) continue;
+      const last = items[items.length - 1];
+      if (last && last.kind === 'assistant') {
+        last.text += text;
+      } else {
+        items.push({
+          id: `msg-${ev.sequence}`,
+          kind: 'assistant',
+          text,
+        });
+      }
+      continue;
+    }
+
+    if (updateType === 'agent_thought_chunk' || updateType === 'thought') {
+      if (!text) continue;
+      const last = items[items.length - 1];
+      if (last && last.kind === 'thought') {
+        last.text += text;
+      } else {
+        items.push({
+          id: `thought-${ev.sequence}`,
+          kind: 'thought',
+          title: 'Thinking',
+          text,
+        });
+      }
+      continue;
+    }
+
+    if (updateType === 'user_message_chunk') {
+      continue;
+    }
+
+    // Tool call / tool update / other protocol step
+    const toolId = typeof update.toolCallId === 'string' ? update.toolCallId : null;
+    const title = formatToolTitle(update);
+    const status = typeof update.status === 'string' ? update.status : undefined;
+
+    if (toolId) {
+      const existingTool = items.find((i) => i.kind === 'tool' && i.id === `tool-${toolId}`);
+      if (existingTool) {
+        if (title !== 'Tool step') existingTool.title = title;
+        if (status) existingTool.status = status;
+        existingTool.raw = update;
+        continue;
+      }
+    }
+
+    items.push({
+      id: toolId ? `tool-${toolId}` : `step-${ev.sequence}`,
+      kind: 'tool',
+      title,
+      status,
+      text: '',
+      raw: update,
+    });
+  }
+
+  flushPromptsUpTo(Number.MAX_SAFE_INTEGER);
+  return items;
+});
+
+watch(
+  () => [chatTimeline.value.length, chatTimeline.value[chatTimeline.value.length - 1]?.text],
+  () => {
+    void nextTick(() => {
+      if (chatScrollRef.value) {
+        chatScrollRef.value.scrollTop = chatScrollRef.value.scrollHeight;
+      }
+    });
+  },
+);
 
 function onPromptInput(): void {
   showSlashMenu.value = promptText.value === '/';
@@ -133,9 +271,6 @@ async function openChangeDiffInSplit(
               : workspace.workspace?.name ?? 'nostd AI'
           }}
         </h2>
-        <span v-if="agents.activeSession" class="badge">{{
-          agents.activeSession.billingMode
-        }}</span>
         <span
           v-if="agents.activeSession"
           class="badge"
@@ -150,7 +285,7 @@ async function openChangeDiffInSplit(
           {{ agents.activeSession.state }}
         </span>
         <span v-else class="badge">
-          {{ acpProvider ? 'acp-v1 ready' : 'cli not installed' }}
+          {{ acpProvider ? 'ready' : 'cli not installed' }}
         </span>
       </div>
 
@@ -217,7 +352,6 @@ async function openChangeDiffInSplit(
             class="banner warn-banner"
           >
             Provider authentication required. Sign in with the official CLI (`agy`) and start a new session.
-            No automatic metered API fallback is ever used.
           </div>
 
           <div v-if="agents.error" class="banner danger-banner">
@@ -251,11 +385,11 @@ async function openChangeDiffInSplit(
             </div>
           </div>
 
-          <div class="events-pane">
-            <div v-if="!agents.activeSession" class="welcome-card">
-              <h3>{{ workspace.workspace ? workspace.workspace.name : 'Ask nostd AI' }}</h3>
+          <div ref="chatScrollRef" class="events-pane">
+            <div v-if="chatTimeline.length === 0 && !agents.loading" class="welcome-card">
+              <h3>{{ workspace.workspace ? `Ask about ${workspace.workspace.name}` : 'Ask nostd AI' }}</h3>
               <p class="welcome-sub">
-                Claude-Code-style AI workspace paired with your project files and Monaco editor.
+                Project-aware chatbox connected to your open workspace.
                 <span v-if="!workspace.workspace">Open a project folder first to begin.</span>
                 <span v-else-if="!acpProvider">
                   No `acp-v1` provider (`agy`) detected in allowlisted paths.
@@ -275,34 +409,33 @@ async function openChangeDiffInSplit(
               </div>
             </div>
 
-            <div
-              v-else-if="!agents.activeDetail || agents.activeDetail.events.length === 0"
-              class="empty"
-            >
-              Session ready. Type a prompt below or use <code>/review</code>, <code>/explain</code>, <code>/inspect</code>.
-            </div>
-
-            <template v-for="ev in agents.activeDetail?.events ?? []" :key="ev.sequence">
-              <div v-if="isConversationalEvent(ev)" class="chat-msg">
-                <div class="msg-meta">
-                  <span class="msg-role">{{ ev.method }}</span>
-                  <span class="mono-muted">#{{ ev.sequence }}</span>
-                </div>
-                <div class="msg-text">{{ extractEventText(ev) }}</div>
+            <template v-for="item in chatTimeline" :key="item.id">
+              <div v-if="item.kind === 'user'" class="user-bubble">
+                <div class="bubble-text">{{ item.text }}</div>
               </div>
+
+              <div v-else-if="item.kind === 'assistant'" class="assistant-msg">
+                <div class="assistant-text">{{ item.text }}</div>
+              </div>
+
+              <details v-else-if="item.kind === 'thought'" class="thought-row">
+                <summary class="step-summary">
+                  <span class="step-title">Thought process</span>
+                </summary>
+                <div class="thought-text">{{ item.text }}</div>
+              </details>
 
               <details v-else class="step-row">
                 <summary class="step-summary">
-                  <span class="step-title">{{ eventSummaryTitle(ev) }}</span>
-                  <span class="mono-muted">#{{ ev.sequence }}</span>
+                  <span class="step-title">{{ item.title }}</span>
+                  <span v-if="item.status" class="mono-muted">{{ item.status }}</span>
                 </summary>
-                <pre class="event-pre">{{ JSON.stringify(ev.payload, null, 2) }}</pre>
+                <pre class="event-pre">{{ JSON.stringify(item.raw, null, 2) }}</pre>
               </details>
             </template>
 
-            <div v-if="agents.activeDetail?.stderrPreview" class="stderr-box">
-              <div class="mono-muted">Redacted stderr (bounded):</div>
-              <pre class="event-pre">{{ agents.activeDetail.stderrPreview }}</pre>
+            <div v-if="agents.loading" class="typing-indicator">
+              Thinking...
             </div>
           </div>
 
@@ -325,11 +458,12 @@ async function openChangeDiffInSplit(
                 v-model="promptText"
                 rows="2"
                 class="composer-textarea"
-                placeholder="Type / for commands or ask about this project..."
+                placeholder="Ask anything about this project... (Enter or Cmd+Enter to send)"
                 :disabled="!canSendPrompt"
                 @input="onPromptInput"
-                @keydown.meta.enter="onSendPrompt()"
-                @keydown.ctrl.enter="onSendPrompt()"
+                @keydown.enter.exact.prevent="onSendPrompt()"
+                @keydown.meta.enter.prevent="onSendPrompt()"
+                @keydown.ctrl.enter.prevent="onSendPrompt()"
               />
               <div class="composer-footer">
                 <div class="composer-meta">
@@ -359,7 +493,7 @@ async function openChangeDiffInSplit(
                     type="submit"
                     class="btn primary-send"
                     :disabled="!canSendPrompt || !promptText.trim()"
-                    title="Send prompt (Cmd/Ctrl+Enter)"
+                    title="Send message"
                   >
                     {{ agents.loading ? '...' : '↑' }}
                   </button>
@@ -367,8 +501,6 @@ async function openChangeDiffInSplit(
               </div>
             </form>
           </div>
-
-          <AgentDiagnosticsBox v-if="agents.activeSession" />
         </div>
       </div>
 
@@ -547,10 +679,10 @@ async function openChangeDiffInSplit(
 .events-pane {
   flex: 1;
   overflow-y: auto;
-  padding: 16px;
+  padding: 18px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .welcome-card {
@@ -587,44 +719,54 @@ async function openChangeDiffInSplit(
   margin-top: 6px;
 }
 
-.chat-msg {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+.user-bubble {
+  align-self: flex-end;
+  max-width: 82%;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
 }
 
-.msg-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-}
-
-.msg-role {
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.msg-text {
+.bubble-text {
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
+.assistant-msg {
+  align-self: stretch;
+  padding: 4px 2px;
+}
+
+.assistant-text {
+  font-size: 13.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
+}
+
+.thought-row,
 .step-row {
   border-left: 2px solid var(--border-subtle);
-  padding: 4px 10px;
+  padding: 3px 10px;
+}
+
+.thought-text {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  white-space: pre-wrap;
 }
 
 .step-summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   cursor: pointer;
   font-size: 12px;
   color: var(--text-secondary);
@@ -632,13 +774,15 @@ async function openChangeDiffInSplit(
 
 .step-title {
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.stderr-box {
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  padding: 8px;
+.typing-indicator {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-style: italic;
 }
 
 .event-pre {
@@ -979,10 +1123,5 @@ async function openChangeDiffInSplit(
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
-}
-
-.empty {
-  color: var(--text-muted);
-  font-size: 12px;
 }
 </style>

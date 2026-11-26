@@ -33,6 +33,13 @@ export interface ProviderTerminalLaunchRequest {
   seq: number;
 }
 
+export interface ChatUserPrompt {
+  id: string;
+  sessionId: string;
+  text: string;
+  afterSequence: number;
+}
+
 export const useAgentsStore = defineStore('agents', () => {
   const providers = ref<ProviderDescriptor[]>([]);
   const sessions = ref<AgentSessionSummary[]>([]);
@@ -47,6 +54,7 @@ export const useAgentsStore = defineStore('agents', () => {
   const error = ref<string | null>(null);
   const attachments = ref<DiagnosticAttachment[]>([]);
   const lastFixPlan = ref<ProposedFixPlan | null>(null);
+  const userPrompts = ref<ChatUserPrompt[]>([]);
 
   let termSeq = 0;
   let unlistenPerm: UnlistenFn | null = null;
@@ -172,15 +180,33 @@ export const useAgentsStore = defineStore('agents', () => {
 
   async function sendPrompt(prompt: string): Promise<void> {
     if (!activeSessionId.value || !prompt.trim()) return;
+    const sid = activeSessionId.value;
+    const cleanPrompt = prompt.trim();
+    const lastSeq = activeDetail.value?.events[activeDetail.value.events.length - 1]?.sequence ?? 0;
+    userPrompts.value = [
+      ...userPrompts.value,
+      {
+        id: `${sid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        sessionId: sid,
+        text: cleanPrompt,
+        afterSequence: lastSeq,
+      },
+    ];
+
+    const pollTimer = setInterval(() => {
+      void refreshActiveSession();
+    }, 600);
+
     try {
       clearError();
       loading.value = true;
-      await agentSendPrompt(activeSessionId.value, prompt.trim());
+      await agentSendPrompt(sid, cleanPrompt);
       await refreshActiveSession();
     } catch (err) {
       error.value = formatIpcError(err);
       await refreshActiveSession();
     } finally {
+      clearInterval(pollTimer);
       loading.value = false;
     }
   }
@@ -298,6 +324,7 @@ export const useAgentsStore = defineStore('agents', () => {
     error,
     attachments,
     lastFixPlan,
+    userPrompts,
     clearError,
     initListeners,
     disposeListeners,
