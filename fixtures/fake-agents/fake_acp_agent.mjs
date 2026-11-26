@@ -21,7 +21,7 @@ function handleRequest(msg) {
       result: {
         protocolVersion: 1,
         agentInfo: { name: 'nostd-fake-acp', version: '0.1.0' },
-        agentCapabilities: { loadSession: false },
+        agentCapabilities: { loadSession: mode === 'load-session' },
       },
     };
 
@@ -71,6 +71,23 @@ function handleRequest(msg) {
     return;
   }
 
+  if (msg.method === 'session/load') {
+    // Replay history as notifications before responding, per ACP.
+    sendJson({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: msg.params?.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'replayed-history' },
+        },
+      },
+    });
+    sendJson({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+
   if (msg.method === 'session/new') {
     sendJson({
       jsonrpc: '2.0',
@@ -83,6 +100,33 @@ function handleRequest(msg) {
   if (msg.method === 'session/prompt') {
     if (mode === 'timeout') {
       // Intentionally never reply to test client timeout + process cleanup
+      return;
+    }
+
+    if (mode === 'streaming-keepalive') {
+      let step = 0;
+      const timer = setInterval(() => {
+        step += 1;
+        sendJson({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: msg.params?.sessionId ?? 'fake-session-1',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: `chunk-${step} ` },
+            },
+          },
+        });
+        if (step >= 5) {
+          clearInterval(timer);
+          sendJson({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { stopReason: 'end_turn' },
+          });
+        }
+      }, 60);
       return;
     }
 

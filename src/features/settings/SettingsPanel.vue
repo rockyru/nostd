@@ -1,14 +1,10 @@
 <script setup lang="ts">
 import { useWorkspaceStore } from '../../stores/workspace';
-import type { ThemeMode } from '../../ipc/types';
+import ThemeSwitch from '../../components/ThemeSwitch.vue';
 import RuntimeBudgetCard from './RuntimeBudgetCard.vue';
 import ExtensionsCard from './ExtensionsCard.vue';
 
 const store = useWorkspaceStore();
-
-function setTheme(theme: ThemeMode): void {
-  void store.updateSettings({ theme });
-}
 
 function onEditorFontInput(ev: Event): void {
   const val = Number((ev.target as HTMLInputElement).value);
@@ -40,22 +36,8 @@ function onShowTerminalChange(ev: Event): void {
       <section class="section">
         <div class="section-title">APPEARANCE</div>
         <div class="theme-row">
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: store.settings.theme === 'dark' }"
-            @click="setTheme('dark')"
-          >
-            Dark
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: store.settings.theme === 'light' }"
-            @click="setTheme('light')"
-          >
-            Light
-          </button>
+          <span>Theme</span>
+          <ThemeSwitch show-label />
         </div>
 
         <label class="field">
@@ -165,24 +147,10 @@ function onShowTerminalChange(ev: Event): void {
 
 .theme-row {
   display: flex;
-  gap: 6px;
-}
-
-.seg-btn {
-  flex: 1;
-  padding: 4px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  background: var(--bg-elevated);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.seg-btn.active {
-  background: var(--accent-muted);
-  border-color: transparent;
-  color: var(--text-primary);
-  font-weight: 600;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .field {

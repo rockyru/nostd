@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -9,14 +9,18 @@ use uuid::Uuid;
 
 use crate::agents::acp::AcpClient;
 use crate::agents::claude_cli::ClaudeCliClient;
+use crate::agents::prompt_input::{
+    validate_prompt_attachments, validate_prompt_text, PromptAttachment,
+};
 use crate::agents::protocol::{
-    AgentEvent, BillingMode, PermissionDecision, PermissionRequest, Provider, SessionState,
+    AgentEvent, ApprovalMode, BillingMode, PermissionDecision, PermissionRequest, Provider,
+    SessionState,
 };
 use crate::agents::providers::resolve_provider_binary;
 use crate::error::AppError;
 
 const ACP_INIT_TIMEOUT: Duration = Duration::from_secs(15);
-const ACP_PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
+const ACP_PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 const PERMISSION_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,6 +38,7 @@ pub struct AgentSessionSummary {
     pub id: String,
     pub provider: Provider,
     pub billing_mode: BillingMode,
+    pub approval_mode: ApprovalMode,
     pub state: SessionState,
     pub remote_session_id: Option<String>,
     pub auth_methods: Vec<String>,
@@ -58,6 +63,25 @@ pub struct AgentPromptResult {
     pub state: SessionState,
     pub result: Value,
 }
+
+/// A conversation saved by a previous app run, to be reopened.
+pub struct RestoreSpec {
+    /// Local session id; kept so the frontend's saved prompts still line up.
+    pub session_id: String,
+    pub remote_session_id: String,
+    pub events: Vec<AgentEvent>,
+}
+
+/// What gets persisted for a live session.
+pub struct SessionSnapshot {
+    pub provider: Provider,
+    pub remote_session_id: String,
+    pub events: Vec<AgentEvent>,
+}
+
+/// Marker event telling the UI the agent's context restarted (the old
+/// transcript is kept for reference only, so usage counters must reset).
+pub const CONTEXT_RESET_METHOD: &str = "nostd/context-reset";
 
 struct PendingApprovalEntry {
     item: PendingPermissionItem,
@@ -88,6 +112,8 @@ impl SessionBackend {
 
 struct ManagedSessionInner {
     backend: Option<SessionBackend>,
+    approval_mode: ApprovalMode,
+    always_allowed_tools: HashSet<String>,
     state: SessionState,
     remote_session_id: Option<String>,
     auth_methods: Vec<String>,
@@ -111,6 +137,7 @@ impl ManagedAcpSession {
             id: self.id.clone(),
             provider: self.provider,
             billing_mode: self.billing_mode,
+            approval_mode: inner.approval_mode,
             state: inner.state,
             remote_session_id: inner.remote_session_id.clone(),
             auth_methods: inner.auth_methods.clone(),
@@ -131,6 +158,7 @@ impl ManagedAcpSession {
                 id: self.id.clone(),
                 provider: self.provider,
                 billing_mode: self.billing_mode,
+                approval_mode: inner.approval_mode,
                 state: inner.state,
                 remote_session_id: inner.remote_session_id.clone(),
                 auth_methods: inner.auth_methods.clone(),
@@ -185,6 +213,55 @@ impl AgentManager {
         FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
         FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
     {
+        self.open_session(provider, cwd, profile_id, None, on_permission, on_state)
+    }
+
+    /// Reopens a saved conversation. Claude Code resumes its real context via
+    /// `--resume`; ACP agents use `session/load` when supported, otherwise a
+    /// fresh agent session is started and a context-reset marker is added.
+    /// Returns the existing session if it is already open.
+    pub fn restore_session_with_profile<FPerm, FState>(
+        &self,
+        provider: Provider,
+        cwd: &Path,
+        profile_id: Option<&str>,
+        spec: RestoreSpec,
+        on_permission: FPerm,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
+        if Uuid::parse_str(&spec.session_id).is_err() {
+            return Err(AppError::AgentError("Invalid saved session id".into()));
+        }
+        if let Ok(existing) = self.get_arc(&spec.session_id) {
+            return Ok(existing.summary());
+        }
+        self.open_session(
+            provider,
+            cwd,
+            profile_id,
+            Some(spec),
+            on_permission,
+            on_state,
+        )
+    }
+
+    fn open_session<FPerm, FState>(
+        &self,
+        provider: Provider,
+        cwd: &Path,
+        profile_id: Option<&str>,
+        restore: Option<RestoreSpec>,
+        on_permission: FPerm,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
         let extra_env = super::profiles::profile_env(provider, profile_id)?;
         match provider {
             Provider::Antigravity => {
@@ -194,18 +271,19 @@ impl AgentManager {
                     )
                 })?;
                 let args = vec!["acp".to_string(), "--stdio".to_string()];
-                self.start_acp_with_program_and_env(
+                self.start_acp_inner(
                     provider,
                     &binary,
                     &args,
                     cwd,
                     &extra_env,
+                    restore,
                     on_permission,
                     on_state,
                 )
             }
             Provider::ClaudeTerminal => {
-                self.start_claude_cli_session_with_env(cwd, extra_env, on_state)
+                self.start_claude_cli_session_with_env(cwd, extra_env, restore, on_state)
             }
             _ => Err(AppError::AgentError(format!(
                 "Prompt session is only supported for Antigravity and Claude Code; use interactive PTY for {:?}",
@@ -218,6 +296,7 @@ impl AgentManager {
         &self,
         cwd: &Path,
         extra_env: Vec<(String, String)>,
+        restore: Option<RestoreSpec>,
         on_state: FState,
     ) -> Result<AgentSessionSummary, AppError>
     where
@@ -226,8 +305,23 @@ impl AgentManager {
         let binary = resolve_provider_binary(Provider::ClaudeTerminal).ok_or_else(|| {
             AppError::NotFound("Claude Code (`claude`) CLI not found in allowlisted paths".into())
         })?;
-        let client = Arc::new(ClaudeCliClient::new_with_env(&binary, cwd, extra_env)?);
-        let session_id = Uuid::new_v4().to_string();
+        let (client, session_id) = match restore {
+            Some(spec) => (
+                ClaudeCliClient::new_resumed(
+                    &binary,
+                    cwd,
+                    extra_env,
+                    &spec.remote_session_id,
+                    spec.events,
+                )?,
+                spec.session_id,
+            ),
+            None => (
+                ClaudeCliClient::new_with_env(&binary, cwd, extra_env)?,
+                Uuid::new_v4().to_string(),
+            ),
+        };
+        let client = Arc::new(client);
         let remote_id = client.claude_session_id().to_string();
         let session = Arc::new(ManagedAcpSession {
             id: session_id.clone(),
@@ -235,6 +329,8 @@ impl AgentManager {
             billing_mode: BillingMode::Subscription,
             inner: Mutex::new(ManagedSessionInner {
                 backend: Some(SessionBackend::ClaudeCli(client)),
+                approval_mode: ApprovalMode::Ask,
+                always_allowed_tools: HashSet::new(),
                 state: SessionState::Ready,
                 remote_session_id: Some(remote_id),
                 auth_methods: vec!["claude-cli".to_string()],
@@ -291,13 +387,46 @@ impl AgentManager {
         FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
         FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
     {
-        let session_id = Uuid::new_v4().to_string();
+        self.start_acp_inner(
+            provider,
+            program,
+            args,
+            cwd,
+            extra_env,
+            None,
+            on_permission,
+            on_state,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_acp_inner<FPerm, FState>(
+        &self,
+        provider: Provider,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        extra_env: &[(String, String)],
+        restore: Option<RestoreSpec>,
+        on_permission: FPerm,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
+        let (session_id, restore) = match restore {
+            Some(spec) => (spec.session_id.clone(), Some(spec)),
+            None => (Uuid::new_v4().to_string(), None),
+        };
         let session = Arc::new(ManagedAcpSession {
             id: session_id.clone(),
             provider,
             billing_mode: BillingMode::Subscription,
             inner: Mutex::new(ManagedSessionInner {
                 backend: None,
+                approval_mode: ApprovalMode::Ask,
+                always_allowed_tools: HashSet::new(),
                 state: SessionState::Starting,
                 remote_session_id: None,
                 auth_methods: Vec::new(),
@@ -319,6 +448,14 @@ impl AgentManager {
             cwd,
             extra_env,
             Box::new(move |req: &PermissionRequest| {
+                if let Ok(inner) = session_for_perm.inner.lock() {
+                    if inner.approval_mode == ApprovalMode::Auto
+                        || inner.always_allowed_tools.contains(&req.tool_name)
+                    {
+                        return PermissionDecision::AllowAlways;
+                    }
+                }
+
                 let (tx, rx) = mpsc::channel();
                 let item = PendingPermissionItem {
                     session_id: session_for_perm.id.clone(),
@@ -336,7 +473,7 @@ impl AgentManager {
                 on_permission(item);
                 on_state_perm(session_for_perm.summary());
 
-                // Never auto-approve: default to Deny on timeout or channel close.
+                // Default to Deny on timeout or channel close when in Ask mode.
                 let decision = rx
                     .recv_timeout(PERMISSION_WAIT_TIMEOUT)
                     .unwrap_or(PermissionDecision::Deny);
@@ -353,9 +490,20 @@ impl AgentManager {
             }),
         )?;
 
+        let (prior_remote_id, prior_events) = match restore {
+            Some(spec) => (Some(spec.remote_session_id), spec.events),
+            None => (None, Vec::new()),
+        };
+        client.seed_events(prior_events);
+
         let init_val = client.initialize(ACP_INIT_TIMEOUT).inspect_err(|_| {
             client.shutdown();
         })?;
+        let can_load_session = init_val
+            .get("agentCapabilities")
+            .and_then(|c| c.get("loadSession"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         let agent_name = init_val
             .get("agentInfo")
@@ -382,8 +530,32 @@ impl AgentManager {
             })
             .unwrap_or_default();
 
-        let (state, remote_session_id, last_error) = match client.new_session(cwd, ACP_INIT_TIMEOUT)
-        {
+        // Restoring: reopen the agent's own session when it supports that, so the
+        // context genuinely carries over. Otherwise start fresh and mark the reset.
+        let loaded = match prior_remote_id.as_deref() {
+            Some(rid) if can_load_session => client
+                .load_session(rid, cwd, ACP_INIT_TIMEOUT)
+                .map(|_| rid.to_string())
+                .ok(),
+            _ => None,
+        };
+        let opened = match loaded {
+            Some(rid) => Ok(rid),
+            None => {
+                let res = client.new_session(cwd, ACP_INIT_TIMEOUT);
+                if prior_remote_id.is_some() && res.is_ok() {
+                    client.push_local_event(
+                        CONTEXT_RESET_METHOD,
+                        serde_json::json!({
+                            "reason": "The agent could not reopen its previous session; it starts with a fresh context. Earlier messages are shown for reference only."
+                        }),
+                    );
+                }
+                res
+            }
+        };
+
+        let (state, remote_session_id, last_error) = match opened {
             Ok(sid) => (SessionState::Ready, Some(sid), None),
             Err(err) => {
                 let msg = err.to_string();
@@ -440,19 +612,46 @@ impl AgentManager {
         Ok(())
     }
 
+    pub fn set_approval_mode(
+        &self,
+        session_id: &str,
+        mode: ApprovalMode,
+    ) -> Result<AgentSessionSummary, AppError> {
+        let session = self.get_arc(session_id)?;
+        {
+            let mut inner = session
+                .inner
+                .lock()
+                .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+            inner.approval_mode = mode;
+            if mode == ApprovalMode::Auto {
+                for entry in inner.pending_permissions.drain(..) {
+                    let _ = entry.tx.send(PermissionDecision::AllowAlways);
+                }
+                if inner.state == SessionState::AwaitingApproval {
+                    inner.state = SessionState::Running;
+                }
+            }
+        }
+        Ok(session.summary())
+    }
+
     pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<AgentPromptResult, AppError> {
-        self.send_prompt_with_options(session_id, text, None, None)
+        self.send_prompt_with_options(session_id, text, &[], None, None)
     }
 
     pub fn send_prompt_with_options(
         &self,
         session_id: &str,
         text: &str,
+        attachments: &[PromptAttachment],
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<AgentPromptResult, AppError> {
+        validate_prompt_text(text)?;
+        validate_prompt_attachments(attachments)?;
         let session = self.get_arc(session_id)?;
-        let (backend, remote_id) = {
+        let (backend, remote_id, approval_mode) = {
             let mut inner = session
                 .inner
                 .lock()
@@ -473,14 +672,21 @@ impl AgentManager {
             };
             inner.state = SessionState::Running;
             inner.last_error = None;
-            (backend, remote_id)
+            (backend, remote_id, inner.approval_mode)
         };
 
         let prompt_res = match &backend {
-            SessionBackend::Acp(client) => client.prompt(&remote_id, text, ACP_PROMPT_TIMEOUT),
-            SessionBackend::ClaudeCli(client) => {
-                client.prompt(text, model, effort, ACP_PROMPT_TIMEOUT)
+            SessionBackend::Acp(client) => {
+                client.prompt_with_attachments(&remote_id, text, attachments, ACP_PROMPT_TIMEOUT)
             }
+            SessionBackend::ClaudeCli(client) => client.prompt(
+                text,
+                attachments,
+                model,
+                effort,
+                approval_mode,
+                ACP_PROMPT_TIMEOUT,
+            ),
         };
         let mut inner = session
             .inner
@@ -537,6 +743,11 @@ impl AgentManager {
             .position(|p| &p.item.request_id == request_id)
         {
             let entry = inner.pending_permissions.remove(pos);
+            if decision == PermissionDecision::AllowAlways {
+                inner
+                    .always_allowed_tools
+                    .insert(entry.item.tool_name.clone());
+            }
             let _ = entry.tx.send(decision);
             Ok(())
         } else {
@@ -544,6 +755,32 @@ impl AgentManager {
                 "Pending permission request not found: {request_id}"
             )))
         }
+    }
+
+    /// Data needed to save a session for later resume, or `None` when there is
+    /// nothing resumable yet (no remote session, or Claude never ran a turn).
+    pub fn snapshot_for_save(&self, session_id: &str) -> Result<Option<SessionSnapshot>, AppError> {
+        let session = self.get_arc(session_id)?;
+        let inner = session
+            .inner
+            .lock()
+            .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+        let Some(remote_session_id) = inner.remote_session_id.clone() else {
+            return Ok(None);
+        };
+        let Some(backend) = inner.backend.as_ref() else {
+            return Ok(None);
+        };
+        let events = match backend {
+            SessionBackend::ClaudeCli(c) if !c.has_started_turn() => return Ok(None),
+            SessionBackend::ClaudeCli(c) => c.events(),
+            SessionBackend::Acp(c) => c.events(),
+        };
+        Ok(Some(SessionSnapshot {
+            provider: session.provider,
+            remote_session_id,
+            events,
+        }))
     }
 
     pub fn get_session_detail(&self, session_id: &str) -> Result<AgentSessionDetail, AppError> {
@@ -684,6 +921,168 @@ mod tests {
             .expect("respond allow");
         let allow_res = allow_handle.join().expect("join").expect("prompt result");
         assert_eq!(allow_res.result["permissionOutcome"], "approved");
+
+        // AllowAlways remembers tool for subsequent prompts without re-prompting
+        let mgr_always = Arc::clone(&manager);
+        let sid_always = summary.id.clone();
+        let always_handle =
+            std::thread::spawn(move || mgr_always.send_prompt(&sid_always, "run-tool"));
+        let req3 = perm_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("permission request 3");
+        manager
+            .respond_permission(
+                &summary.id,
+                &req3.request_id,
+                PermissionDecision::AllowAlways,
+            )
+            .expect("respond allow always");
+        let always_res = always_handle.join().expect("join").expect("prompt result");
+        assert_eq!(always_res.result["permissionOutcome"], "approved");
+
+        // Next call to same tool auto-approves immediately without emitting perm_rx
+        let repeat_res = manager
+            .send_prompt(&summary.id, "run-tool-again")
+            .expect("remembered tool prompt");
+        assert_eq!(repeat_res.result["permissionOutcome"], "approved");
+        assert!(perm_rx.try_recv().is_err());
+
+        manager.shutdown_all();
+    }
+
+    fn saved_transcript() -> Vec<AgentEvent> {
+        vec![
+            AgentEvent {
+                sequence: 1,
+                method: "session/update".into(),
+                payload: serde_json::json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "earlier reply" } } }),
+            },
+            AgentEvent {
+                sequence: 2,
+                method: "acp/usage".into(),
+                payload: serde_json::json!({ "usage": { "totalTokens": 1234 } }),
+            },
+        ]
+    }
+
+    fn restore_with_mode(mode: &str) -> (Arc<AgentManager>, AgentSessionSummary) {
+        let manager = Arc::new(AgentManager::new());
+        let args = vec![
+            fake_agent_script().to_string_lossy().to_string(),
+            "--mode".to_string(),
+            mode.to_string(),
+        ];
+        let session_id = Uuid::new_v4().to_string();
+        let summary = manager
+            .start_acp_inner(
+                Provider::Antigravity,
+                &resolve_node(),
+                &args,
+                &repo_root(),
+                &[],
+                Some(RestoreSpec {
+                    session_id: session_id.clone(),
+                    remote_session_id: "saved-remote-1".into(),
+                    events: saved_transcript(),
+                }),
+                |_| {},
+                |_| {},
+            )
+            .expect("restore session");
+        assert_eq!(summary.id, session_id);
+        (manager, summary)
+    }
+
+    #[test]
+    fn acp_restore_reopens_agent_session_when_load_is_supported() {
+        let (manager, summary) = restore_with_mode("load-session");
+        assert_eq!(summary.state, SessionState::Ready);
+        assert_eq!(summary.remote_session_id.as_deref(), Some("saved-remote-1"));
+
+        let detail = manager.get_session_detail(&summary.id).expect("detail");
+        // Saved transcript kept; the agent's replay is discarded; no reset marker.
+        assert_eq!(detail.events[0].sequence, 1);
+        assert_eq!(detail.events[1].method, "acp/usage");
+        assert!(detail
+            .events
+            .iter()
+            .all(|e| e.method != CONTEXT_RESET_METHOD));
+        assert!(!serde_json::to_string(&detail.events)
+            .unwrap()
+            .contains("replayed-history"));
+        manager.shutdown_all();
+    }
+
+    #[test]
+    fn acp_restore_without_load_support_starts_fresh_with_reset_marker() {
+        let (manager, summary) = restore_with_mode("normal");
+        assert_eq!(summary.remote_session_id.as_deref(), Some("fake-session-1"));
+
+        let detail = manager.get_session_detail(&summary.id).expect("detail");
+        assert_eq!(detail.events[0].sequence, 1);
+        let last = detail.events.last().expect("marker");
+        assert_eq!(last.method, CONTEXT_RESET_METHOD);
+        assert!(last.sequence > 2);
+
+        // Restoring the same id again returns the already-open session.
+        let again = manager
+            .restore_session_with_profile(
+                Provider::Antigravity,
+                &repo_root(),
+                None,
+                RestoreSpec {
+                    session_id: summary.id.clone(),
+                    remote_session_id: "x".into(),
+                    events: Vec::new(),
+                },
+                |_| {},
+                |_| {},
+            )
+            .expect("existing");
+        assert_eq!(again.id, summary.id);
+        assert_eq!(manager.active_session_count(), 1);
+        manager.shutdown_all();
+    }
+
+    #[test]
+    fn auto_approval_mode_unblocks_pending_and_approves_future_requests() {
+        let manager = Arc::new(AgentManager::new());
+        let (perm_tx, perm_rx) = mpsc::channel();
+        let args = vec![
+            fake_agent_script().to_string_lossy().to_string(),
+            "--mode".to_string(),
+            "permission-flow".to_string(),
+        ];
+
+        let summary = manager
+            .start_acp_with_program(
+                Provider::Antigravity,
+                &resolve_node(),
+                &args,
+                &repo_root(),
+                move |item| {
+                    let _ = perm_tx.send(item);
+                },
+                |_| {},
+            )
+            .expect("start session");
+        assert_eq!(summary.approval_mode, ApprovalMode::Ask);
+
+        // Start a prompt in Ask mode so it blocks on permission, then switch live to Auto
+        let mgr_live = Arc::clone(&manager);
+        let sid_live = summary.id.clone();
+        let handle = std::thread::spawn(move || mgr_live.send_prompt(&sid_live, "run-tool"));
+        let _pending = perm_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("initial ask request");
+
+        let updated = manager
+            .set_approval_mode(&summary.id, ApprovalMode::Auto)
+            .expect("switch to auto");
+        assert_eq!(updated.approval_mode, ApprovalMode::Auto);
+
+        let res = handle.join().expect("join").expect("auto unblocked prompt");
+        assert_eq!(res.result["permissionOutcome"], "approved");
 
         manager.shutdown_all();
     }

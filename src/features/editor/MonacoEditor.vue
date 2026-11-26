@@ -2,6 +2,7 @@
 import { markRaw, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import * as monaco from 'monaco-editor';
 import { ensureMonacoWorkers } from './monacoWorkers';
+import { ensureMonacoThemes, monacoThemeName } from './monacoThemes';
 import { lspGetDiagnostics, lspListActive, lspNotifyDocument } from '../../ipc/client';
 import type { EditorTab } from '../../stores/workspace';
 import type { ThemeMode } from '../../ipc/types';
@@ -31,7 +32,6 @@ const modifiedModel = shallowRef<monaco.editor.ITextModel | null>(null);
 
 let disposables: monaco.IDisposable[] = [];
 let applyingExternal = false;
-let themesRegistered = false;
 let lspDocVersion = 1;
 let lspSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -93,41 +93,6 @@ async function syncLspDiagnostics(isOpen: boolean): Promise<void> {
   } catch {
     // Non-fatal in headless / inactive LSP contexts
   }
-}
-
-function ensureMonacoThemes(): void {
-  if (themesRegistered) return;
-  themesRegistered = true;
-  monaco.editor.defineTheme('nostd-dark', {
-    base: 'vs-dark',
-    inherit: true,
-    rules: [],
-    colors: {
-      'editor.background': '#0A0A0A',
-      'editorGutter.background': '#0A0A0A',
-      'editorLineNumber.foreground': '#737373',
-      'editorLineNumber.activeForeground': '#FAFAFA',
-      'editorCursor.foreground': '#B7F34D',
-      'editor.selectionBackground': '#B7F34D29',
-    },
-  });
-  monaco.editor.defineTheme('nostd-light', {
-    base: 'vs',
-    inherit: true,
-    rules: [],
-    colors: {
-      'editor.background': '#FAFAFA',
-      'editorGutter.background': '#FAFAFA',
-      'editorLineNumber.foreground': '#737373',
-      'editorLineNumber.activeForeground': '#0A0A0A',
-      'editorCursor.foreground': '#65A30D',
-      'editor.selectionBackground': '#B7F34D38',
-    },
-  });
-}
-
-function monacoThemeName(mode: ThemeMode): string {
-  return mode === 'light' ? 'nostd-light' : 'nostd-dark';
 }
 
 function disposeListeners(): void {

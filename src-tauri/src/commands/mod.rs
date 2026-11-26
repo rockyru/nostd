@@ -9,12 +9,14 @@ use crate::agents::diagnostics::{
     DiagnosticAttachment, ProposedFixPlan,
 };
 use crate::agents::manager::{
-    AgentManager, AgentPromptResult, AgentSessionDetail, AgentSessionSummary,
+    AgentManager, AgentPromptResult, AgentSessionDetail, AgentSessionSummary, RestoreSpec,
 };
-use crate::agents::protocol::{PermissionDecision, Provider};
+use crate::agents::prompt_input::PromptAttachment;
+use crate::agents::protocol::{AgentEvent, ApprovalMode, PermissionDecision, Provider};
 use crate::agents::providers::{
     list_provider_descriptors, resolve_provider_binary, ProviderDescriptor,
 };
+use crate::agents::redaction::{redact_json_strings, redact_secrets};
 use crate::error::AppError;
 use crate::extensions::{discover_extensions, ExtensionRecord};
 use crate::git::{
@@ -43,9 +45,9 @@ use crate::ssh::metrics::LinuxMetricsSnapshot;
 use crate::ssh::remote_edit::{check_remote_reconnect_conflict, RemoteReconnectCheck};
 use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
-    AppSettings, DeploymentActionInput, DeploymentRecord, InfraAuditInput, InfraAuditRecord,
-    PersistedTab, RepositoryBinding, ServerProfile, ServerProfileInput, StorageService,
-    WorkspaceRecord, WorkspaceSessionState,
+    AgentConversationInput, AgentConversationSummary, AppSettings, DeploymentActionInput,
+    DeploymentRecord, InfraAuditInput, InfraAuditRecord, PersistedTab, RepositoryBinding,
+    ServerProfile, ServerProfileInput, StorageService, WorkspaceRecord, WorkspaceSessionState,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::search::{self, SearchResponse};
@@ -812,12 +814,20 @@ pub async fn agent_send_prompt(
     state: State<'_, AppState>,
     session_id: String,
     prompt: String,
+    attachments: Option<Vec<PromptAttachment>>,
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<AgentPromptResult, AppError> {
     let agents = Arc::clone(&state.agents);
+    let attachments = attachments.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        agents.send_prompt_with_options(&session_id, &prompt, model.as_deref(), effort.as_deref())
+        agents.send_prompt_with_options(
+            &session_id,
+            &prompt,
+            &attachments,
+            model.as_deref(),
+            effort.as_deref(),
+        )
     })
     .await
     .map_err(|e| AppError::AgentError(format!("Agent prompt task failed: {e}")))?
@@ -836,6 +846,18 @@ pub fn agent_respond_permission(
 }
 
 #[tauri::command]
+pub fn agent_set_approval_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    mode: ApprovalMode,
+) -> Result<AgentSessionSummary, AppError> {
+    let summary = state.agents.set_approval_mode(&session_id, mode)?;
+    let _ = app.emit("agent:state-changed", summary.clone());
+    Ok(summary)
+}
+
+#[tauri::command]
 pub fn agent_get_session(
     state: State<'_, AppState>,
     session_id: String,
@@ -846,6 +868,153 @@ pub fn agent_get_session(
 #[tauri::command]
 pub fn agent_close_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
     state.agents.close_session(&session_id)
+}
+
+/// A saved conversation reopened as a live session, plus the frontend's own
+/// saved prompt list (opaque JSON) so the chat timeline can be rebuilt.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumedConversation {
+    pub summary: AgentSessionSummary,
+    pub conversation: AgentConversationSummary,
+    pub prompts: serde_json::Value,
+}
+
+fn workspace_key(state: &AppState) -> Result<String, AppError> {
+    Ok(state
+        .workspace
+        .current_root()?
+        .to_string_lossy()
+        .to_string())
+}
+
+fn provider_key(provider: Provider) -> Result<String, AppError> {
+    serde_json::to_value(provider)
+        .ok()
+        .and_then(|v| v.as_str().map(ToString::to_string))
+        .ok_or_else(|| AppError::AgentError("Unknown provider".into()))
+}
+
+/// Saves a live session so it can be resumed after restart. Returns false when
+/// there is nothing resumable yet (e.g. Claude has not completed a turn).
+#[tauri::command]
+pub fn agent_save_conversation(
+    state: State<'_, AppState>,
+    session_id: String,
+    profile_id: Option<String>,
+    title: String,
+    prompts: serde_json::Value,
+) -> Result<bool, AppError> {
+    let Some(snapshot) = state.agents.snapshot_for_save(&session_id)? else {
+        return Ok(false);
+    };
+    if !prompts.is_array() {
+        return Err(AppError::AgentError("prompts must be an array".into()));
+    }
+    let workspace_path = workspace_key(&state)?;
+    let provider = provider_key(snapshot.provider)?;
+    // Transcripts can contain tool output; never persist secrets (AGENTS.md).
+    // Only the display copy is redacted; the agent's own context is unaffected.
+    let mut events = serde_json::to_value(&snapshot.events)
+        .map_err(|e| AppError::StorageError(format!("Failed to encode events: {e}")))?;
+    redact_json_strings(&mut events);
+    let mut prompts = prompts;
+    redact_json_strings(&mut prompts);
+    let events_json = serde_json::to_string(&events)
+        .map_err(|e| AppError::StorageError(format!("Failed to encode events: {e}")))?;
+    let prompts_json = serde_json::to_string(&prompts)
+        .map_err(|e| AppError::StorageError(format!("Failed to encode prompts: {e}")))?;
+    let title = redact_secrets(&title);
+    state
+        .storage
+        .save_agent_conversation(&AgentConversationInput {
+            id: &session_id,
+            workspace_path: &workspace_path,
+            provider: &provider,
+            remote_session_id: &snapshot.remote_session_id,
+            profile_id: profile_id.as_deref(),
+            title: &title,
+            events_json: &events_json,
+            prompts_json: &prompts_json,
+        })?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn agent_list_conversations(
+    state: State<'_, AppState>,
+) -> Result<Vec<AgentConversationSummary>, AppError> {
+    let workspace_path = workspace_key(&state)?;
+    state.storage.list_agent_conversations(&workspace_path)
+}
+
+#[tauri::command]
+pub fn agent_delete_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<(), AppError> {
+    state.storage.delete_agent_conversation(&conversation_id)
+}
+
+/// Reopens a saved conversation in the current workspace (Claude: `--resume`;
+/// ACP: `session/load` when supported, else a fresh context with a marker).
+#[tauri::command]
+pub async fn agent_resume_conversation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<ResumedConversation, AppError> {
+    let cwd = state.workspace.current_root()?;
+    let record = state
+        .storage
+        .get_agent_conversation(&conversation_id)?
+        .ok_or_else(|| AppError::NotFound("Saved conversation not found".into()))?;
+    if record.workspace_path != cwd.to_string_lossy() {
+        return Err(AppError::AgentError(
+            "Saved conversation belongs to a different workspace".into(),
+        ));
+    }
+    let provider: Provider =
+        serde_json::from_value(serde_json::Value::String(record.summary.provider.clone()))
+            .map_err(|_| {
+                AppError::AgentError("Saved conversation has an unknown provider".into())
+            })?;
+    let events: Vec<AgentEvent> = serde_json::from_str(&record.events_json)
+        .map_err(|e| AppError::StorageError(format!("Corrupt saved transcript: {e}")))?;
+    let prompts: serde_json::Value = serde_json::from_str(&record.prompts_json)
+        .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
+
+    let agents = Arc::clone(&state.agents);
+    let app_perm = app.clone();
+    let app_state = app;
+    let profile_id = record.summary.profile_id.clone();
+    let spec = RestoreSpec {
+        session_id: record.summary.id.clone(),
+        remote_session_id: record.remote_session_id.clone(),
+        events,
+    };
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        agents.restore_session_with_profile(
+            provider,
+            &cwd,
+            profile_id.as_deref(),
+            spec,
+            move |item| {
+                let _ = app_perm.emit("agent:permission-request", item);
+            },
+            move |summary| {
+                let _ = app_state.emit("agent:state-changed", summary);
+            },
+        )
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Agent resume task failed: {e}")))??;
+
+    Ok(ResumedConversation {
+        summary,
+        conversation: record.summary,
+        prompts,
+    })
 }
 
 #[tauri::command]

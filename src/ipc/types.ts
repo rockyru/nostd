@@ -354,7 +354,8 @@ export type AgentSessionState =
   | 'canceling'
   | 'failed'
   | 'closed';
-export type PermissionDecision = 'allow-once' | 'deny';
+export type PermissionDecision = 'allow-once' | 'allow-always' | 'deny';
+export type AgentApprovalMode = 'ask' | 'auto';
 
 export interface ProviderDescriptor {
   provider: AgentProviderId;
@@ -379,12 +380,30 @@ export interface AgentSessionSummary {
   id: string;
   provider: AgentProviderId;
   billingMode: AgentBillingMode;
+  approvalMode?: AgentApprovalMode;
   state: AgentSessionState;
   remoteSessionId: string | null;
   authMethods: string[];
   agentName: string | null;
   agentVersion: string | null;
   lastError: string | null;
+}
+
+/** A conversation saved for resume after restart (listing entry). */
+export interface AgentConversationSummary {
+  id: string;
+  provider: AgentProviderId;
+  profileId: string | null;
+  title: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ResumedConversation {
+  summary: AgentSessionSummary;
+  conversation: AgentConversationSummary;
+  /** The frontend's saved user prompts for this session (opaque to the backend). */
+  prompts: unknown;
 }
 
 export interface AgentEvent {
@@ -539,6 +558,24 @@ export interface InfraAuditRecord {
 }
 
 export type DiagnosticSourceKind = 'git_diff' | 'infra_logs' | 'job_logs' | 'custom';
+
+export type PromptAttachmentMime =
+  | 'image/png'
+  | 'image/jpeg'
+  | 'image/gif'
+  | 'image/webp'
+  | 'application/pdf';
+
+/**
+ * Binary file (image or PDF) attached to an agent prompt and sent as a native
+ * content block. `data` is standard base64 without a `data:` prefix. Text-like
+ * files are inlined into the prompt text instead.
+ */
+export interface PromptAttachment {
+  name: string;
+  mimeType: PromptAttachmentMime;
+  data: string;
+}
 
 export interface DiagnosticAttachment {
   id: string;

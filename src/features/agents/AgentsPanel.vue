@@ -1,12 +1,34 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import type { ProviderDescriptor } from '../../ipc/types';
+import type { PromptAttachment, ProviderDescriptor } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
+import { useChatAttachments } from './useChatAttachments';
+import AttachmentViewer from './AttachmentViewer.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 const quickPrompt = ref('');
+const attachInputRef = ref<HTMLInputElement | null>(null);
+const {
+  attachments,
+  notice: attachNotice,
+  dragDepth,
+  onFilesSelected,
+  onDragEnter,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  remove: removeAttachment,
+  clear: clearAttachments,
+  buildPrompt,
+} = useChatAttachments();
+const viewingAttachment = ref<PromptAttachment | null>(null);
+
+const promptEnabled = computed(
+  () => !!workspace.workspace && canDirectPrompt.value && !agents.loading,
+);
 
 const canDirectPrompt = computed(() => {
   if (agents.activeSession) return true;
@@ -28,7 +50,33 @@ onMounted(() => {
   if (agents.providers.length === 0) {
     void agents.refreshProviders();
   }
+  if (workspace.workspace) {
+    void agents.loadSavedConversations();
+  }
 });
+
+/** Saved conversations that aren't already open as live sessions. */
+const resumableConversations = computed(() =>
+  agents.savedConversations.filter((c) => !agents.sessions.some((s) => s.id === c.id)),
+);
+
+function providerLabel(provider: string): string {
+  if (provider === 'claude-terminal') return 'Claude Code';
+  if (provider === 'antigravity') return 'Antigravity';
+  return provider;
+}
+
+function relativeTime(ms: number): string {
+  const diff = Date.now() - ms;
+  const mins = Math.round(diff / 60_000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(ms).toLocaleDateString();
+}
 
 function onLaunchProvider(desc: ProviderDescriptor): void {
   if (!desc.enabled) return;
@@ -40,22 +88,47 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 }
 
 async function onSendDirectPrompt(preset?: string): Promise<void> {
-  const text = (preset ?? quickPrompt.value).trim();
-  if (!text || !workspace.workspace) return;
+  const raw = (preset ?? quickPrompt.value).trim();
+  if (!raw || !workspace.workspace) return;
+  // Presets (Review Diff / Inspect Repo) leave pending attachments untouched.
+  const { text, binary } = preset ? { text: raw, binary: [] } : buildPrompt(raw);
   if (!preset) {
     quickPrompt.value = '';
+    clearAttachments();
   }
   if (!agents.activeSession) {
     const acp = agents.providers.find((p) => p.transport === 'acp-v1' && p.enabled);
     if (!acp) return;
     await agents.startAcpSession(acp.provider);
   }
-  await agents.sendPrompt(text);
+  await agents.sendPrompt(text, binary);
+}
+
+function onPanelDrop(ev: DragEvent): void {
+  if (!promptEnabled.value) {
+    dragDepth.value = 0;
+    return;
+  }
+  void onDrop(ev);
 }
 </script>
 
 <template>
-  <aside class="panel">
+  <aside
+    class="panel"
+    :class="{ 'drop-active': dragDepth > 0 }"
+    @dragenter.prevent="onDragEnter"
+    @dragover.prevent="onDragOver"
+    @dragleave="onDragLeave"
+    @drop.prevent="onPanelDrop"
+  >
+    <div v-if="dragDepth > 0" class="drop-overlay">
+      {{
+        promptEnabled
+          ? 'Drop files to attach to the prompt (images, PDF, DOCX, CSV, JSON, text)'
+          : 'Open a workspace with an ACP provider to attach files'
+      }}
+    </div>
     <div class="panel-header">
       <span>AI AGENTS</span>
       <button type="button" class="mini-btn" @click="agents.refreshProviders()">
@@ -86,10 +159,59 @@ async function onSendDirectPrompt(preset?: string): Promise<void> {
           class="prompt-input"
           rows="3"
           placeholder="Ask the agent about this workspace (Cmd/Ctrl+Enter to send)..."
-          :disabled="!workspace.workspace || !canDirectPrompt || agents.loading"
+          :disabled="!promptEnabled"
           @keydown.meta.enter="onSendDirectPrompt()"
           @keydown.ctrl.enter="onSendDirectPrompt()"
         />
+        <div v-if="attachNotice" class="attach-notice">{{ attachNotice }}</div>
+        <div v-if="attachments.length > 0" class="chip-row">
+          <span v-for="att in attachments" :key="att.id" class="file-chip">
+            <button
+              v-if="att.kind === 'binary'"
+              type="button"
+              class="file-chip-view"
+              :title="`View ${att.name}`"
+              @click="viewingAttachment = att.file"
+            >
+              <img
+                v-if="isImageAttachment(att.file)"
+                class="file-chip-thumb"
+                :src="attachmentSrc(att.file)"
+                :alt="att.name"
+              />
+              <span v-else class="file-chip-badge">PDF</span>
+              <span class="file-chip-name">{{ att.name }}</span>
+            </button>
+            <span v-else class="file-chip-name" :title="att.name">{{ att.name }}</span>
+            <button
+              type="button"
+              class="file-chip-remove"
+              title="Remove attachment"
+              aria-label="Remove attachment"
+              @click="removeAttachment(att.id)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
+        <div class="meta-row">
+          <button
+            type="button"
+            class="mini-btn"
+            :disabled="!promptEnabled"
+            title="Attach files (images, PDF, DOCX, CSV, JSON, text) — or drag & drop"
+            @click="attachInputRef?.click()"
+          >
+            Attach
+          </button>
+          <input
+            ref="attachInputRef"
+            type="file"
+            multiple
+            class="sr-file-input"
+            @change="onFilesSelected"
+          />
+        </div>
         <div class="meta-row">
           <button
             type="button"
@@ -131,6 +253,13 @@ async function onSendDirectPrompt(preset?: string): Promise<void> {
               type="button"
               class="mini-btn"
               @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-once')"
+            >
+              Allow Once
+            </button>
+            <button
+              type="button"
+              class="mini-btn"
+              @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-always')"
             >
               Allow
             </button>
@@ -206,12 +335,49 @@ async function onSendDirectPrompt(preset?: string): Promise<void> {
           </button>
         </div>
       </div>
+
+      <div v-if="resumableConversations.length > 0" class="section-label">
+        SAVED CONVERSATIONS
+      </div>
+      <div
+        v-for="c in resumableConversations"
+        :key="c.id"
+        class="card session-card"
+        :title="`Resume “${c.title}”`"
+        @click="agents.resumeConversation(c.id)"
+      >
+        <div class="conv-title">{{ c.title }}</div>
+        <div class="meta-row">
+          <span class="mono-muted">{{ providerLabel(c.provider) }} · {{ relativeTime(c.updatedAtMs) }}</span>
+          <span class="conv-actions">
+            <button
+              type="button"
+              class="mini-btn"
+              :disabled="agents.loading || !workspace.workspace"
+              @click.stop="agents.resumeConversation(c.id)"
+            >
+              Resume
+            </button>
+            <button
+              type="button"
+              class="mini-btn"
+              title="Delete saved conversation"
+              aria-label="Delete saved conversation"
+              @click.stop="agents.deleteConversation(c.id)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
+      </div>
     </div>
+    <AttachmentViewer :attachment="viewingAttachment" @close="viewingAttachment = null" />
   </aside>
 </template>
 
 <style scoped>
 .panel {
+  position: relative;
   width: 270px;
   min-width: 240px;
   display: flex;
@@ -386,6 +552,127 @@ async function onSendDirectPrompt(preset?: string): Promise<void> {
   max-height: 120px;
   overflow-y: auto;
   white-space: pre-wrap;
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 4px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  border: 1px dashed var(--accent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.sr-file-input {
+  display: none;
+}
+
+.attach-notice {
+  font-size: 11px;
+  color: var(--warn);
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 6px;
+  border-radius: 5px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.file-chip-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.file-chip-badge {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--accent-muted);
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.file-chip-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-chip-view {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.file-chip-view:hover .file-chip-name {
+  color: var(--text-primary);
+}
+
+.file-chip-remove {
+  background: transparent;
+  border: none;
+  padding: 0 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.file-chip-remove:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.conv-title {
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-actions {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .inline-perm {

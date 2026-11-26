@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
   AgentAccountProfile,
+  AgentConversationSummary,
+  ResumedConversation,
   AgentPromptResult,
   AgentProviderId,
   AgentSessionDetail,
@@ -11,6 +13,7 @@ import type {
   AppSettings,
   DeploymentRecord,
   DiagnosticAttachment,
+  PromptAttachment,
   DiagnosticSourceKind,
   DirEntry,
   ExtensionRecord,
@@ -499,10 +502,12 @@ export async function agentSendPrompt(
   prompt: string,
   model?: string | null,
   effort?: string | null,
+  attachments: PromptAttachment[] = [],
 ): Promise<AgentPromptResult> {
   return invoke<AgentPromptResult>('agent_send_prompt', {
     sessionId,
     prompt,
+    attachments,
     model: model ?? null,
     effort: effort ?? null,
   });
@@ -516,6 +521,13 @@ export async function agentRespondPermission(
   return invoke<void>('agent_respond_permission', { sessionId, requestId, decision });
 }
 
+export async function agentSetApprovalMode(
+  sessionId: string,
+  mode: import('./types').AgentApprovalMode,
+): Promise<AgentSessionSummary> {
+  return invoke<AgentSessionSummary>('agent_set_approval_mode', { sessionId, mode });
+}
+
 export async function agentGetSession(sessionId: string): Promise<AgentSessionDetail> {
   return invoke<AgentSessionDetail>('agent_get_session', { sessionId });
 }
@@ -526,6 +538,28 @@ export async function agentCloseSession(sessionId: string): Promise<void> {
 
 export async function agentSetModel(sessionId: string, modelId: string): Promise<void> {
   return invoke<void>('agent_set_model', { sessionId, modelId });
+}
+
+/** Saves a live session for resume after restart; false if nothing resumable yet. */
+export async function agentSaveConversation(
+  sessionId: string,
+  profileId: string | null,
+  title: string,
+  prompts: unknown[],
+): Promise<boolean> {
+  return invoke<boolean>('agent_save_conversation', { sessionId, profileId, title, prompts });
+}
+
+export async function agentListConversations(): Promise<AgentConversationSummary[]> {
+  return invoke<AgentConversationSummary[]>('agent_list_conversations');
+}
+
+export async function agentDeleteConversation(conversationId: string): Promise<void> {
+  return invoke<void>('agent_delete_conversation', { conversationId });
+}
+
+export async function agentResumeConversation(conversationId: string): Promise<ResumedConversation> {
+  return invoke<ResumedConversation>('agent_resume_conversation', { conversationId });
 }
 
 export async function onAgentPermissionRequest(
