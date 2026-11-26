@@ -861,8 +861,11 @@ pub fn agent_set_approval_mode(
 pub fn agent_get_session(
     state: State<'_, AppState>,
     session_id: String,
+    since_sequence: Option<u64>,
 ) -> Result<AgentSessionDetail, AppError> {
-    state.agents.get_session_detail(&session_id)
+    state
+        .agents
+        .get_session_detail_since(&session_id, since_sequence)
 }
 
 #[tauri::command]
@@ -1148,6 +1151,64 @@ pub async fn github_rerun_workflow(
 }
 
 #[tauri::command]
+pub async fn github_cancel_workflow_run(
+    state: State<'_, AppState>,
+    slug: String,
+    run_id: u64,
+    request_id: Option<String>,
+) -> Result<(), AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.cancel_workflow_run(&slug, run_id, request_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn github_analyze_workflows(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::github::WorkflowAnalysis>, AppError> {
+    let root = state.workspace.current_root()?;
+    crate::github::analyze_workspace_workflows(&root)
+}
+
+#[tauri::command]
+pub fn project_config_load(
+    state: State<'_, AppState>,
+) -> Result<Option<crate::workspace::project_config::ProjectConfigSummary>, AppError> {
+    let root = state.workspace.current_root()?;
+    let path = root.join("nostd.yaml");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| AppError::Io(format!("Failed to read nostd.yaml: {e}")))?;
+    Ok(Some(
+        crate::workspace::project_config::parse_project_config_yaml(&content)?,
+    ))
+}
+
+#[tauri::command]
+pub fn project_config_export(
+    state: State<'_, AppState>,
+    repository: Option<String>,
+) -> Result<String, AppError> {
+    let root = state.workspace.current_root()?;
+    let name = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("workspace");
+    Ok(
+        crate::workspace::project_config::export_sanitized_project_config(
+            name,
+            repository.as_deref(),
+            &[],
+        ),
+    )
+}
+
+#[tauri::command]
 pub fn cicd_list_deployment_history(
     state: State<'_, AppState>,
     limit: Option<usize>,
@@ -1391,6 +1452,38 @@ pub fn lsp_get_diagnostics(
     relative_path: String,
 ) -> Result<Vec<LspDiagnostic>, AppError> {
     state.lsp.get_diagnostics(&server_id, &relative_path)
+}
+
+#[tauri::command]
+pub async fn lsp_request_completions(
+    state: State<'_, AppState>,
+    server_id: String,
+    relative_path: String,
+    line: u32,
+    character: u32,
+) -> Result<Vec<crate::runtime::lsp::LspCompletionItem>, AppError> {
+    let lsp = Arc::clone(&state.lsp);
+    tauri::async_runtime::spawn_blocking(move || {
+        lsp.request_completions(&server_id, &relative_path, line, character)
+    })
+    .await
+    .map_err(|e| AppError::Io(format!("LSP completion task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn lsp_request_hover(
+    state: State<'_, AppState>,
+    server_id: String,
+    relative_path: String,
+    line: u32,
+    character: u32,
+) -> Result<Option<crate::runtime::lsp::LspHoverResult>, AppError> {
+    let lsp = Arc::clone(&state.lsp);
+    tauri::async_runtime::spawn_blocking(move || {
+        lsp.request_hover(&server_id, &relative_path, line, character)
+    })
+    .await
+    .map_err(|e| AppError::Io(format!("LSP hover task failed: {e}")))?
 }
 
 #[tauri::command]

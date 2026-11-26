@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { defineStore } from 'pinia';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import {
@@ -109,7 +109,7 @@ export const useAgentsStore = defineStore('agents', () => {
   const providers = ref<ProviderDescriptor[]>([]);
   const sessions = ref<AgentSessionSummary[]>([]);
   const activeSessionId = ref<string | null>(null);
-  const activeDetail = ref<AgentSessionDetail | null>(null);
+  const activeDetail = shallowRef<AgentSessionDetail | null>(null);
   const pendingPermissions = ref<PendingPermissionItem[]>([]);
   const pendingProviderTerminal = ref<ProviderTerminalLaunchRequest | null>(null);
 
@@ -443,18 +443,67 @@ export const useAgentsStore = defineStore('agents', () => {
     return true;
   }
 
-  async function refreshActiveSession(): Promise<void> {
+  let refreshInFlight = false;
+  let lastDetailFingerprint = '';
+
+  function detailFingerprint(detail: AgentSessionDetail): string {
+    const evs = detail.events;
+    const last = evs[evs.length - 1];
+    const lastLen = last ? JSON.stringify(last.payload).length : 0;
+    return `${detail.summary.id}|${detail.summary.state}|${evs.length}|${last?.sequence ?? 0}|${lastLen}|${detail.pendingPermissions.length}`;
+  }
+
+  async function refreshActiveSession(force = false): Promise<void> {
     if (!activeSessionId.value) return;
+    if (refreshInFlight && !force) return;
+    refreshInFlight = true;
     try {
-      const detail = await agentGetSession(activeSessionId.value);
-      activeDetail.value = detail;
-      upsertSessionSummary(detail.summary);
-      pendingPermissions.value = [
-        ...pendingPermissions.value.filter((p) => p.sessionId !== detail.summary.id),
-        ...detail.pendingPermissions,
-      ];
+      const existing = activeDetail.value;
+      const canDelta =
+        !force &&
+        existing &&
+        existing.summary.id === activeSessionId.value &&
+        existing.events.length > 0;
+      const sinceSeq = canDelta
+        ? existing.events[existing.events.length - 1].sequence
+        : undefined;
+
+      const detail = await agentGetSession(activeSessionId.value, sinceSeq);
+
+      let mergedDetail: AgentSessionDetail = detail;
+      if (canDelta && sinceSeq !== undefined) {
+        const prev = existing.events;
+        const delta = detail.events;
+        if (delta.length === 0) {
+          mergedDetail = { ...detail, events: prev };
+        } else {
+          // Replace the tail event if coalesced in place, then append newer events
+          const base =
+            prev.length > 0 && prev[prev.length - 1].sequence === delta[0].sequence
+              ? prev.slice(0, -1)
+              : prev;
+          const combined = base.concat(delta);
+          mergedDetail = {
+            ...detail,
+            events: combined.length > 800 ? combined.slice(combined.length - 800) : combined,
+          };
+        }
+      }
+
+      const fp = detailFingerprint(mergedDetail);
+      if (force || fp !== lastDetailFingerprint) {
+        lastDetailFingerprint = fp;
+        activeDetail.value = mergedDetail;
+        upsertSessionSummary(mergedDetail.summary);
+        pendingPermissions.value = [
+          ...pendingPermissions.value.filter((p) => p.sessionId !== mergedDetail.summary.id),
+          ...mergedDetail.pendingPermissions,
+        ];
+      }
     } catch (err) {
       error.value = formatIpcError(err);
+    } finally {
+      refreshInFlight = false;
     }
   }
 
@@ -500,7 +549,7 @@ export const useAgentsStore = defineStore('agents', () => {
 
         const pollTimer = setInterval(() => {
           void refreshActiveSession();
-        }, 600);
+        }, 800);
 
         try {
           clearError();
@@ -576,8 +625,9 @@ export const useAgentsStore = defineStore('agents', () => {
       if (activeSessionId.value === sessionId) {
         activeSessionId.value = sessions.value[0]?.id ?? null;
         activeDetail.value = null;
+        lastDetailFingerprint = '';
         if (activeSessionId.value) {
-          void refreshActiveSession();
+          void refreshActiveSession(true);
         }
       }
     } catch (err) {
@@ -587,8 +637,9 @@ export const useAgentsStore = defineStore('agents', () => {
 
   function openSession(sessionId: string): void {
     activeSessionId.value = sessionId;
+    lastDetailFingerprint = '';
     showDashboard.value = true;
-    void refreshActiveSession();
+    void refreshActiveSession(true);
   }
 
   function closeDashboard(): void {
@@ -598,6 +649,7 @@ export const useAgentsStore = defineStore('agents', () => {
   function startNewChat(): void {
     activeSessionId.value = null;
     activeDetail.value = null;
+    lastDetailFingerprint = '';
     showDashboard.value = true;
   }
 
@@ -631,6 +683,7 @@ export const useAgentsStore = defineStore('agents', () => {
     const ids = sessions.value.map((s) => s.id);
     activeSessionId.value = null;
     activeDetail.value = null;
+    lastDetailFingerprint = '';
     sessions.value = [];
     userPrompts.value = [];
     queuedPrompts.value = [];

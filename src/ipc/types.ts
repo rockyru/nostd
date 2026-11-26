@@ -657,6 +657,36 @@ export interface LspSessionInfo {
   diagnosticCount: number;
 }
 
+export interface LspCompletionItem {
+  label: string;
+  detail: string | null;
+  insertText: string | null;
+  kind: number | null;
+}
+
+export interface LspHoverResult {
+  contents: string;
+}
+
+export interface WorkflowDagNode {
+  id: string;
+  name: string;
+  needs: string[];
+}
+
+export interface WorkflowYamlDiagnostic {
+  file: string;
+  line: number;
+  severity: string;
+  message: string;
+}
+
+export interface WorkflowAnalysis {
+  file: string;
+  jobs: WorkflowDagNode[];
+  diagnostics: WorkflowYamlDiagnostic[];
+}
+
 export interface ExtensionCapabilities {
   workspaceRead: string[];
   workspaceWrite: string[];

@@ -76,6 +76,10 @@ function startInspectorResize(ev: MouseEvent): void {
 
 onBeforeUnmount(() => {
   inspectorResizeCleanup?.();
+  if (resizeRafId !== null) {
+    cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
 });
 const showSlashMenu = ref(false);
 const slashSelectedIndex = ref(0);
@@ -503,8 +507,34 @@ watch(
   },
 );
 
+const markdownCache = new Map<string, string>();
+function cachedMarkdownHtml(text: string): string {
+  const hit = markdownCache.get(text);
+  if (hit !== undefined) return hit;
+  const html = renderMarkdownHtml(text);
+  if (markdownCache.size >= 200) {
+    const oldest = markdownCache.keys().next().value;
+    if (oldest !== undefined) markdownCache.delete(oldest);
+  }
+  markdownCache.set(text, html);
+  return html;
+}
+
+const openRawEvents = ref<Record<string, boolean>>({});
+function onToggleRawEvent(id: string, ev: Event): void {
+  const isOpen = (ev.target as HTMLDetailsElement | null)?.open ?? false;
+  if (isOpen) {
+    openRawEvents.value = { ...openRawEvents.value, [id]: true };
+  }
+}
+
+let resizeRafId: number | null = null;
 watch(promptText, () => {
-  void nextTick(resizeComposer);
+  if (resizeRafId !== null) return;
+  resizeRafId = requestAnimationFrame(() => {
+    resizeRafId = null;
+    resizeComposer();
+  });
 });
 
 function resizeComposer(): void {
@@ -515,9 +545,13 @@ function resizeComposer(): void {
 }
 
 function onPromptInput(): void {
-  showSlashMenu.value = promptText.value.startsWith('/');
-  slashSelectedIndex.value = 0;
-  resizeComposer();
+  const startsWithSlash = promptText.value.startsWith('/');
+  if (showSlashMenu.value !== startsWithSlash) {
+    showSlashMenu.value = startsWithSlash;
+  }
+  if (startsWithSlash) {
+    slashSelectedIndex.value = 0;
+  }
 }
 
 function onSlashArrow(delta: number, event: KeyboardEvent): void {
@@ -1076,6 +1110,7 @@ const agySlashCommands = computed<SlashCommandOption[]>(() => {
 });
 
 const filteredSlashOptions = computed<SlashCommandOption[]>(() => {
+  if (!showSlashMenu.value) return [];
   const byCmd = new Map<string, SlashCommandOption>();
   for (const item of slashCommands) byCmd.set(item.cmd, item);
   if (activeChatProvider.value?.provider === 'claude-terminal') {
@@ -1272,42 +1307,6 @@ async function openChangeDiffInSplit(
             {{ agents.error }}
           </div>
 
-          <div
-            v-for="perm in sessionPermissions"
-            :key="JSON.stringify(perm.requestId)"
-            class="approval-card"
-          >
-            <div class="approval-head">
-              <span class="approval-kicker">Approval Required</span>
-              <span class="approval-tool">{{ perm.toolName }}</span>
-            </div>
-            <pre class="approval-cmd">{{ perm.title }}</pre>
-            <div class="approval-actions">
-              <button
-                type="button"
-                class="approval-allow"
-                @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-once')"
-              >
-                Allow Once
-              </button>
-              <button
-                type="button"
-                class="approval-allow"
-                title="Allow and remember this tool for the current session"
-                @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-always')"
-              >
-                Allow
-              </button>
-              <button
-                type="button"
-                class="approval-deny"
-                @click="agents.respondPermission(perm.sessionId, perm.requestId, 'deny')"
-              >
-                Deny
-              </button>
-            </div>
-          </div>
-
           <div ref="chatScrollRef" class="events-pane" @scroll.passive="onChatScroll">
             <div v-if="chatTimeline.length === 0 && !agents.loading" class="welcome-card">
               <NostdLogo :size="38" />
@@ -1333,7 +1332,17 @@ async function openChangeDiffInSplit(
               </div>
             </div>
 
-            <template v-for="block in timelineBlocks" :key="block.id">
+            <div
+              v-for="block in timelineBlocks"
+              :key="block.id"
+              v-memo="[
+                block.id,
+                block.kind === 'tools'
+                  ? `${block.items.length}:${block.items.map((s) => `${s.status ?? ''}:${Boolean(openRawEvents[s.id])}`).join(',')}`
+                  : `${block.item.text.length}:${block.item.status ?? ''}:${answeredQuestionIds.has(block.item.id)}:${Boolean(openRawEvents[block.item.id])}:${canSendPrompt}`,
+              ]"
+              class="timeline-block"
+            >
               <div v-if="block.kind === 'tools'" class="tool-group">
                 <div v-if="block.items.length > 1" class="tool-group-head">
                   <span>{{ block.items.length }} steps</span>
@@ -1399,9 +1408,9 @@ async function openChangeDiffInSplit(
                   <div class="tool-body">
                     <pre v-if="toolDetail(step)" class="tool-pre tool-pre-input">{{ toolDetail(step) }}</pre>
                     <pre v-if="toolOutput(step)" class="tool-pre">{{ toolOutput(step) }}</pre>
-                    <details class="tool-raw">
+                    <details class="tool-raw" @toggle="onToggleRawEvent(step.id, $event)">
                       <summary>Raw event</summary>
-                      <pre class="tool-pre">{{ JSON.stringify(step.raw, null, 2) }}</pre>
+                      <pre v-if="openRawEvents[step.id]" class="tool-pre">{{ JSON.stringify(step.raw, null, 2) }}</pre>
                     </details>
                   </div>
                 </details>
@@ -1437,7 +1446,7 @@ async function openChangeDiffInSplit(
               </div>
 
               <div v-else-if="item.kind === 'assistant'" class="assistant-msg">
-                <div class="assistant-text md-chat" v-html="renderMarkdownHtml(item.text)" />
+                <div class="assistant-text md-chat" v-html="cachedMarkdownHtml(item.text)" />
               </div>
 
               <details v-else-if="item.kind === 'thought'" class="thought-row">
@@ -1463,15 +1472,15 @@ async function openChangeDiffInSplit(
                   :status="item.status"
                   @open="openFileInSplit"
                 />
-                <details class="diff-raw">
+                <details class="diff-raw" @toggle="onToggleRawEvent(item.id, $event)">
                   <summary class="mono-muted">Raw event</summary>
-                  <pre class="event-pre">{{ JSON.stringify(item.raw, null, 2) }}</pre>
+                  <pre v-if="openRawEvents[item.id]" class="event-pre">{{ JSON.stringify(item.raw, null, 2) }}</pre>
                 </details>
               </div>
 
               </template>
               </template>
-            </template>
+            </div>
 
             <div v-if="agents.loading" class="typing-indicator" role="status">
               <span class="typing-dots" aria-hidden="true"><i /><i /><i /></span>
@@ -1520,6 +1529,49 @@ async function openChangeDiffInSplit(
                 <span class="slash-cmd">{{ item.cmd }}</span>
                 <span class="slash-label">{{ item.label }}</span>
               </button>
+            </div>
+
+            <div v-if="sessionPermissions.length > 0" class="approval-dock" role="region" aria-label="Pending tool approvals">
+              <div
+                v-for="perm in sessionPermissions"
+                :key="JSON.stringify(perm.requestId)"
+                class="approval-card"
+              >
+                <div class="approval-head">
+                  <div class="approval-meta">
+                    <span class="approval-dot" aria-hidden="true" />
+                    <span class="approval-kicker">Approval</span>
+                    <span class="approval-tool">{{ perm.toolName }}</span>
+                  </div>
+                  <div class="approval-actions">
+                    <button
+                      type="button"
+                      class="approval-btn approval-allow"
+                      title="Allow this action once"
+                      @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-once')"
+                    >
+                      Allow
+                    </button>
+                    <button
+                      type="button"
+                      class="approval-btn approval-always"
+                      title="Allow and remember this tool for the current session"
+                      @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-always')"
+                    >
+                      Always
+                    </button>
+                    <button
+                      type="button"
+                      class="approval-btn approval-deny"
+                      title="Deny this action"
+                      @click="agents.respondPermission(perm.sessionId, perm.requestId, 'deny')"
+                    >
+                      Deny
+                    </button>
+                  </div>
+                </div>
+                <pre class="approval-cmd">{{ perm.title }}</pre>
+              </div>
             </div>
 
             <form
@@ -2255,6 +2307,13 @@ async function openChangeDiffInSplit(
 
 .events-pane > * {
   flex-shrink: 0;
+}
+
+.timeline-block {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
 }
 
 .welcome-card {
@@ -3628,15 +3687,23 @@ async function openChangeDiffInSplit(
   color: var(--danger);
 }
 
-.approval-card {
-  margin: 12px 16px 0;
-  padding: 12px 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--bg-elevated);
+.approval-dock {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.approval-card {
+  padding: 8px 10px;
+  border: 1px solid rgba(229, 181, 103, 0.42);
+  border-left: 3px solid var(--warn);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .approval-head {
@@ -3644,74 +3711,109 @@ async function openChangeDiffInSplit(
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.approval-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.approval-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px rgba(229, 181, 103, 0.2);
 }
 
 .approval-kicker {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--warn);
 }
 
 .approval-tool {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  padding: 2px 7px;
-  border-radius: 999px;
+  padding: 1px 6px;
+  border-radius: 4px;
   background: var(--bg-surface);
-  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .approval-cmd {
   margin: 0;
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.45;
+  font-size: 11px;
+  line-height: 1.4;
   color: var(--text-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
-  max-height: 120px;
+  max-height: 84px;
   overflow-y: auto;
 }
 
 .approval-actions {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.approval-btn {
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: filter 100ms ease, background-color 100ms ease, color 100ms ease;
 }
 
 .approval-allow {
-  border: none;
-  border-radius: 6px;
+  border: 1px solid transparent;
   background: var(--accent);
   color: var(--on-accent);
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
 }
 
 .approval-allow:hover {
-  filter: brightness(1.06);
+  filter: brightness(1.08);
+}
+
+.approval-always {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.approval-always:hover {
+  background: var(--bg-hover);
 }
 
 .approval-deny {
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  padding: 6px 12px;
-  font-size: 12px;
-  cursor: pointer;
+  border: 1px solid rgba(224, 108, 117, 0.35);
+  background: rgba(224, 108, 117, 0.08);
+  color: var(--danger);
 }
 
 .approval-deny:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+  background: rgba(224, 108, 117, 0.18);
 }
 
 .btn {

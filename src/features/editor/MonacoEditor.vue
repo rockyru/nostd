@@ -3,7 +3,13 @@ import { markRaw, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import * as monaco from 'monaco-editor';
 import { ensureMonacoWorkers } from './monacoWorkers';
 import { ensureMonacoThemes, monacoThemeName } from './monacoThemes';
-import { lspGetDiagnostics, lspListActive, lspNotifyDocument } from '../../ipc/client';
+import {
+  lspGetDiagnostics,
+  lspListActive,
+  lspNotifyDocument,
+  lspRequestCompletions,
+  lspRequestHover,
+} from '../../ipc/client';
 import type { EditorTab } from '../../stores/workspace';
 import type { ThemeMode } from '../../ipc/types';
 
@@ -34,6 +40,7 @@ let disposables: monaco.IDisposable[] = [];
 let applyingExternal = false;
 let lspDocVersion = 1;
 let lspSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let lspServerRunning = false;
 
 function lspServerForLanguage(lang: string): string | null {
   switch (lang) {
@@ -62,7 +69,8 @@ async function syncLspDiagnostics(isOpen: boolean): Promise<void> {
   if (!serverId) return;
   try {
     const active = await lspListActive();
-    if (!active.some((s) => s.serverId === serverId)) return;
+    lspServerRunning = active.some((s) => s.serverId === serverId);
+    if (!lspServerRunning) return;
     lspDocVersion += 1;
     await lspNotifyDocument({
       serverId,
@@ -103,6 +111,11 @@ function disposeListeners(): void {
 }
 
 function destroyEditors(): void {
+  if (lspSyncTimer) {
+    clearTimeout(lspSyncTimer);
+    lspSyncTimer = null;
+  }
+  lspServerRunning = false;
   disposeListeners();
 
   if (codeEditor.value) {
@@ -214,6 +227,64 @@ function mountEditor(): void {
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
     emit('save');
   });
+
+  const activeServerId = lspServerForLanguage(props.tab.language);
+  if (activeServerId) {
+    const tabPath = props.tab.relativePath;
+    disposables.push(
+      monaco.languages.registerCompletionItemProvider(props.tab.language, {
+        triggerCharacters: ['.', ':', '/'],
+        async provideCompletionItems(m, pos) {
+          if (m !== model || !lspServerRunning) return { suggestions: [] };
+          try {
+            const items = await lspRequestCompletions(
+              activeServerId,
+              tabPath,
+              pos.lineNumber - 1,
+              pos.column - 1,
+            );
+            const word = m.getWordUntilPosition(pos);
+            const range = {
+              startLineNumber: pos.lineNumber,
+              endLineNumber: pos.lineNumber,
+              startColumn: word.startColumn,
+              endColumn: word.endColumn,
+            };
+            return {
+              suggestions: items.map((item) => ({
+                label: item.label,
+                kind: (item.kind ?? monaco.languages.CompletionItemKind.Text) as monaco.languages.CompletionItemKind,
+                detail: item.detail ?? undefined,
+                insertText: item.insertText ?? item.label,
+                range,
+              })),
+            };
+          } catch {
+            return { suggestions: [] };
+          }
+        },
+      }),
+      monaco.languages.registerHoverProvider(props.tab.language, {
+        async provideHover(m, pos) {
+          if (m !== model || !lspServerRunning) return null;
+          try {
+            const hover = await lspRequestHover(
+              activeServerId,
+              tabPath,
+              pos.lineNumber - 1,
+              pos.column - 1,
+            );
+            if (!hover || !hover.contents) return null;
+            return {
+              contents: [{ value: hover.contents }],
+            };
+          } catch {
+            return null;
+          }
+        },
+      }),
+    );
+  }
 
   const VOID_HTML_TAGS = new Set([
     'area',

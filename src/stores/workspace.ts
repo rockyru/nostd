@@ -78,6 +78,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const expandedDirs = ref<Record<string, boolean>>({});
   const openTabs = ref<EditorTab[]>([]);
   const activeTabPath = ref<string | null>(null);
+  const secondaryTabPath = ref<string | null>(null);
   const diffMode = ref(false);
   const filePreviewMode = ref(false);
   const pendingNewFileDir = ref<string | null>(null);
@@ -105,6 +106,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   const activeTab = computed(
     () => openTabs.value.find((t) => t.relativePath === activeTabPath.value) ?? null,
+  );
+  const secondaryTab = computed(
+    () => openTabs.value.find((t) => t.relativePath === secondaryTabPath.value) ?? null,
   );
 
   function applyTheme(theme: AppSettings['theme']): void {
@@ -655,12 +659,29 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? null;
       activeTabPath.value = fallback ? fallback.relativePath : null;
     }
+    if (secondaryTabPath.value === relativePath) {
+      secondaryTabPath.value = null;
+    }
     void persistTabsNow();
   }
 
   function setActiveTab(relativePath: string): void {
     activeTabPath.value = relativePath;
     void persistTabsNow();
+  }
+
+  function setSecondaryTab(relativePath: string | null): void {
+    secondaryTabPath.value = relativePath;
+  }
+
+  function toggleSplitEditor(): void {
+    if (secondaryTabPath.value) {
+      secondaryTabPath.value = null;
+      return;
+    }
+    if (openTabs.value.length === 0) return;
+    const other = openTabs.value.find((t) => t.relativePath !== activeTabPath.value);
+    secondaryTabPath.value = other ? other.relativePath : activeTabPath.value;
   }
 
   function toggleDiffMode(): void {
@@ -787,6 +808,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     openTabs,
     activeTabPath,
     activeTab,
+    secondaryTabPath,
+    secondaryTab,
     diffMode,
     filePreviewMode,
     pendingNewFileDir,
@@ -829,6 +852,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     handleFsChanged,
     closeTab,
     setActiveTab,
+    setSecondaryTab,
+    toggleSplitEditor,
     toggleDiffMode,
     setCursorPosition,
     runSearch,

@@ -528,8 +528,14 @@ export async function agentSetApprovalMode(
   return invoke<AgentSessionSummary>('agent_set_approval_mode', { sessionId, mode });
 }
 
-export async function agentGetSession(sessionId: string): Promise<AgentSessionDetail> {
-  return invoke<AgentSessionDetail>('agent_get_session', { sessionId });
+export async function agentGetSession(
+  sessionId: string,
+  sinceSequence?: number,
+): Promise<AgentSessionDetail> {
+  return invoke<AgentSessionDetail>(
+    'agent_get_session',
+    sinceSequence !== undefined ? { sessionId, sinceSequence } : { sessionId },
+  );
 }
 
 export async function agentCloseSession(sessionId: string): Promise<void> {
@@ -648,6 +654,22 @@ export async function githubRerunWorkflow(
     failedOnly,
     requestId: requestId ?? null,
   });
+}
+
+export async function githubCancelWorkflowRun(
+  slug: string,
+  runId: number,
+  requestId?: string,
+): Promise<void> {
+  return invoke<void>('github_cancel_workflow_run', {
+    slug,
+    runId,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubAnalyzeWorkflows(): Promise<import('./types').WorkflowAnalysis[]> {
+  return invoke<import('./types').WorkflowAnalysis[]>('github_analyze_workflows');
 }
 
 export async function cicdListDeploymentHistory(limit = 50): Promise<DeploymentRecord[]> {
@@ -771,6 +793,34 @@ export async function lspGetDiagnostics(
   relativePath: string,
 ): Promise<LspDiagnostic[]> {
   return invoke<LspDiagnostic[]>('lsp_get_diagnostics', { serverId, relativePath });
+}
+
+export async function lspRequestCompletions(
+  serverId: string,
+  relativePath: string,
+  line: number,
+  character: number,
+): Promise<import('./types').LspCompletionItem[]> {
+  return invoke<import('./types').LspCompletionItem[]>('lsp_request_completions', {
+    serverId,
+    relativePath,
+    line,
+    character,
+  });
+}
+
+export async function lspRequestHover(
+  serverId: string,
+  relativePath: string,
+  line: number,
+  character: number,
+): Promise<import('./types').LspHoverResult | null> {
+  return invoke<import('./types').LspHoverResult | null>('lsp_request_hover', {
+    serverId,
+    relativePath,
+    line,
+    character,
+  });
 }
 
 export async function lspListActive(): Promise<LspSessionInfo[]> {
