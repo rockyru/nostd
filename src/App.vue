@@ -15,8 +15,10 @@ import LocalPreviewPane from './features/preview/LocalPreviewPane.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
 import FilePreview from './components/FilePreview.vue';
+import ConfirmDialog from './components/ConfirmDialog.vue';
 import NostdLogo from './components/NostdLogo.vue';
 import RailIcon from './components/RailIcon.vue';
+import { requestConfirm } from './utils/confirm';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
 import { useAgentsStore } from './stores/agents';
@@ -30,7 +32,66 @@ const githubStore = useGitHubStore();
 const agentsStore = useAgentsStore();
 const terminalState = ref('idle');
 const showPreview = ref(false);
+const showRightAiPanel = ref(true);
+const rightAiWidth = ref(360);
+const sidebarCollapsed = ref(false);
+const sidebarWidth = ref(260);
+const splitEditorWidth = ref(520);
 let unlistenFs: UnlistenFn | null = null;
+let activeResizeCleanup: (() => void) | null = null;
+
+function beginDragResize(
+  startX: number,
+  initialWidth: number,
+  direction: 1 | -1,
+  minWidth: number,
+  maxWidth: number,
+  applyWidth: (next: number) => void,
+): void {
+  activeResizeCleanup?.();
+  const onMove = (ev: MouseEvent) => {
+    const delta = (ev.clientX - startX) * direction;
+    applyWidth(Math.max(minWidth, Math.min(maxWidth, initialWidth + delta)));
+  };
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    activeResizeCleanup = null;
+  };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  activeResizeCleanup = onUp;
+}
+
+function startSidebarResize(ev: MouseEvent): void {
+  ev.preventDefault();
+  beginDragResize(ev.clientX, sidebarWidth.value, 1, 180, 520, (w) => {
+    sidebarWidth.value = w;
+  });
+}
+
+function startSplitEditorResize(ev: MouseEvent): void {
+  ev.preventDefault();
+  beginDragResize(ev.clientX, splitEditorWidth.value, -1, 260, 960, (w) => {
+    splitEditorWidth.value = w;
+  });
+}
+
+function startRightAiResize(ev: MouseEvent): void {
+  ev.preventDefault();
+  beginDragResize(ev.clientX, rightAiWidth.value, -1, 280, 720, (w) => {
+    rightAiWidth.value = w;
+  });
+}
+
+function toggleSidebarPanel(panel: SidebarPanelId): void {
+  if (store.settings.sidebarPanel === panel) {
+    sidebarCollapsed.value = !sidebarCollapsed.value;
+    return;
+  }
+  sidebarCollapsed.value = false;
+  store.setSidebarPanel(panel);
+}
 
 const isPreviewableFile = computed(() => {
   const name = store.activeTab?.name.toLowerCase() ?? '';
@@ -40,6 +101,19 @@ const isPreviewableFile = computed(() => {
 function selectAiChatTab(): void {
   agentsStore.splitEditor = false;
   agentsStore.showDashboard = true;
+}
+
+async function closeTabWithConfirm(relativePath: string, dirty: boolean): Promise<void> {
+  if (dirty) {
+    const ok = await requestConfirm({
+      title: 'Close unsaved file',
+      message: `"${relativePath}" has unsaved changes. Discard changes and close?`,
+      confirmLabel: 'Discard & Close',
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  await store.closeTab(relativePath);
 }
 
 function selectEditorTab(relativePath: string): void {
@@ -148,6 +222,15 @@ watch(
 );
 
 watch(
+  () => store.workspace?.canonicalPath,
+  (nextPath, prevPath) => {
+    if (prevPath && nextPath !== prevPath) {
+      void agentsStore.resetForWorkspaceChange();
+    }
+  },
+);
+
+watch(
   () => serversStore.pendingSshTerminal?.seq,
   (seq) => {
     if (seq && !store.settings.showTerminal) {
@@ -158,7 +241,10 @@ watch(
 
 onMounted(async () => {
   await store.initApp();
-  await serversStore.refreshProfiles(store.workspaceId);
+  await Promise.allSettled([
+    serversStore.refreshProfiles(store.workspaceId),
+    agentsStore.refreshProviders(),
+  ]);
   try {
     unlistenFs = await onWorkspaceFsChanged((payload) => {
       void store.handleFsChanged(payload);
@@ -169,6 +255,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  activeResizeCleanup?.();
   unlistenFs?.();
   serversStore.disposePolling();
   agentsStore.disposeListeners();
@@ -181,7 +268,6 @@ onBeforeUnmount(() => {
       <div class="brand">
         <NostdLogo :size="20" />
         <span class="wordmark">nostd.</span>
-        <span class="phase-tag">Phase 5</span>
       </div>
 
       <button type="button" class="btn primary" @click="store.openWorkspaceFolderDialog()">
@@ -253,6 +339,17 @@ onBeforeUnmount(() => {
       </button>
 
       <button
+        v-if="!agentsStore.showDashboard"
+        type="button"
+        class="btn"
+        :class="{ toggled: showRightAiPanel }"
+        title="Toggle Right AI Assistant Panel"
+        @click="showRightAiPanel = !showRightAiPanel"
+      >
+        AI Panel
+      </button>
+
+      <button
         type="button"
         class="btn"
         :class="{ toggled: showPreview }"
@@ -287,24 +384,33 @@ onBeforeUnmount(() => {
           type="button"
           class="rail-btn"
           :class="{
-            active: store.settings.sidebarPanel === item.id,
+            active: !sidebarCollapsed && store.settings.sidebarPanel === item.id,
             'rail-bottom': item.id === 'settings',
           }"
           :title="item.label"
           :aria-label="item.label"
-          @click="store.setSidebarPanel(item.id)"
+          @click="toggleSidebarPanel(item.id)"
         >
           <RailIcon :name="item.id" />
         </button>
       </nav>
 
-      <FileTree v-if="store.settings.sidebarPanel === 'explorer'" />
-      <SearchPanel v-else-if="store.settings.sidebarPanel === 'search'" />
-      <GitPanel v-else-if="store.settings.sidebarPanel === 'git'" />
-      <GitHubPanel v-else-if="store.settings.sidebarPanel === 'github'" />
-      <AgentsPanel v-else-if="store.settings.sidebarPanel === 'agents'" />
-      <ServersPanel v-else-if="store.settings.sidebarPanel === 'servers'" />
-      <SettingsPanel v-else />
+      <template v-if="!sidebarCollapsed">
+        <div class="sidebar-shell" :style="{ width: `${sidebarWidth}px` }">
+          <FileTree v-if="store.settings.sidebarPanel === 'explorer'" />
+          <SearchPanel v-else-if="store.settings.sidebarPanel === 'search'" />
+          <GitPanel v-else-if="store.settings.sidebarPanel === 'git'" />
+          <GitHubPanel v-else-if="store.settings.sidebarPanel === 'github'" />
+          <AgentsPanel v-else-if="store.settings.sidebarPanel === 'agents'" />
+          <ServersPanel v-else-if="store.settings.sidebarPanel === 'servers'" />
+          <SettingsPanel v-else />
+        </div>
+        <div
+          class="v-resizer"
+          title="Drag to resize sidebar"
+          @mousedown="startSidebarResize"
+        />
+      </template>
 
       <section class="center-pane">
         <ServerDashboard v-if="serversStore.showDashboard && serversStore.selectedServer" />
@@ -342,7 +448,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="close-tab"
                 aria-label="Close tab"
-                @click.stop="store.closeTab(tab.relativePath)"
+                @click.stop="closeTabWithConfirm(tab.relativePath, tab.dirty)"
               >
                 ×
               </button>
@@ -353,8 +459,20 @@ onBeforeUnmount(() => {
             <AgentDashboard v-if="agentsStore.showDashboard" />
 
             <div
+              v-if="agentsStore.showDashboard && agentsStore.splitEditor"
+              class="v-resizer"
+              title="Drag to resize split editor"
+              @mousedown="startSplitEditorResize"
+            />
+
+            <div
               v-if="!agentsStore.showDashboard || agentsStore.splitEditor"
               class="editor-column"
+              :style="
+                agentsStore.showDashboard && agentsStore.splitEditor
+                  ? { width: `${splitEditorWidth}px`, flex: '0 0 auto' }
+                  : undefined
+              "
             >
 
           <div
@@ -408,39 +526,144 @@ onBeforeUnmount(() => {
               @cursor="(line, col) => store.setCursorPosition(line, col)"
             />
             <div v-else class="empty-editor">
-              <NostdLogo :size="44" />
-              <h1>nostd.</h1>
-              <p class="tagline">Beyond the standard.</p>
-              <p>Local-First Engineering Control Plane + Monaco + Supervised PTY</p>
-              <button
-                v-if="!store.workspace"
-                type="button"
-                class="btn primary"
-                @click="store.openWorkspaceFolderDialog()"
-              >
-                Open Project Folder
-              </button>
-              <p v-else class="hint">Select a file from the explorer to edit or inspect diffs.</p>
+              <div class="welcome-shell">
+                <div class="welcome-hero">
+                  <NostdLogo :size="36" />
+                  <div>
+                    <h1>nostd.</h1>
+                    <p class="tagline">Beyond the standard · Local-First Engineering Control Plane</p>
+                  </div>
+                </div>
 
-              <div
-                v-if="!store.workspace && store.recentWorkspaces.length > 0"
-                class="recent-welcome"
-              >
-                <div class="recent-title">Recent Projects</div>
-                <button
-                  v-for="ws in store.recentWorkspaces"
-                  :key="ws.id"
-                  type="button"
-                  class="recent-item"
-                  @click="store.openWorkspacePath(ws.canonicalPath)"
-                >
-                  <span class="recent-name">{{ ws.pinned ? '★ ' : '' }}{{ ws.name }}</span>
-                  <span class="recent-path">{{ ws.canonicalPath }}</span>
-                </button>
+                <div class="welcome-grid">
+                  <div class="welcome-top-row">
+                    <div class="welcome-section">
+                      <h2>Start</h2>
+                      <div class="start-links">
+                        <button
+                          type="button"
+                          class="start-link"
+                          @click="store.openWorkspaceFolderDialog()"
+                        >
+                          <span class="start-title">Open Project Folder…</span>
+                          <span class="start-hint">Browse local codebase</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="start-link"
+                          @click="selectAiChatTab()"
+                        >
+                          <span class="start-title">Open AI Chat…</span>
+                          <span class="start-hint">Claude Code &amp; Antigravity ACP</span>
+                        </button>
+                        <button
+                          v-if="store.workspace"
+                          type="button"
+                          class="start-link"
+                          @click="
+                            store.pendingCreateMode = 'file';
+                            store.pendingNewFileDir = '';
+                            sidebarCollapsed = false;
+                            store.setSidebarPanel('explorer');
+                          "
+                        >
+                          <span class="start-title">New File…</span>
+                          <span class="start-hint">Create in {{ store.workspace.name }}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="start-link"
+                          @click="store.updateSettings({ showTerminal: true })"
+                        >
+                          <span class="start-title">Open Terminal…</span>
+                          <span class="start-hint">Launch supervised shell PTY</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div v-if="store.recentWorkspaces.length > 0" class="welcome-section">
+                      <h2>Recent</h2>
+                      <div class="recent-welcome">
+                        <button
+                          v-for="ws in store.recentWorkspaces.slice(0, 6)"
+                          :key="ws.id"
+                          type="button"
+                          class="recent-item"
+                          @click="store.openWorkspacePath(ws.canonicalPath)"
+                        >
+                          <span class="recent-name">{{ ws.pinned ? '★ ' : '' }}{{ ws.name }}</span>
+                          <span class="recent-path">{{ ws.canonicalPath }}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="welcome-section welcome-walkthroughs">
+                    <h2>Walkthroughs</h2>
+                    <div class="walkthrough-list">
+                      <button type="button" class="walk-card" @click="selectAiChatTab()">
+                        <div class="walk-title">Project-Aware AI Workspace</div>
+                        <div class="walk-desc">
+                          Use Claude Code or Antigravity ACP with searchable models, live context meter, and inline diffs.
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        class="walk-card"
+                        @click="
+                          sidebarCollapsed = false;
+                          store.setSidebarPanel('git');
+                        "
+                      >
+                        <div class="walk-title">Git, Worktrees &amp; GitHub</div>
+                        <div class="walk-desc">
+                          Inspect diffs, manage isolated branches, and check Pull Requests &amp; Actions without leaving nostd.
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        class="walk-card"
+                        @click="
+                          sidebarCollapsed = false;
+                          store.setSidebarPanel('servers');
+                        "
+                      >
+                        <div class="walk-title">Servers &amp; Hardened SSH</div>
+                        <div class="walk-desc">
+                          Monitor live hosts, inspect logs safely, and open interactive SSH terminals with host-key pinning.
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        class="walk-card"
+                        @click="
+                          sidebarCollapsed = false;
+                          store.setSidebarPanel('settings');
+                        "
+                      >
+                        <div class="walk-title">Customize nostd.</div>
+                        <div class="walk-desc">
+                          Configure editor font size, theme, LSP diagnostics, and capability-scoped extensions.
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
           </div>
+
+            <template v-if="!agentsStore.showDashboard && showRightAiPanel && store.workspace">
+              <div
+                class="v-resizer"
+                title="Drag to resize AI panel"
+                @mousedown="startRightAiResize"
+              />
+              <aside class="right-ai-panel" :style="{ width: `${rightAiWidth}px` }">
+                <AgentDashboard compact @close="showRightAiPanel = false" />
+              </aside>
+            </template>
           </div>
         </template>
 
@@ -471,6 +694,8 @@ onBeforeUnmount(() => {
       </span>
       <span>PTY: {{ terminalState }}</span>
     </footer>
+
+    <ConfirmDialog />
   </div>
 </template>
 
@@ -680,12 +905,49 @@ onBeforeUnmount(() => {
 
 .editor-column {
   flex: 1;
-  min-width: 320px;
+  min-width: 260px;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   border-left: 1px solid var(--border-subtle);
+}
+
+.sidebar-shell {
+  display: flex;
+  flex-shrink: 0;
+  min-width: 180px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sidebar-shell > :deep(*) {
+  width: 100% !important;
+  min-width: 0 !important;
+  flex: 1;
+}
+
+.v-resizer {
+  width: 4px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.v-resizer:hover {
+  background: var(--accent);
+}
+
+.right-ai-panel {
+  flex-shrink: 0;
+  min-width: 280px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
 }
 
 .tabstrip {
@@ -789,19 +1051,35 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
   color: var(--text-secondary);
-  text-align: center;
-  padding: 24px;
+  padding: 28px 24px;
   overflow-y: auto;
+  box-sizing: border-box;
 }
 
-.empty-editor h1 {
-  margin: 0;
-  font-size: 36px;
+.welcome-shell {
+  width: 100%;
+  max-width: 720px;
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.welcome-hero {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  text-align: left;
+  gap: 14px;
+}
+
+.welcome-hero h1 {
+  margin: 0 0 4px;
+  font-size: 28px;
   font-weight: 700;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.04em;
   line-height: 1;
   color: var(--text-primary);
 }
@@ -811,24 +1089,118 @@ onBeforeUnmount(() => {
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-muted);
+  white-space: normal;
+  word-break: break-word;
 }
 
-.empty-editor p {
-  margin: 0;
+.welcome-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.welcome-top-row {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.welcome-section {
+  min-width: 0;
+}
+
+.welcome-walkthroughs h2 {
+  text-align: center;
+}
+
+.welcome-section h2 {
+  margin: 0 0 10px;
   font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
-.hint {
+.start-links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.start-link {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.start-link:hover {
+  background: var(--bg-surface);
+}
+
+.start-title {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.start-hint {
   color: var(--text-muted);
+  font-size: 11px;
+}
+
+.walkthrough-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+@media (max-width: 520px) {
+  .walkthrough-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+.walk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+
+.walk-card:hover {
+  background: var(--bg-elevated);
+  border-color: var(--accent);
+}
+
+.walk-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.walk-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
 }
 
 .recent-welcome {
-  margin-top: 12px;
   width: 100%;
-  max-width: 440px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   text-align: left;
 }
 

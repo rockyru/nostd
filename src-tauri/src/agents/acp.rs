@@ -121,6 +121,27 @@ impl AcpClient {
                             if let (Some(method_name), Some(req_id)) = (method, id_val) {
                                 if method_name == "session/request_permission" {
                                     let params = val.get("params");
+                                    let tool_call = params.and_then(|p| p.get("toolCall"));
+                                    let tool_name = params
+                                        .and_then(|p| p.get("toolName"))
+                                        .and_then(|s| s.as_str())
+                                        .or_else(|| {
+                                            tool_call
+                                                .and_then(|tc| tc.get("kind"))
+                                                .and_then(|s| s.as_str())
+                                        })
+                                        .unwrap_or("unknown")
+                                        .to_string();
+                                    let title = params
+                                        .and_then(|p| p.get("title"))
+                                        .and_then(|s| s.as_str())
+                                        .or_else(|| {
+                                            tool_call
+                                                .and_then(|tc| tc.get("title"))
+                                                .and_then(|s| s.as_str())
+                                        })
+                                        .unwrap_or("Permission request")
+                                        .to_string();
                                     let req = PermissionRequest {
                                         id: req_id.clone(),
                                         session_id: params
@@ -128,29 +149,58 @@ impl AcpClient {
                                             .and_then(|s| s.as_str())
                                             .unwrap_or_default()
                                             .to_string(),
-                                        tool_name: params
-                                            .and_then(|p| p.get("toolName"))
-                                            .and_then(|s| s.as_str())
-                                            .unwrap_or("unknown")
-                                            .to_string(),
-                                        title: params
-                                            .and_then(|p| p.get("title"))
-                                            .and_then(|s| s.as_str())
-                                            .unwrap_or("Permission request")
-                                            .to_string(),
+                                        tool_name,
+                                        title,
                                     };
                                     let decision = perm_stdout
                                         .lock()
                                         .map(|mut cb| cb(&req))
                                         .unwrap_or(PermissionDecision::Deny);
-                                    let outcome = match decision {
-                                        PermissionDecision::AllowOnce => "approved",
-                                        PermissionDecision::Deny => "denied",
+                                    let options = params
+                                        .and_then(|p| p.get("options"))
+                                        .and_then(|o| o.as_array());
+                                    let outcome_val = if let Some(opts) = options {
+                                        let pick_id = |prefix: &str| {
+                                            opts.iter()
+                                                .find(|o| {
+                                                    o.get("kind")
+                                                        .and_then(|k| k.as_str())
+                                                        .is_some_and(|k| k.starts_with(prefix))
+                                                })
+                                                .and_then(|o| o.get("optionId"))
+                                                .and_then(|id| id.as_str())
+                                        };
+                                        match decision {
+                                            PermissionDecision::AllowOnce => {
+                                                let id = pick_id("allow").or_else(|| {
+                                                    opts.first()
+                                                        .and_then(|o| o.get("optionId"))
+                                                        .and_then(|id| id.as_str())
+                                                });
+                                                if let Some(opt_id) = id {
+                                                    json!({ "outcome": "selected", "optionId": opt_id })
+                                                } else {
+                                                    json!({ "outcome": "cancelled" })
+                                                }
+                                            }
+                                            PermissionDecision::Deny => {
+                                                if let Some(opt_id) = pick_id("reject") {
+                                                    json!({ "outcome": "selected", "optionId": opt_id })
+                                                } else {
+                                                    json!({ "outcome": "cancelled" })
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        match decision {
+                                            PermissionDecision::AllowOnce => json!("approved"),
+                                            PermissionDecision::Deny => json!("denied"),
+                                        }
                                     };
                                     let reply = json!({
                                         "jsonrpc": "2.0",
                                         "id": req_id,
-                                        "result": { "outcome": outcome }
+                                        "result": { "outcome": outcome_val }
                                     });
                                     if let Ok(mut guard) = stdin_for_reply.lock() {
                                         if let Some(writer) = guard.as_mut() {
@@ -324,10 +374,38 @@ impl AcpClient {
             json!({ "cwd": cwd.to_string_lossy() }),
             timeout,
         )?;
+        if let Some(models) = res.get("models") {
+            if let Ok(mut ev) = self.events.lock() {
+                if ev.len() < MAX_EVENTS {
+                    let next_seq = ev.last().map(|e| e.sequence + 1).unwrap_or(1);
+                    ev.push(AgentEvent {
+                        sequence: next_seq,
+                        method: "acp/models".to_string(),
+                        payload: models.clone(),
+                    });
+                }
+            }
+        }
         res.get("sessionId")
             .and_then(|s| s.as_str())
             .map(ToString::to_string)
             .ok_or_else(|| AppError::AgentError("Missing sessionId in session/new result".into()))
+    }
+
+    pub fn set_model(
+        &self,
+        session_id: &str,
+        model_id: &str,
+        timeout: Duration,
+    ) -> Result<Value, AppError> {
+        self.request(
+            "session/set_model",
+            json!({
+                "sessionId": session_id,
+                "modelId": model_id
+            }),
+            timeout,
+        )
     }
 
     pub fn prompt(
@@ -336,14 +414,27 @@ impl AcpClient {
         text: &str,
         timeout: Duration,
     ) -> Result<Value, AppError> {
-        self.request(
+        let res = self.request(
             "session/prompt",
             json!({
                 "sessionId": session_id,
                 "prompt": [{ "type": "text", "text": text }]
             }),
             timeout,
-        )
+        )?;
+        if res.get("usage").is_some() {
+            if let Ok(mut ev) = self.events.lock() {
+                if ev.len() < MAX_EVENTS {
+                    let next_seq = ev.last().map(|e| e.sequence + 1).unwrap_or(1);
+                    ev.push(AgentEvent {
+                        sequence: next_seq,
+                        method: "acp/usage".to_string(),
+                        payload: res.clone(),
+                    });
+                }
+            }
+        }
+        Ok(res)
     }
 
     pub fn malformed_line_count(&self) -> u64 {

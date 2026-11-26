@@ -148,6 +148,11 @@ pub fn create_directory(
 }
 
 #[tauri::command]
+pub fn delete_entry(state: State<'_, AppState>, relative_path: String) -> Result<(), AppError> {
+    state.workspace.delete_entry(&relative_path)
+}
+
+#[tauri::command]
 pub fn list_recent_workspaces(
     state: State<'_, AppState>,
 ) -> Result<Vec<WorkspaceRecord>, AppError> {
@@ -773,11 +778,15 @@ pub async fn agent_send_prompt(
     state: State<'_, AppState>,
     session_id: String,
     prompt: String,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> Result<AgentPromptResult, AppError> {
     let agents = Arc::clone(&state.agents);
-    tauri::async_runtime::spawn_blocking(move || agents.send_prompt(&session_id, &prompt))
-        .await
-        .map_err(|e| AppError::AgentError(format!("Agent prompt task failed: {e}")))?
+    tauri::async_runtime::spawn_blocking(move || {
+        agents.send_prompt_with_options(&session_id, &prompt, model.as_deref(), effort.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Agent prompt task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -803,6 +812,18 @@ pub fn agent_get_session(
 #[tauri::command]
 pub fn agent_close_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
     state.agents.close_session(&session_id)
+}
+
+#[tauri::command]
+pub async fn agent_set_model(
+    state: State<'_, AppState>,
+    session_id: String,
+    model_id: String,
+) -> Result<(), AppError> {
+    let agents = Arc::clone(&state.agents);
+    tauri::async_runtime::spawn_blocking(move || agents.set_model(&session_id, &model_id))
+        .await
+        .map_err(|e| AppError::AgentError(format!("Agent set_model task failed: {e}")))?
 }
 
 #[tauri::command]

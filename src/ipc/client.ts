@@ -107,6 +107,10 @@ export async function createDirectory(relativePath: string): Promise<string> {
   return invoke<string>('create_directory', { relativePath });
 }
 
+export async function deleteEntry(relativePath: string): Promise<void> {
+  await invoke('delete_entry', { relativePath });
+}
+
 export async function listRecentWorkspaces(): Promise<WorkspaceRecord[]> {
   return invoke<WorkspaceRecord[]>('list_recent_workspaces');
 }
@@ -462,8 +466,15 @@ export async function agentStartAcpSession(
 export async function agentSendPrompt(
   sessionId: string,
   prompt: string,
+  model?: string | null,
+  effort?: string | null,
 ): Promise<AgentPromptResult> {
-  return invoke<AgentPromptResult>('agent_send_prompt', { sessionId, prompt });
+  return invoke<AgentPromptResult>('agent_send_prompt', {
+    sessionId,
+    prompt,
+    model: model ?? null,
+    effort: effort ?? null,
+  });
 }
 
 export async function agentRespondPermission(
@@ -480,6 +491,10 @@ export async function agentGetSession(sessionId: string): Promise<AgentSessionDe
 
 export async function agentCloseSession(sessionId: string): Promise<void> {
   return invoke<void>('agent_close_session', { sessionId });
+}
+
+export async function agentSetModel(sessionId: string, modelId: string): Promise<void> {
+  return invoke<void>('agent_set_model', { sessionId, modelId });
 }
 
 export async function onAgentPermissionRequest(

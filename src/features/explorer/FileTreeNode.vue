@@ -4,6 +4,7 @@ import FileTypeIcon from '../../components/FileTypeIcon.vue';
 import type { DirEntry } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { requestConfirm } from '../../utils/confirm';
 
 const props = defineProps<{
   entry: DirEntry;
@@ -73,6 +74,19 @@ async function onCreateInDir(entry: DirEntry, mode: 'file' | 'folder'): Promise<
   store.pendingCreateMode = mode;
   store.pendingNewFileDir = `${entry.relativePath}/`;
 }
+
+async function onDeleteEntry(entry: DirEntry): Promise<void> {
+  closeMenu();
+  const kind = entry.isDir ? 'folder' : 'file';
+  const ok = await requestConfirm({
+    title: `Delete ${kind}`,
+    message: `Are you sure you want to permanently delete "${entry.relativePath}"?`,
+    confirmLabel: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
+  await store.deleteEntry(entry.relativePath);
+}
 </script>
 
 <template>
@@ -135,6 +149,13 @@ async function onCreateInDir(entry: DirEntry, mode: 'file' | 'folder'): Promise<
         >
           New Folder Here
         </button>
+        <button
+          type="button"
+          class="ctx-item danger"
+          @click="onDeleteEntry(entry)"
+        >
+          Delete Folder
+        </button>
       </template>
       <template v-else>
         <button
@@ -151,6 +172,13 @@ async function onCreateInDir(entry: DirEntry, mode: 'file' | 'folder'): Promise<
           @click="openAsSource"
         >
           Open in Editor
+        </button>
+        <button
+          type="button"
+          class="ctx-item danger"
+          @click="onDeleteEntry(entry)"
+        >
+          Delete File
         </button>
       </template>
     </div>

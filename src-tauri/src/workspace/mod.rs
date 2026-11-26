@@ -310,6 +310,29 @@ impl WorkspaceService {
         Ok(path_to_slash(&norm))
     }
 
+    /// Deletes a file or directory inside the canonical workspace root.
+    pub fn delete_entry(&self, relative_path: &str) -> Result<(), AppError> {
+        let root = self.current_root()?;
+        let norm = normalize_relative(relative_path)?;
+        if norm.as_os_str().is_empty() {
+            return Err(AppError::InvalidPath(
+                "Cannot delete workspace root".to_string(),
+            ));
+        }
+        let target = resolve_existing_path(&root, &path_to_slash(&norm))?;
+        if target == root {
+            return Err(AppError::InvalidPath(
+                "Cannot delete workspace root".to_string(),
+            ));
+        }
+        if target.is_dir() {
+            fs::remove_dir_all(&target).map_err(|e| AppError::Io(e.to_string()))?;
+        } else {
+            fs::remove_file(&target).map_err(|e| AppError::Io(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     pub fn write_file_checked(
         &self,
         relative_path: &str,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { requestConfirm } from '../../utils/confirm';
 
 const store = useWorkspaceStore();
 const newBranchName = ref('');
@@ -13,6 +14,17 @@ async function onCreateWorktree(): Promise<void> {
   if (created) {
     newBranchName.value = '';
   }
+}
+
+async function onRemoveWorktree(wtPath: string): Promise<void> {
+  const ok = await requestConfirm({
+    title: 'Remove Git worktree',
+    message: `Remove worktree at "${wtPath}"?`,
+    confirmLabel: 'Remove',
+    danger: true,
+  });
+  if (!ok) return;
+  await store.removeWorktree(wtPath);
 }
 </script>
 
@@ -136,7 +148,7 @@ async function onCreateWorktree(): Promise<void> {
               v-if="!wt.isMain"
               type="button"
               class="mini-btn danger"
-              @click="store.removeWorktree(wt.path)"
+              @click="onRemoveWorktree(wt.path)"
             >
               Remove
             </button>

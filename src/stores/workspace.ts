@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import {
   clearDirtyBuffer,
   createDirectory,
+  deleteEntry as ipcDeleteEntry,
   detectExternalEditors,
   formatIpcError,
   getAppSettings,
@@ -437,6 +438,28 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  async function deleteEntry(relativePath: string): Promise<boolean> {
+    try {
+      clearError();
+      await ipcDeleteEntry(relativePath);
+      const affectedTabs = openTabs.value.filter(
+        (t) => t.relativePath === relativePath || t.relativePath.startsWith(`${relativePath}/`),
+      );
+      for (const tab of affectedTabs) {
+        await closeTab(tab.relativePath);
+      }
+      const lastSlash = relativePath.lastIndexOf('/');
+      const parentDir = lastSlash > 0 ? relativePath.slice(0, lastSlash) : '';
+      await loadDirectory(parentDir);
+      await refreshGit();
+      statusMessage.value = `Deleted ${relativePath}`;
+      return true;
+    } catch (err) {
+      setError(err);
+      return false;
+    }
+  }
+
   async function openFile(relativePath: string, line?: number): Promise<void> {
     const existing = openTabs.value.find((t) => t.relativePath === relativePath);
     if (existing) {
@@ -798,6 +821,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     toggleDirectory,
     createFile,
     createFolder,
+    deleteEntry,
     openFile,
     updateTabContent,
     saveActiveTab,

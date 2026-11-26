@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { EditorTab } from '../stores/workspace';
+import { renderMarkdownHtml } from '../utils/markdown';
 
 const props = defineProps<{
   tab: EditorTab;
@@ -23,142 +24,9 @@ const previewKind = computed<'markdown' | 'json' | 'csv' | 'unsupported'>(() => 
   return 'unsupported';
 });
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function renderInlineMarkdown(text: string): string {
-  let out = escapeHtml(text);
-  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
-  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  out = out.replace(
-    /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
-  );
-  return out;
-}
-
 const markdownHtml = computed(() => {
   if (previewKind.value !== 'markdown') return '';
-  const lines = props.tab.content.split(/\r?\n/);
-  const html: string[] = [];
-  let inCode = false;
-  let inList = false;
-  let inTable = false;
-
-  const closeList = () => {
-    if (inList) {
-      html.push('</ul>');
-      inList = false;
-    }
-  };
-  const closeTable = () => {
-    if (inTable) {
-      html.push('</tbody></table></div>');
-      inTable = false;
-    }
-  };
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (line.trim().startsWith('```')) {
-      closeList();
-      closeTable();
-      if (!inCode) {
-        inCode = true;
-        html.push('<pre><code>');
-      } else {
-        inCode = false;
-        html.push('</code></pre>');
-      }
-      continue;
-    }
-    if (inCode) {
-      html.push(`${escapeHtml(line)}\n`);
-      continue;
-    }
-
-    const trimmed = line.trim();
-    if (!trimmed) {
-      closeList();
-      closeTable();
-      continue;
-    }
-
-    if (/^---+$/.test(trimmed)) {
-      closeList();
-      closeTable();
-      html.push('<hr />');
-      continue;
-    }
-
-    const heading = trimmed.match(/^(#{1,6})\s+(.+)$/);
-    if (heading) {
-      closeList();
-      closeTable();
-      const level = heading[1].length;
-      html.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
-      continue;
-    }
-
-    if (trimmed.startsWith('> ')) {
-      closeList();
-      closeTable();
-      html.push(`<blockquote>${renderInlineMarkdown(trimmed.slice(2))}</blockquote>`);
-      continue;
-    }
-
-    if (/^[-*+]\s+/.test(trimmed)) {
-      closeTable();
-      if (!inList) {
-        html.push('<ul>');
-        inList = true;
-      }
-      html.push(`<li>${renderInlineMarkdown(trimmed.replace(/^[-*+]\s+/, ''))}</li>`);
-      continue;
-    }
-
-    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-      closeList();
-      const cells = trimmed
-        .slice(1, -1)
-        .split('|')
-        .map((c) => c.trim());
-      if (cells.every((c) => /^:?-{2,}:?$/.test(c))) {
-        continue;
-      }
-      if (!inTable) {
-        inTable = true;
-        html.push('<div class="table-scroll"><table><thead><tr>');
-        for (const c of cells) {
-          html.push(`<th>${renderInlineMarkdown(c)}</th>`);
-        }
-        html.push('</tr></thead><tbody>');
-      } else {
-        html.push('<tr>');
-        for (const c of cells) {
-          html.push(`<td>${renderInlineMarkdown(c)}</td>`);
-        }
-        html.push('</tr>');
-      }
-      continue;
-    }
-
-    closeList();
-    closeTable();
-    html.push(`<p>${renderInlineMarkdown(trimmed)}</p>`);
-  }
-
-  closeList();
-  closeTable();
-  if (inCode) html.push('</code></pre>');
-  return html.join('\n');
+  return renderMarkdownHtml(props.tab.content);
 });
 
 const jsonState = computed(() => {

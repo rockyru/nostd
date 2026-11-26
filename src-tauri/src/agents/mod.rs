@@ -1,4 +1,5 @@
 pub mod acp;
+pub mod claude_cli;
 pub mod diagnostics;
 pub mod manager;
 pub mod protocol;

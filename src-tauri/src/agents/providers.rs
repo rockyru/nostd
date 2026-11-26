@@ -72,7 +72,7 @@ pub fn list_provider_descriptors() -> Vec<ProviderDescriptor> {
         },
         ProviderDescriptor {
             provider: Provider::ClaudeTerminal,
-            display_name: "Anthropic Claude Code (Interactive PTY)".to_string(),
+            display_name: "Anthropic Claude Code".to_string(),
             transport: "interactive-pty".to_string(),
             billing_mode: BillingMode::Subscription,
             installed: claude_path.is_some(),
@@ -84,7 +84,7 @@ pub fn list_provider_descriptors() -> Vec<ProviderDescriptor> {
                 Some("`claude` CLI not installed in allowlisted paths; explicitly disabled".to_string())
             },
             compliance_note:
-                "Official interactive `claude` terminal in PTY only; never intercepts consumer tokens or scrapes prompts."
+                "Unmodified official `claude` binary (stream-json prompt mode & interactive PTY); user-managed login, no token interception."
                     .to_string(),
         },
         ProviderDescriptor {

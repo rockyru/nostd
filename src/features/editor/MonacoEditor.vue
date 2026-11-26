@@ -120,7 +120,8 @@ function ensureMonacoThemes(): void {
       'editorGutter.background': '#FAFAFA',
       'editorLineNumber.foreground': '#737373',
       'editorLineNumber.activeForeground': '#0A0A0A',
-      'editorCursor.foreground': '#0A0A0A',
+      'editorCursor.foreground': '#65A30D',
+      'editor.selectionBackground': '#B7F34D38',
     },
   });
 }
@@ -228,7 +229,20 @@ function mountEditor(): void {
       fontFamily: "'SF Mono', Menlo, Monaco, 'Cascadia Mono', monospace",
       minimap: { enabled: false },
       tabSize: 2,
+      wordWrap: 'on',
       scrollBeyondLastLine: false,
+      autoClosingBrackets: 'always',
+      autoClosingQuotes: 'always',
+      autoSurround: 'languageDefined',
+      bracketPairColorization: { enabled: true },
+      matchBrackets: 'always',
+      guides: { bracketPairs: true, indentation: true },
+      autoIndent: 'full',
+      quickSuggestions: { other: true, comments: false, strings: true },
+      suggestOnTriggerCharacters: true,
+      acceptSuggestionOnEnter: 'on',
+      tabCompletion: 'on',
+      wordBasedSuggestions: 'currentDocument',
     }),
   );
 
@@ -236,9 +250,57 @@ function mountEditor(): void {
     emit('save');
   });
 
+  const VOID_HTML_TAGS = new Set([
+    'area',
+    'base',
+    'br',
+    'col',
+    'embed',
+    'hr',
+    'img',
+    'input',
+    'link',
+    'meta',
+    'param',
+    'source',
+    'track',
+    'wbr',
+  ]);
+
   disposables.push(
-    model.onDidChangeContent(() => {
+    model.onDidChangeContent((ev) => {
       if (!applyingExternal) {
+        const change = ev.changes[0];
+        if (change && change.text === '>' && ev.changes.length === 1) {
+          const lang = model.getLanguageId();
+          if (['html', 'xml', 'javascript', 'typescript', 'php'].includes(lang)) {
+            const pos = editor.getPosition();
+            if (pos) {
+              const lineText = model.getLineContent(pos.lineNumber);
+              const before = lineText.slice(0, pos.column - 1);
+              const after = lineText.slice(pos.column - 1);
+              const match = before.match(/<([A-Za-z][A-Za-z0-9:._-]*)(?:\s[^<>]*?)?>$/);
+              if (
+                match &&
+                !before.endsWith('/>') &&
+                !before.startsWith('</') &&
+                !VOID_HTML_TAGS.has(match[1].toLowerCase()) &&
+                !after.startsWith(`</${match[1]}>`)
+              ) {
+                applyingExternal = true;
+                editor.executeEdits('nostd-auto-close-tag', [
+                  {
+                    range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+                    text: `</${match[1]}>`,
+                    forceMoveMarkers: true,
+                  },
+                ]);
+                editor.setPosition(pos);
+                applyingExternal = false;
+              }
+            }
+          }
+        }
         emit('update:content', model.getValue());
         if (lspSyncTimer) clearTimeout(lspSyncTimer);
         lspSyncTimer = setTimeout(() => {

@@ -182,4 +182,126 @@ describe('agents store', () => {
     expect(plan?.commands[0]?.privileged).toBe(true);
     expect(plan?.commands[0]?.requiresReview).toBe(true);
   });
+
+  it('clears active session, conversation history, and closes backend sessions on workspace switch', async () => {
+    const store = useAgentsStore();
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce({
+      id: 'sess-ws-1',
+      provider: 'claude-terminal',
+      billingMode: 'subscription',
+      state: 'ready',
+      remoteSessionId: 'remote-ws-1',
+      authMethods: ['claude-cli'],
+      agentName: 'Claude Code',
+      agentVersion: null,
+      lastError: null,
+    });
+    vi.mocked(ipcClient.agentGetSession).mockResolvedValueOnce({
+      summary: {
+        id: 'sess-ws-1',
+        provider: 'claude-terminal',
+        billingMode: 'subscription',
+        state: 'ready',
+        remoteSessionId: 'remote-ws-1',
+        authMethods: ['claude-cli'],
+        agentName: 'Claude Code',
+        agentVersion: null,
+        lastError: null,
+      },
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    });
+    vi.mocked(ipcClient.agentCloseSession).mockResolvedValueOnce();
+
+    await store.startAcpSession('claude-terminal');
+    store.userPrompts = [
+      { id: 'u-1', sessionId: 'sess-ws-1', text: 'wadap', afterSequence: 0 },
+    ];
+    expect(store.sessions).toHaveLength(1);
+
+    await store.resetForWorkspaceChange();
+
+    expect(ipcClient.agentCloseSession).toHaveBeenCalledWith('sess-ws-1');
+    expect(store.sessions).toHaveLength(0);
+    expect(store.activeSessionId).toBeNull();
+    expect(store.activeDetail).toBeNull();
+    expect(store.userPrompts).toHaveLength(0);
+  });
+
+  it('queues follow-up prompts while a turn is processing and drains them in order', async () => {
+    const store = useAgentsStore();
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce({
+      id: 'sess-q-1',
+      provider: 'claude-terminal',
+      billingMode: 'subscription',
+      state: 'ready',
+      remoteSessionId: 'remote-q-1',
+      authMethods: ['claude-cli'],
+      agentName: 'Claude Code',
+      agentVersion: null,
+      lastError: null,
+    });
+    vi.mocked(ipcClient.agentGetSession).mockResolvedValue({
+      summary: {
+        id: 'sess-q-1',
+        provider: 'claude-terminal',
+        billingMode: 'subscription',
+        state: 'ready',
+        remoteSessionId: 'remote-q-1',
+        authMethods: ['claude-cli'],
+        agentName: 'Claude Code',
+        agentVersion: null,
+        lastError: null,
+      },
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    });
+
+    await store.startAcpSession('claude-terminal');
+
+    let resolveFirst!: () => void;
+    const firstTurn = new Promise<void>((resolve) => {
+      resolveFirst = resolve;
+    });
+
+    vi.mocked(ipcClient.agentSendPrompt)
+      .mockImplementationOnce(async () => {
+        await firstTurn;
+        return { sessionId: 'sess-q-1', state: 'ready', result: { stopReason: 'end_turn' } };
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'sess-q-1',
+        state: 'ready',
+        result: { stopReason: 'end_turn' },
+      });
+
+    const firstSend = store.sendPrompt('first message');
+    expect(store.loading).toBe(true);
+
+    await store.sendPrompt('queued follow-up');
+    expect(store.queuedPrompts).toHaveLength(1);
+    expect(store.queuedPrompts[0]?.text).toBe('queued follow-up');
+
+    resolveFirst();
+    await firstSend;
+
+    expect(store.loading).toBe(false);
+    expect(store.queuedPrompts).toHaveLength(0);
+    expect(ipcClient.agentSendPrompt).toHaveBeenNthCalledWith(
+      1,
+      'sess-q-1',
+      'first message',
+      null,
+      null,
+    );
+    expect(ipcClient.agentSendPrompt).toHaveBeenNthCalledWith(
+      2,
+      'sess-q-1',
+      'queued follow-up',
+      null,
+      null,
+    );
+  });
 });

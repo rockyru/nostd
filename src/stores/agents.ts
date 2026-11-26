@@ -10,6 +10,7 @@ import {
   agentRespondPermission,
   agentSanitizeAttachment,
   agentSendPrompt,
+  agentSetModel,
   agentStartAcpSession,
   formatIpcError,
   onAgentPermissionRequest,
@@ -40,6 +41,12 @@ export interface ChatUserPrompt {
   afterSequence: number;
 }
 
+export interface QueuedPrompt {
+  id: string;
+  sessionId: string;
+  text: string;
+}
+
 export const useAgentsStore = defineStore('agents', () => {
   const providers = ref<ProviderDescriptor[]>([]);
   const sessions = ref<AgentSessionSummary[]>([]);
@@ -55,6 +62,10 @@ export const useAgentsStore = defineStore('agents', () => {
   const attachments = ref<DiagnosticAttachment[]>([]);
   const lastFixPlan = ref<ProposedFixPlan | null>(null);
   const userPrompts = ref<ChatUserPrompt[]>([]);
+  const queuedPrompts = ref<QueuedPrompt[]>([]);
+  const claudeModel = ref<string>('default');
+  const claudeEffort = ref<string>('default');
+  const antigravityModel = ref<string>('default');
 
   let termSeq = 0;
   let unlistenPerm: UnlistenFn | null = null;
@@ -134,6 +145,13 @@ export const useAgentsStore = defineStore('agents', () => {
       loading.value = true;
       await initListeners();
       const summary = await agentStartAcpSession(provider);
+      if (provider === 'antigravity' && antigravityModel.value !== 'default') {
+        try {
+          await agentSetModel(summary.id, antigravityModel.value);
+        } catch {
+          // Non-fatal if provider rejects model preset
+        }
+      }
       upsertSessionSummary(summary);
       activeSessionId.value = summary.id;
       showDashboard.value = true;
@@ -178,35 +196,77 @@ export const useAgentsStore = defineStore('agents', () => {
     }
   }
 
+  function removeQueuedPrompt(id: string): void {
+    queuedPrompts.value = queuedPrompts.value.filter((q) => q.id !== id);
+  }
+
   async function sendPrompt(prompt: string): Promise<void> {
     if (!activeSessionId.value || !prompt.trim()) return;
     const sid = activeSessionId.value;
     const cleanPrompt = prompt.trim();
-    const lastSeq = activeDetail.value?.events[activeDetail.value.events.length - 1]?.sequence ?? 0;
-    userPrompts.value = [
-      ...userPrompts.value,
-      {
-        id: `${sid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        sessionId: sid,
-        text: cleanPrompt,
-        afterSequence: lastSeq,
-      },
-    ];
 
-    const pollTimer = setInterval(() => {
-      void refreshActiveSession();
-    }, 600);
+    if (loading.value) {
+      queuedPrompts.value = [
+        ...queuedPrompts.value,
+        {
+          id: `q-${sid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          sessionId: sid,
+          text: cleanPrompt,
+        },
+      ];
+      return;
+    }
+
+    let nextText: string | null = cleanPrompt;
+    loading.value = true;
 
     try {
-      clearError();
-      loading.value = true;
-      await agentSendPrompt(sid, cleanPrompt);
-      await refreshActiveSession();
-    } catch (err) {
-      error.value = formatIpcError(err);
-      await refreshActiveSession();
+      while (nextText && activeSessionId.value === sid) {
+        const lastSeq = activeDetail.value?.events[activeDetail.value.events.length - 1]?.sequence ?? 0;
+        userPrompts.value = [
+          ...userPrompts.value,
+          {
+            id: `${sid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            sessionId: sid,
+            text: nextText,
+            afterSequence: lastSeq,
+          },
+        ];
+
+        const pollTimer = setInterval(() => {
+          void refreshActiveSession();
+        }, 600);
+
+        try {
+          clearError();
+          await agentSendPrompt(
+            sid,
+            nextText,
+            claudeModel.value !== 'default' ? claudeModel.value : null,
+            claudeEffort.value !== 'default' ? claudeEffort.value : null,
+          );
+          await refreshActiveSession();
+        } catch (err) {
+          error.value = formatIpcError(err);
+          await refreshActiveSession();
+        } finally {
+          clearInterval(pollTimer);
+        }
+
+        if (activeSessionId.value !== sid) {
+          nextText = null;
+          break;
+        }
+        const nextIdx = queuedPrompts.value.findIndex((q) => q.sessionId === sid);
+        if (nextIdx !== -1) {
+          const nextItem = queuedPrompts.value[nextIdx];
+          queuedPrompts.value = queuedPrompts.value.filter((q) => q.id !== nextItem.id);
+          nextText = nextItem.text;
+        } else {
+          nextText = null;
+        }
+      }
     } finally {
-      clearInterval(pollTimer);
       loading.value = false;
     }
   }
@@ -240,11 +300,13 @@ export const useAgentsStore = defineStore('agents', () => {
       await agentCloseSession(sessionId);
       sessions.value = sessions.value.filter((s) => s.id !== sessionId);
       pendingPermissions.value = pendingPermissions.value.filter((p) => p.sessionId !== sessionId);
+      userPrompts.value = userPrompts.value.filter((u) => u.sessionId !== sessionId);
+      queuedPrompts.value = queuedPrompts.value.filter((q) => q.sessionId !== sessionId);
       if (activeSessionId.value === sessionId) {
         activeSessionId.value = sessions.value[0]?.id ?? null;
         activeDetail.value = null;
-        if (!activeSessionId.value) {
-          showDashboard.value = false;
+        if (activeSessionId.value) {
+          void refreshActiveSession();
         }
       }
     } catch (err) {
@@ -266,6 +328,29 @@ export const useAgentsStore = defineStore('agents', () => {
     activeSessionId.value = null;
     activeDetail.value = null;
     showDashboard.value = true;
+  }
+
+  async function setSessionModel(sessionId: string, modelId: string): Promise<void> {
+    try {
+      clearError();
+      await agentSetModel(sessionId, modelId);
+    } catch (err) {
+      error.value = formatIpcError(err);
+    }
+  }
+
+  async function resetForWorkspaceChange(): Promise<void> {
+    const ids = sessions.value.map((s) => s.id);
+    activeSessionId.value = null;
+    activeDetail.value = null;
+    sessions.value = [];
+    userPrompts.value = [];
+    queuedPrompts.value = [];
+    pendingPermissions.value = [];
+    clearError();
+    if (ids.length > 0) {
+      await Promise.allSettled(ids.map((id) => agentCloseSession(id)));
+    }
   }
 
   async function attachDiagnosticLog(
@@ -325,6 +410,12 @@ export const useAgentsStore = defineStore('agents', () => {
     attachments,
     lastFixPlan,
     userPrompts,
+    queuedPrompts,
+    removeQueuedPrompt,
+    claudeModel,
+    claudeEffort,
+    antigravityModel,
+    setSessionModel,
     clearError,
     initListeners,
     disposeListeners,
@@ -338,6 +429,7 @@ export const useAgentsStore = defineStore('agents', () => {
     openSession,
     closeDashboard,
     startNewChat,
+    resetForWorkspaceChange,
     attachDiagnosticLog,
     removeDiagnosticAttachment,
     sendDiagnosticPrompt,
