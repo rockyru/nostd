@@ -2253,15 +2253,27 @@ async function openChangeDiffInSplit(
 
 .ai-picker-wrap {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ai-picker-trigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.ai-picker-trigger > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 190px;
 }
 
 .ai-picker-trigger .caret {
+  flex-shrink: 0;
   font-size: 9px;
   color: var(--text-muted);
 }
