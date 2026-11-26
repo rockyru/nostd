@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::ssh::metrics::{DiskMount, LinuxMetricsSnapshot};
+use crate::ssh::validation::{validate_hostname, validate_port, validate_username};
 use crate::workspace::MAX_FILE_BYTES;
 
 const DEFAULT_SETTINGS_KEY: &str = "workbench";
@@ -60,6 +62,38 @@ pub struct AppSettings {
     pub last_workspace_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProfile {
+    pub id: String,
+    pub workspace_id: Option<String>,
+    pub name: String,
+    pub environment: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_mode: String,
+    pub identity_file_path: Option<String>,
+    pub default_remote_path: String,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProfileInput {
+    pub id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub name: String,
+    pub environment: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_mode: String,
+    pub identity_file_path: Option<String>,
+    pub default_remote_path: String,
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -82,7 +116,7 @@ impl AppSettings {
         };
 
         let sidebar_panel = match self.sidebar_panel.as_str() {
-            "explorer" | "search" | "git" | "settings" => self.sidebar_panel.clone(),
+            "explorer" | "search" | "git" | "servers" | "settings" => self.sidebar_panel.clone(),
             _ => "explorer".to_string(),
         };
 
@@ -494,6 +528,312 @@ impl StorageService {
 
         Ok(clean)
     }
+
+    pub fn list_server_profiles(
+        &self,
+        workspace_id: Option<&str>,
+    ) -> Result<Vec<ServerProfile>, AppError> {
+        let conn = self.lock_conn()?;
+        let mut profiles = Vec::new();
+        match workspace_id {
+            Some(ws_id) => {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, workspace_id, name, environment, host, port, username, auth_mode,
+                                identity_file_path, default_remote_path, created_at_ms, updated_at_ms
+                         FROM server_profiles
+                         WHERE workspace_id = ?1 OR workspace_id IS NULL
+                         ORDER BY CASE environment
+                             WHEN 'production' THEN 0
+                             WHEN 'staging' THEN 1
+                             WHEN 'development' THEN 2
+                             ELSE 3
+                           END, name ASC",
+                    )
+                    .map_err(map_sqlite_err)?;
+                let rows = stmt
+                    .query_map(params![ws_id], row_to_server_profile)
+                    .map_err(map_sqlite_err)?;
+                for row in rows {
+                    profiles.push(row.map_err(map_sqlite_err)?);
+                }
+            }
+            None => {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, workspace_id, name, environment, host, port, username, auth_mode,
+                                identity_file_path, default_remote_path, created_at_ms, updated_at_ms
+                         FROM server_profiles
+                         ORDER BY CASE environment
+                             WHEN 'production' THEN 0
+                             WHEN 'staging' THEN 1
+                             WHEN 'development' THEN 2
+                             ELSE 3
+                           END, name ASC",
+                    )
+                    .map_err(map_sqlite_err)?;
+                let rows = stmt
+                    .query_map([], row_to_server_profile)
+                    .map_err(map_sqlite_err)?;
+                for row in rows {
+                    profiles.push(row.map_err(map_sqlite_err)?);
+                }
+            }
+        }
+        Ok(profiles)
+    }
+
+    pub fn get_server_profile(&self, server_id: &str) -> Result<ServerProfile, AppError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT id, workspace_id, name, environment, host, port, username, auth_mode,
+                    identity_file_path, default_remote_path, created_at_ms, updated_at_ms
+             FROM server_profiles
+             WHERE id = ?1",
+            params![server_id],
+            row_to_server_profile,
+        )
+        .optional()
+        .map_err(map_sqlite_err)?
+        .ok_or_else(|| AppError::NotFound(format!("Server profile {server_id}")))
+    }
+
+    pub fn upsert_server_profile(
+        &self,
+        input: &ServerProfileInput,
+    ) -> Result<ServerProfile, AppError> {
+        let name = input.name.trim();
+        if name.is_empty() || name.contains('\0') {
+            return Err(AppError::InvalidPath(
+                "Server profile name cannot be empty".into(),
+            ));
+        }
+        let host = input.host.trim();
+        validate_hostname(host)?;
+        let username = input.username.trim();
+        validate_username(username)?;
+        validate_port(input.port)?;
+
+        let environment = match input.environment.trim().to_lowercase().as_str() {
+            "production" => "production",
+            "staging" => "staging",
+            "development" => "development",
+            "custom" => "custom",
+            other => {
+                return Err(AppError::InvalidPath(format!(
+                    "Invalid server environment '{other}'"
+                )));
+            }
+        };
+
+        let auth_mode = match input.auth_mode.trim() {
+            "agent" => "agent",
+            "key_path" => "key_path",
+            other => {
+                return Err(AppError::InvalidPath(format!(
+                    "Invalid SSH auth mode '{other}' (expected 'agent' or 'key_path')"
+                )));
+            }
+        };
+
+        let identity_file_path = input
+            .identity_file_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        if let Some(ref key_path) = identity_file_path {
+            if key_path.contains('\0') || key_path.contains('\n') || key_path.contains('\r') {
+                return Err(AppError::InvalidPath("Invalid identity file path".into()));
+            }
+        }
+        if auth_mode == "key_path" && identity_file_path.is_none() {
+            return Err(AppError::InvalidPath(
+                "Key path is required when authMode is 'key_path'".into(),
+            ));
+        }
+
+        let default_remote_path = {
+            let trimmed = input.default_remote_path.trim();
+            if trimmed.is_empty() {
+                "/".to_string()
+            } else {
+                if !trimmed.starts_with('/')
+                    || trimmed.contains('\0')
+                    || trimmed.contains('\n')
+                    || trimmed.contains('\r')
+                {
+                    return Err(AppError::InvalidPath(
+                        "Default remote path must start with '/'".into(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+        };
+
+        let workspace_id = input
+            .workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let now = now_ms();
+        let conn = self.lock_conn()?;
+        if let Some(ref id) = input.id {
+            let updated = conn
+                .execute(
+                    "UPDATE server_profiles
+                     SET workspace_id = ?1, name = ?2, environment = ?3, host = ?4, port = ?5,
+                         username = ?6, auth_mode = ?7, identity_file_path = ?8,
+                         default_remote_path = ?9, updated_at_ms = ?10
+                     WHERE id = ?11",
+                    params![
+                        workspace_id,
+                        name,
+                        environment,
+                        host,
+                        i64::from(input.port),
+                        username,
+                        auth_mode,
+                        identity_file_path,
+                        default_remote_path,
+                        now as i64,
+                        id,
+                    ],
+                )
+                .map_err(map_sqlite_err)?;
+            if updated == 0 {
+                return Err(AppError::NotFound(format!("Server profile {id}")));
+            }
+            drop(conn);
+            return self.get_server_profile(id);
+        }
+
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO server_profiles
+             (id, workspace_id, name, environment, host, port, username, auth_mode,
+              identity_file_path, default_remote_path, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                id,
+                workspace_id,
+                name,
+                environment,
+                host,
+                i64::from(input.port),
+                username,
+                auth_mode,
+                identity_file_path,
+                default_remote_path,
+                now as i64,
+                now as i64,
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+        drop(conn);
+        self.get_server_profile(&id)
+    }
+
+    pub fn delete_server_profile(&self, server_id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM server_profiles WHERE id = ?1",
+            params![server_id],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
+    pub fn record_health_sample(
+        &self,
+        server_id: &str,
+        snap: &LinuxMetricsSnapshot,
+    ) -> Result<(), AppError> {
+        let disks_json = serde_json::to_string(&snap.disks)
+            .map_err(|e| AppError::StorageError(format!("Failed serializing disks JSON: {e}")))?;
+
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(map_sqlite_err)?;
+        tx.execute(
+            "INSERT INTO health_samples
+             (server_id, observed_at_ms, cpu_pct, mem_total_bytes, mem_available_bytes,
+              mem_free_bytes, uptime_secs, disks_json, stale)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                server_id,
+                snap.observed_at_ms as i64,
+                snap.cpu_pct,
+                snap.mem_total_bytes as i64,
+                snap.mem_available_bytes as i64,
+                snap.mem_free_bytes as i64,
+                snap.uptime_secs,
+                disks_json,
+                i64::from(snap.stale),
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "DELETE FROM health_samples
+             WHERE server_id = ?1
+               AND id NOT IN (
+                   SELECT id FROM health_samples
+                   WHERE server_id = ?1
+                   ORDER BY observed_at_ms DESC, id DESC
+                   LIMIT 60
+               )",
+            params![server_id],
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.commit().map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
+    pub fn list_health_samples(
+        &self,
+        server_id: &str,
+        limit: usize,
+    ) -> Result<Vec<LinuxMetricsSnapshot>, AppError> {
+        let capped = limit.clamp(1, 60) as i64;
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT observed_at_ms, cpu_pct, mem_total_bytes, mem_available_bytes,
+                        mem_free_bytes, uptime_secs, disks_json, stale
+                 FROM health_samples
+                 WHERE server_id = ?1
+                 ORDER BY observed_at_ms DESC, id DESC
+                 LIMIT ?2",
+            )
+            .map_err(map_sqlite_err)?;
+
+        let rows = stmt
+            .query_map(params![server_id, capped], |row| {
+                let disks_raw: String = row.get(6)?;
+                let disks: Vec<DiskMount> = serde_json::from_str(&disks_raw).unwrap_or_default();
+                Ok(LinuxMetricsSnapshot {
+                    observed_at_ms: row.get::<_, i64>(0)?.max(0) as u64,
+                    cpu_pct: row.get(1)?,
+                    mem_total_bytes: row.get::<_, i64>(2)?.max(0) as u64,
+                    mem_available_bytes: row.get::<_, i64>(3)?.max(0) as u64,
+                    mem_free_bytes: row.get::<_, i64>(4)?.max(0) as u64,
+                    uptime_secs: row.get(5)?,
+                    disks,
+                    stale: row.get::<_, i64>(7)? != 0,
+                })
+            })
+            .map_err(map_sqlite_err)?;
+
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row.map_err(map_sqlite_err)?);
+        }
+        Ok(list)
+    }
 }
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
@@ -558,8 +898,76 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
         .map_err(map_sqlite_err)?;
     }
 
+    let has_v2: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 2",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v2.is_none() {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS server_profiles (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT,
+                name TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL DEFAULT 22,
+                username TEXT NOT NULL,
+                auth_mode TEXT NOT NULL DEFAULT 'agent',
+                identity_file_path TEXT,
+                default_remote_path TEXT NOT NULL DEFAULT '/',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE SET NULL
+            );
+            CREATE TABLE IF NOT EXISTS health_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                server_id TEXT NOT NULL,
+                observed_at_ms INTEGER NOT NULL,
+                cpu_pct REAL NOT NULL,
+                mem_total_bytes INTEGER NOT NULL,
+                mem_available_bytes INTEGER NOT NULL,
+                mem_free_bytes INTEGER NOT NULL,
+                uptime_secs REAL NOT NULL,
+                disks_json TEXT NOT NULL,
+                stale INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (server_id) REFERENCES server_profiles(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_health_samples_server_time
+                ON health_samples(server_id, observed_at_ms DESC);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
     tx.commit().map_err(map_sqlite_err)?;
     Ok(())
+}
+
+fn row_to_server_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<ServerProfile> {
+    Ok(ServerProfile {
+        id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        name: row.get(2)?,
+        environment: row.get(3)?,
+        host: row.get(4)?,
+        port: row.get::<_, i64>(5)?.clamp(1, 65535) as u16,
+        username: row.get(6)?,
+        auth_mode: row.get(7)?,
+        identity_file_path: row.get(8)?,
+        default_remote_path: row.get(9)?,
+        created_at_ms: row.get::<_, i64>(10)?.max(0) as u64,
+        updated_at_ms: row.get::<_, i64>(11)?.max(0) as u64,
+    })
 }
 
 fn row_to_workspace(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
@@ -726,5 +1134,71 @@ mod tests {
         assert_eq!(saved.sidebar_panel, "explorer");
         assert_eq!(saved.last_workspace_path.as_deref(), Some("/tmp/my-repo"));
         assert_eq!(svc.get_settings().expect("get persisted"), saved);
+    }
+
+    #[test]
+    fn server_profile_crud_validation_and_bounded_health_samples() {
+        let svc = StorageService::open_in_memory().expect("in-memory db");
+
+        let bad_host = svc.upsert_server_profile(&ServerProfileInput {
+            id: None,
+            workspace_id: None,
+            name: "Bad".into(),
+            environment: "staging".into(),
+            host: "-oProxyCommand=id".into(),
+            port: 22,
+            username: "deploy".into(),
+            auth_mode: "agent".into(),
+            identity_file_path: None,
+            default_remote_path: "/".into(),
+        });
+        assert_eq!(bad_host.unwrap_err().code(), "INVALID_PATH");
+
+        let created = svc
+            .upsert_server_profile(&ServerProfileInput {
+                id: None,
+                workspace_id: None,
+                name: "Prod API".into(),
+                environment: "production".into(),
+                host: "prod-1.internal".into(),
+                port: 2222,
+                username: "deploy".into(),
+                auth_mode: "key_path".into(),
+                identity_file_path: Some("/Users/test/.ssh/id_ed25519".into()),
+                default_remote_path: "/var/www/app".into(),
+            })
+            .expect("create server profile");
+
+        assert_eq!(created.environment, "production");
+        assert_eq!(svc.list_server_profiles(None).unwrap().len(), 1);
+
+        // Insert 65 health samples and verify retention is capped at 60
+        for i in 1..=65u64 {
+            svc.record_health_sample(
+                &created.id,
+                &LinuxMetricsSnapshot {
+                    cpu_pct: (i % 100) as f64,
+                    mem_total_bytes: 1024,
+                    mem_available_bytes: 512,
+                    mem_free_bytes: 256,
+                    uptime_secs: 100.0 + i as f64,
+                    disks: Vec::new(),
+                    observed_at_ms: i * 1000,
+                    stale: false,
+                },
+            )
+            .expect("record sample");
+        }
+
+        let samples = svc
+            .list_health_samples(&created.id, 60)
+            .expect("list samples");
+        assert_eq!(samples.len(), 60);
+        assert_eq!(samples[0].observed_at_ms, 65_000);
+        assert_eq!(samples[59].observed_at_ms, 6_000);
+
+        svc.delete_server_profile(&created.id)
+            .expect("delete server");
+        assert!(svc.list_server_profiles(None).unwrap().is_empty());
     }
 }

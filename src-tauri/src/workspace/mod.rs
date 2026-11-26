@@ -132,6 +132,12 @@ impl WorkspaceService {
         }
     }
 
+    pub fn resolve_scoped_write_path(&self, relative_path: &str) -> Result<PathBuf, AppError> {
+        let root = self.current_root()?;
+        let clean = normalize_relative(relative_path)?;
+        resolve_write_path(&root, &clean)
+    }
+
     pub fn list_directory(&self, relative_path: Option<&str>) -> Result<Vec<DirEntry>, AppError> {
         let root = self.current_root()?;
         let (target_dir, prefix) = match relative_path {
