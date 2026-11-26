@@ -390,6 +390,73 @@ pub fn git_worktree_remove(root: &Path, worktree_path: &str) -> Result<(), AppEr
     Ok(())
 }
 
+/// GitHub `owner/repo` parsed from a workspace's `origin` remote.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubRepoSlug {
+    pub owner: String,
+    pub repo: String,
+}
+
+/// Detects the GitHub repository for `origin`. Returns `None` when the
+/// workspace is not a git repo, has no `origin`, or `origin` is not github.com.
+/// Never returns or logs the raw remote URL (it may embed credentials).
+pub fn detect_github_repo_slug(root: &Path) -> Result<Option<GitHubRepoSlug>, AppError> {
+    if !is_inside_work_tree(root)? {
+        return Ok(None);
+    }
+    let out = Command::new(GIT_BIN)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .map_err(|e| AppError::GitError(format!("Failed running {GIT_BIN}: {e}")))?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let url = String::from_utf8_lossy(&out.stdout);
+    Ok(parse_github_remote_url(url.trim()))
+}
+
+/// Parses `https://[user@]github.com/o/r(.git)`, `ssh://git@github.com[:22]/o/r(.git)`
+/// and `git@github.com:o/r(.git)`. Any other host yields `None`.
+pub fn parse_github_remote_url(url: &str) -> Option<GitHubRepoSlug> {
+    let path = if let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("ssh://"))
+    {
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.rsplit('@').next()?;
+        let host = host.split(':').next()?;
+        if !host.eq_ignore_ascii_case("github.com") {
+            return None;
+        }
+        path
+    } else {
+        let rest = url.strip_prefix("git@")?;
+        let (host, path) = rest.split_once(':')?;
+        if !host.eq_ignore_ascii_case("github.com") {
+            return None;
+        }
+        path
+    };
+
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    crate::storage::validate_repo_slug_part("owner", owner).ok()?;
+    crate::storage::validate_repo_slug_part("repository", repo).ok()?;
+    Some(GitHubRepoSlug {
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+    })
+}
+
 fn is_inside_work_tree(root: &Path) -> Result<bool, AppError> {
     let out = Command::new(GIT_BIN)
         .current_dir(root)
@@ -610,6 +677,62 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[test]
+    fn parses_github_remote_urls() {
+        let want = Some(GitHubRepoSlug {
+            owner: "rockyru".into(),
+            repo: "nostd-dev".into(),
+        });
+        for url in [
+            "https://github.com/rockyru/nostd-dev.git",
+            "https://github.com/rockyru/nostd-dev",
+            "https://github.com/rockyru/nostd-dev/",
+            "https://x-access-token@github.com/rockyru/nostd-dev.git",
+            "ssh://git@github.com/rockyru/nostd-dev.git",
+            "ssh://git@github.com:22/rockyru/nostd-dev",
+            "git@github.com:rockyru/nostd-dev.git",
+            "git@GitHub.com:rockyru/nostd-dev",
+        ] {
+            assert_eq!(parse_github_remote_url(url), want, "{url}");
+        }
+        for url in [
+            "https://gitlab.com/rockyru/nostd-dev.git",
+            "https://github.com.evil.io/rockyru/nostd-dev",
+            "git@bitbucket.org:rockyru/nostd-dev.git",
+            "https://github.com/rockyru",
+            "https://github.com/rockyru/nostd-dev/extra",
+            "https://github.com/rock yru/repo",
+            "/local/path/repo",
+            "file:///tmp/repo",
+            "",
+        ] {
+            assert_eq!(parse_github_remote_url(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn detects_slug_from_origin_remote() {
+        let dir = tempdir().expect("tempdir");
+        git_cmd(dir.path(), &["init", "-q"]);
+        assert!(detect_github_repo_slug(dir.path())
+            .expect("detect no origin")
+            .is_none());
+        git_cmd(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:rockyru/nostd-dev.git",
+            ],
+        );
+        let slug = detect_github_repo_slug(dir.path())
+            .expect("detect")
+            .expect("slug");
+        assert_eq!(slug.owner, "rockyru");
+        assert_eq!(slug.repo, "nostd-dev");
+    }
+
     fn git_cmd(dir: &Path, args: &[&str]) {
         let out = Command::new(GIT_BIN)
             .current_dir(dir)
@@ -636,6 +759,9 @@ mod tests {
     #[test]
     fn non_git_dir_returns_is_repo_false() {
         let dir = tempdir().expect("tempdir");
+        assert!(detect_github_repo_slug(dir.path())
+            .expect("detect")
+            .is_none());
         let summary = git_status(dir.path()).expect("status");
         assert!(!summary.is_repo);
         assert!(git_branches(dir.path()).expect("branches").is_empty());

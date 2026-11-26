@@ -13,6 +13,37 @@ use crate::ssh::validation::{validate_hostname, validate_port, validate_username
 use crate::workspace::MAX_FILE_BYTES;
 
 const DEFAULT_SETTINGS_KEY: &str = "workbench";
+const MAX_REPO_SLUG_PART_LEN: usize = 100;
+
+/// A workspace's binding to a GitHub `owner/repo`. Stores no credentials.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryBinding {
+    pub workspace_id: String,
+    pub owner: String,
+    pub repo: String,
+    pub source: String,
+    pub updated_at_ms: u64,
+}
+
+/// Validates a GitHub owner or repository name segment.
+pub fn validate_repo_slug_part(kind: &str, value: &str) -> Result<(), AppError> {
+    let ok = !value.is_empty()
+        && value.len() <= MAX_REPO_SLUG_PART_LEN
+        && value != "."
+        && value != ".."
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(AppError::GitHubError {
+            status: None,
+            message: format!("invalid GitHub {kind} name"),
+        })
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -834,6 +865,77 @@ impl StorageService {
         }
         Ok(list)
     }
+
+    pub fn get_repository_binding(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Option<RepositoryBinding>, AppError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT workspace_id, owner, repo, source, updated_at_ms
+             FROM repository_bindings WHERE workspace_id = ?1",
+            params![workspace_id],
+            |row| {
+                Ok(RepositoryBinding {
+                    workspace_id: row.get(0)?,
+                    owner: row.get(1)?,
+                    repo: row.get(2)?,
+                    source: row.get(3)?,
+                    updated_at_ms: row.get::<_, i64>(4)?.max(0) as u64,
+                })
+            },
+        )
+        .optional()
+        .map_err(map_sqlite_err)
+    }
+
+    pub fn set_repository_binding(
+        &self,
+        workspace_id: &str,
+        owner: &str,
+        repo: &str,
+        source: &str,
+    ) -> Result<RepositoryBinding, AppError> {
+        validate_repo_slug_part("owner", owner)?;
+        validate_repo_slug_part("repository", repo)?;
+        if !matches!(source, "detected" | "manual") {
+            return Err(AppError::StorageError(
+                "invalid repository binding source".into(),
+            ));
+        }
+        let updated_at_ms = now_ms();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO repository_bindings (workspace_id, owner, repo, source, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(workspace_id) DO UPDATE SET
+                    owner = excluded.owner,
+                    repo = excluded.repo,
+                    source = excluded.source,
+                    updated_at_ms = excluded.updated_at_ms",
+                params![workspace_id, owner, repo, source, updated_at_ms as i64],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        Ok(RepositoryBinding {
+            workspace_id: workspace_id.to_string(),
+            owner: owner.to_string(),
+            repo: repo.to_string(),
+            source: source.to_string(),
+            updated_at_ms,
+        })
+    }
+
+    pub fn delete_repository_binding(&self, workspace_id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM repository_bindings WHERE workspace_id = ?1",
+            params![workspace_id],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
 }
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
@@ -949,6 +1051,35 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
         .map_err(map_sqlite_err)?;
     }
 
+    let has_v3: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 3",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v3.is_none() {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS repository_bindings (
+                workspace_id TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'manual',
+                updated_at_ms INTEGER NOT NULL,
+                FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
     tx.commit().map_err(map_sqlite_err)?;
     Ok(())
 }
@@ -995,6 +1126,51 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn repository_binding_crud_validation_and_cascade() {
+        let svc = StorageService::open_in_memory().expect("in-memory db");
+        let ws = svc
+            .upsert_workspace("/tmp/gh-project", "gh-project")
+            .expect("upsert ws");
+
+        assert!(svc.get_repository_binding(&ws.id).expect("get").is_none());
+
+        let b = svc
+            .set_repository_binding(&ws.id, "rockyru", "nostd-dev", "detected")
+            .expect("bind");
+        assert_eq!(b.owner, "rockyru");
+        let b2 = svc
+            .set_repository_binding(&ws.id, "rockyru", "other.repo", "manual")
+            .expect("rebind");
+        let loaded = svc.get_repository_binding(&ws.id).expect("get").unwrap();
+        assert_eq!(loaded.repo, "other.repo");
+        assert_eq!(loaded.source, "manual");
+        assert_eq!(loaded.updated_at_ms, b2.updated_at_ms);
+
+        for (owner, repo) in [
+            ("", "x"),
+            ("a/b", "x"),
+            ("ok", ".."),
+            ("ok", "x y"),
+            ("ok", "x;rm"),
+        ] {
+            assert!(svc
+                .set_repository_binding(&ws.id, owner, repo, "manual")
+                .is_err());
+        }
+        assert!(svc
+            .set_repository_binding(&ws.id, "ok", "ok", "bogus")
+            .is_err());
+
+        svc.delete_repository_binding(&ws.id).expect("delete");
+        assert!(svc.get_repository_binding(&ws.id).expect("get").is_none());
+
+        svc.set_repository_binding(&ws.id, "rockyru", "nostd-dev", "manual")
+            .expect("bind again");
+        svc.remove_workspace(&ws.id).expect("remove ws");
+        assert!(svc.get_repository_binding(&ws.id).expect("get").is_none());
+    }
 
     #[test]
     fn migrations_are_idempotent_on_reopen() {

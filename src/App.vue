@@ -4,6 +4,8 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import FileTree from './features/explorer/FileTree.vue';
 import SearchPanel from './features/search/SearchPanel.vue';
 import GitPanel from './features/git/GitPanel.vue';
+import GitHubPanel from './features/github/GitHubPanel.vue';
+import GitHubDashboard from './features/github/GitHubDashboard.vue';
 import ServersPanel from './features/servers/ServersPanel.vue';
 import ServerDashboard from './features/servers/ServerDashboard.vue';
 import SettingsPanel from './features/settings/SettingsPanel.vue';
@@ -12,11 +14,13 @@ import TerminalPanel from './features/terminal/TerminalPanel.vue';
 import NostdLogo from './components/NostdLogo.vue';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
+import { useGitHubStore } from './stores/github';
 import { useServersStore } from './stores/servers';
 import { useWorkspaceStore } from './stores/workspace';
 
 const store = useWorkspaceStore();
 const serversStore = useServersStore();
+const githubStore = useGitHubStore();
 const terminalState = ref('idle');
 let unlistenFs: UnlistenFn | null = null;
 
@@ -28,6 +32,7 @@ const railItems: Array<{ id: SidebarPanelId; label: string; short: string }> = [
   { id: 'explorer', label: 'Explorer', short: 'Files' },
   { id: 'search', label: 'Search', short: 'Find' },
   { id: 'git', label: 'Source Control', short: 'Git' },
+  { id: 'github', label: 'GitHub', short: 'GH' },
   { id: 'servers', label: 'Servers & SSH', short: 'SSH' },
   { id: 'settings', label: 'Settings', short: 'Prefs' },
 ];
@@ -36,6 +41,7 @@ function onSelectRecent(ev: Event): void {
   const path = (ev.target as HTMLSelectElement).value;
   if (path) {
     serversStore.closeDashboard();
+    githubStore.closeDashboard();
     void store.openWorkspacePath(path);
   }
 }
@@ -48,6 +54,8 @@ watch(
   () => store.workspaceId,
   (wsId) => {
     void serversStore.refreshProfiles(wsId);
+    void githubStore.loadWorkspaceBinding();
+    githubStore.closeDashboard();
   },
 );
 
@@ -55,6 +63,27 @@ watch(
   () => store.activeTabPath,
   (nextPath) => {
     if (nextPath && serversStore.showDashboard) {
+      serversStore.closeDashboard();
+    }
+    if (nextPath && githubStore.showDashboard) {
+      githubStore.closeDashboard();
+    }
+  },
+);
+
+watch(
+  () => serversStore.showDashboard,
+  (open) => {
+    if (open && githubStore.showDashboard) {
+      githubStore.closeDashboard();
+    }
+  },
+);
+
+watch(
+  () => githubStore.showDashboard,
+  (open) => {
+    if (open && serversStore.showDashboard) {
       serversStore.closeDashboard();
     }
   },
@@ -186,11 +215,13 @@ onBeforeUnmount(() => {
       <FileTree v-if="store.settings.sidebarPanel === 'explorer'" />
       <SearchPanel v-else-if="store.settings.sidebarPanel === 'search'" />
       <GitPanel v-else-if="store.settings.sidebarPanel === 'git'" />
+      <GitHubPanel v-else-if="store.settings.sidebarPanel === 'github'" />
       <ServersPanel v-else-if="store.settings.sidebarPanel === 'servers'" />
       <SettingsPanel v-else />
 
       <section class="center-pane">
         <ServerDashboard v-if="serversStore.showDashboard && serversStore.selectedServer" />
+        <GitHubDashboard v-else-if="githubStore.showDashboard" />
 
         <template v-else>
           <div v-if="store.openTabs.length > 0" class="tabstrip">

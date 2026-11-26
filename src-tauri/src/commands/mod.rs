@@ -5,7 +5,14 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::error::AppError;
-use crate::git::{self, GitBranchInfo, GitFileDiff, GitStatusSummary, GitWorktreeInfo};
+use crate::git::{
+    self, GitBranchInfo, GitFileDiff, GitHubRepoSlug, GitStatusSummary, GitWorktreeInfo,
+};
+use crate::github::{
+    GhCliReadOnlyTransport, GitHubApiResult, GitHubAuthStatus, GitHubClient, GitHubJobLogs,
+    GitHubPullRequest, GitHubRepoSummary, GitHubRequestTracker, GitHubWorkflowJob,
+    GitHubWorkflowRun, DEFAULT_MAX_JOB_LOG_BYTES,
+};
 use crate::handoff::{self, ExternalEditorId, ExternalEditorInfo};
 use crate::ssh::client::{collect_remote_metrics, ssh_target_from_profile};
 use crate::ssh::known_hosts::{
@@ -14,13 +21,15 @@ use crate::ssh::known_hosts::{
 use crate::ssh::metrics::LinuxMetricsSnapshot;
 use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
-    AppSettings, PersistedTab, ServerProfile, ServerProfileInput, StorageService, WorkspaceRecord,
-    WorkspaceSessionState,
+    AppSettings, PersistedTab, RepositoryBinding, ServerProfile, ServerProfileInput,
+    StorageService, WorkspaceRecord, WorkspaceSessionState,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::search::{self, SearchResponse};
 use crate::workspace::watcher::WorkspaceWatcher;
-use crate::workspace::{DirEntry, FileContent, SaveResult, WorkspaceInfo, WorkspaceService};
+use crate::workspace::{
+    path_to_slash, DirEntry, FileContent, SaveResult, WorkspaceInfo, WorkspaceService,
+};
 
 pub struct AppState {
     pub workspace: WorkspaceService,
@@ -28,6 +37,7 @@ pub struct AppState {
     pub storage: StorageService,
     pub known_hosts_path: PathBuf,
     pub pty: Arc<PtyManager>,
+    pub github_tracker: Arc<GitHubRequestTracker>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -481,4 +491,186 @@ pub fn open_in_external_editor(
         .workspace
         .resolve_existing_target(relative_path.as_deref())?;
     handoff::open_in_external_editor(editor_id, &target)
+}
+
+fn current_workspace_id(state: &AppState) -> Result<String, AppError> {
+    let root = state.workspace.current_root()?;
+    let canonical_path = path_to_slash(&root);
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| canonical_path.clone());
+    let rec = state.storage.upsert_workspace(&canonical_path, &name)?;
+    Ok(rec.id)
+}
+
+async fn run_github_blocking<F, T>(f: F) -> Result<T, AppError>
+where
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::GitHubError {
+            status: None,
+            message: format!("GitHub background task failed: {e}"),
+        })?
+}
+
+#[tauri::command]
+pub async fn github_auth_status(
+    state: State<'_, AppState>,
+    request_id: Option<String>,
+) -> Result<GitHubAuthStatus, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.auth_status(request_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn github_detect_workspace_repo(
+    state: State<'_, AppState>,
+) -> Result<Option<GitHubRepoSlug>, AppError> {
+    let root = state.workspace.current_root()?;
+    run_github_blocking(move || git::detect_github_repo_slug(&root)).await
+}
+
+#[tauri::command]
+pub fn github_get_repo_binding(
+    state: State<'_, AppState>,
+) -> Result<Option<RepositoryBinding>, AppError> {
+    let ws_id = current_workspace_id(&state)?;
+    state.storage.get_repository_binding(&ws_id)
+}
+
+#[tauri::command]
+pub fn github_set_repo_binding(
+    state: State<'_, AppState>,
+    owner: String,
+    repo: String,
+    source: String,
+) -> Result<RepositoryBinding, AppError> {
+    let ws_id = current_workspace_id(&state)?;
+    state
+        .storage
+        .set_repository_binding(&ws_id, &owner, &repo, &source)
+}
+
+#[tauri::command]
+pub fn github_clear_repo_binding(state: State<'_, AppState>) -> Result<(), AppError> {
+    let ws_id = current_workspace_id(&state)?;
+    state.storage.delete_repository_binding(&ws_id)
+}
+
+#[tauri::command]
+pub async fn github_get_repo(
+    state: State<'_, AppState>,
+    slug: String,
+    if_none_match: Option<String>,
+    request_id: Option<String>,
+) -> Result<GitHubApiResult<GitHubRepoSummary>, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.get_repo_summary(&slug, if_none_match.as_deref(), request_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn github_list_pulls(
+    state: State<'_, AppState>,
+    slug: String,
+    state_filter: String,
+    page: u32,
+    per_page: u8,
+    if_none_match: Option<String>,
+    request_id: Option<String>,
+) -> Result<GitHubApiResult<Vec<GitHubPullRequest>>, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.list_pulls(
+            &slug,
+            &state_filter,
+            page,
+            per_page,
+            if_none_match.as_deref(),
+            request_id.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn github_list_workflow_runs(
+    state: State<'_, AppState>,
+    slug: String,
+    page: u32,
+    per_page: u8,
+    if_none_match: Option<String>,
+    request_id: Option<String>,
+) -> Result<GitHubApiResult<Vec<GitHubWorkflowRun>>, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.list_workflow_runs(
+            &slug,
+            page,
+            per_page,
+            if_none_match.as_deref(),
+            request_id.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn github_list_run_jobs(
+    state: State<'_, AppState>,
+    slug: String,
+    run_id: u64,
+    if_none_match: Option<String>,
+    request_id: Option<String>,
+) -> Result<GitHubApiResult<Vec<GitHubWorkflowJob>>, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.list_run_jobs(
+            &slug,
+            run_id,
+            if_none_match.as_deref(),
+            request_id.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn github_get_job_logs(
+    state: State<'_, AppState>,
+    slug: String,
+    job_id: u64,
+    max_bytes: Option<usize>,
+    request_id: Option<String>,
+) -> Result<GitHubJobLogs, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    let limit = max_bytes.unwrap_or(DEFAULT_MAX_JOB_LOG_BYTES);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.get_job_logs(&slug, job_id, limit, request_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn github_cancel_request(
+    state: State<'_, AppState>,
+    request_id: String,
+) -> Result<bool, AppError> {
+    Ok(state.github_tracker.cancel(&request_id))
 }
