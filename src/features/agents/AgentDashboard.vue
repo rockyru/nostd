@@ -1341,45 +1341,60 @@ async function openChangeDiffInSplit(
                 </div>
                 <details v-for="step in block.items" :key="step.id" class="tool-step">
                   <summary class="tool-step-row">
-                    <span
-                      class="tool-status"
-                      :class="toolStatusClass(step.status)"
-                      :title="step.status ?? 'pending'"
-                    >
-                      <svg
-                        v-if="toolStatusClass(step.status) === 'ok'"
-                        viewBox="0 0 16 16"
-                        width="10"
-                        height="10"
-                        aria-hidden="true"
+                    <span class="tool-step-inner">
+                      <span
+                        class="tool-status"
+                        :class="toolStatusClass(step.status)"
+                        :title="step.status ?? 'pending'"
                       >
-                        <path
-                          d="M3.5 8.5l3 3 6-7"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-                      <svg
-                        v-else-if="toolStatusClass(step.status) === 'fail'"
-                        viewBox="0 0 16 16"
-                        width="10"
-                        height="10"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M4 4l8 8M12 4l-8 8"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                        />
-                      </svg>
+                        <svg
+                          v-if="toolStatusClass(step.status) === 'ok'"
+                          viewBox="0 0 16 16"
+                          width="10"
+                          height="10"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M3.5 8.5l3 3 6-7"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                        <svg
+                          v-else-if="toolStatusClass(step.status) === 'fail'"
+                          viewBox="0 0 16 16"
+                          width="10"
+                          height="10"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M4 4l8 8M12 4l-8 8"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                          />
+                        </svg>
+                      </span>
+                      <span class="tool-main">
+                        <span class="tool-name">{{ step.title }}</span>
+                        <span v-if="toolDetail(step)" class="tool-detail">{{ toolDetail(step) }}</span>
+                      </span>
+                      <span class="tool-chevron" aria-hidden="true">
+                        <svg viewBox="0 0 16 16" width="10" height="10">
+                          <path
+                            d="M6 3.5L10.5 8 6 12.5"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.75"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      </span>
                     </span>
-                    <span class="tool-name">{{ step.title }}</span>
-                    <span v-if="toolDetail(step)" class="tool-detail">{{ toolDetail(step) }}</span>
-                    <span class="tool-chevron" aria-hidden="true">›</span>
                   </summary>
                   <div class="tool-body">
                     <pre v-if="toolDetail(step)" class="tool-pre tool-pre-input">{{ toolDetail(step) }}</pre>
@@ -2219,6 +2234,7 @@ async function openChangeDiffInSplit(
 
 .center-column {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   width: 100%;
   max-width: 1080px;
@@ -2235,6 +2251,10 @@ async function openChangeDiffInSplit(
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.events-pane > * {
+  flex-shrink: 0;
 }
 
 .welcome-card {
@@ -2343,6 +2363,7 @@ async function openChangeDiffInSplit(
   font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -2376,6 +2397,7 @@ async function openChangeDiffInSplit(
   font-size: 13.5px;
   line-height: 1.6;
   white-space: normal;
+  overflow-wrap: anywhere;
   word-break: break-word;
   color: var(--text-primary);
 }
@@ -2432,6 +2454,8 @@ async function openChangeDiffInSplit(
   border-radius: 4px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-chat :deep(pre) {
@@ -2631,6 +2655,8 @@ async function openChangeDiffInSplit(
   line-height: 1.5;
   color: var(--text-muted);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .step-summary {
@@ -2645,12 +2671,12 @@ async function openChangeDiffInSplit(
 
 .step-title {
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .tool-group {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -2661,6 +2687,7 @@ async function openChangeDiffInSplit(
 }
 
 .tool-group-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -2671,15 +2698,28 @@ async function openChangeDiffInSplit(
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-muted);
+  min-width: 0;
+}
+
+.tool-group-head > span:first-child {
+  flex: none;
 }
 
 .tool-group-names {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   font-weight: 400;
   text-transform: none;
   letter-spacing: 0;
+  line-height: 1.4;
+}
+
+.tool-step {
+  flex: 0 0 auto;
+  min-width: 0;
 }
 
 .tool-step + .tool-step {
@@ -2687,23 +2727,33 @@ async function openChangeDiffInSplit(
 }
 
 .tool-step-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 28px;
-  padding: 0 10px;
+  display: block;
   list-style: none;
   cursor: pointer;
-  font-size: 12px;
-  min-width: 0;
 }
 
 .tool-step-row::-webkit-details-marker {
   display: none;
 }
 
+.tool-step-row::marker {
+  content: '';
+}
+
 .tool-step-row:hover {
   background: var(--bg-hover);
+}
+
+.tool-step-inner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 28px;
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .tool-status {
@@ -2712,6 +2762,7 @@ async function openChangeDiffInSplit(
   place-items: center;
   width: 14px;
   height: 14px;
+  margin-top: 2px;
   border-radius: 50%;
 }
 
@@ -2731,18 +2782,31 @@ async function openChangeDiffInSplit(
   animation: tool-spin 0.8s linear infinite;
 }
 
+.tool-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+
 .tool-name {
-  flex: none;
   font-weight: 500;
   color: var(--text-primary);
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .tool-detail {
-  flex: 1;
+  flex: 1 1 160px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
@@ -2750,6 +2814,11 @@ async function openChangeDiffInSplit(
 
 .tool-chevron {
   flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
   margin-left: auto;
   color: var(--text-muted);
   transition: transform 0.15s ease;
@@ -2764,6 +2833,7 @@ async function openChangeDiffInSplit(
   flex-direction: column;
   gap: 6px;
   padding: 2px 10px 8px 32px;
+  min-width: 0;
 }
 
 .tool-pre {
@@ -2778,6 +2848,7 @@ async function openChangeDiffInSplit(
   line-height: 1.45;
   color: var(--text-secondary);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -2856,6 +2927,7 @@ async function openChangeDiffInSplit(
   font-family: var(--font-mono);
   font-size: 11px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -2903,7 +2975,7 @@ async function openChangeDiffInSplit(
 
 .queued-item {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 5px 8px;
   border: 1px solid var(--border);
@@ -2924,9 +2996,9 @@ async function openChangeDiffInSplit(
 .queued-text {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   color: var(--text-primary);
 }
 
@@ -3600,6 +3672,7 @@ async function openChangeDiffInSplit(
   line-height: 1.45;
   color: var(--text-secondary);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
   max-height: 120px;
   overflow-y: auto;
