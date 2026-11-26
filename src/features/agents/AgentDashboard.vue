@@ -13,7 +13,11 @@ import { useChatAttachments } from './useChatAttachments';
 import ToolDiffView from './ToolDiffView.vue';
 import AttachmentViewer from './AttachmentViewer.vue';
 import QuestionCard from './QuestionCard.vue';
-import { extractQuestions, type AgentQuestion } from '../../utils/agentQuestions';
+import {
+  extractQuestions,
+  extractQuickReplyPanel,
+  type AgentQuestion,
+} from '../../utils/agentQuestions';
 import { extractToolDiffs, type ToolDiff } from '../../utils/toolDiff';
 
 const props = defineProps<{
@@ -75,6 +79,7 @@ function startInspectorResize(ev: MouseEvent): void {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onApprovalKeydown);
   inspectorResizeCleanup?.();
   if (resizeRafId !== null) {
     cancelAnimationFrame(resizeRafId);
@@ -151,8 +156,159 @@ const sessionQueuedPrompts = computed(() =>
   agents.queuedPrompts.filter((q) => q.sessionId === agents.activeSessionId),
 );
 
+const dismissedQuickReplyItemId = ref<string | null>(null);
+
+const latestQuickReplyPrompt = computed<{
+  itemId: string;
+  questions: AgentQuestion[];
+  replyMap: Record<string, string>;
+} | null>(() => {
+  if (agents.loading || sessionPermissions.value.length > 0 || !canSendPrompt.value) {
+    return null;
+  }
+  const items = chatTimeline.value;
+  if (items.length === 0) return null;
+  const last = items[items.length - 1];
+  if (last.kind !== 'assistant' || last.id === dismissedQuickReplyItemId.value) {
+    return null;
+  }
+  const panel = extractQuickReplyPanel(last.text);
+  if (!panel) return null;
+  const replyMap: Record<string, string> = {};
+  for (const opt of panel.options) {
+    replyMap[opt.label] = opt.reply;
+  }
+  return {
+    itemId: last.id,
+    questions: [
+      {
+        question: panel.question,
+        multiSelect: false,
+        options: panel.options.map((o) => ({ label: o.label, description: o.description })),
+      },
+    ],
+    replyMap,
+  };
+});
+
+function onSubmitQuickReply(text: string): void {
+  if (latestQuickReplyPrompt.value) {
+    dismissedQuickReplyItemId.value = latestQuickReplyPrompt.value.itemId;
+  }
+  if (text.endsWith(':')) {
+    promptText.value = `${text} `;
+    void nextTick(() => promptTextareaRef.value?.focus());
+    return;
+  }
+  void onSendPrompt(text);
+}
+
+function onSkipQuickReply(): void {
+  if (latestQuickReplyPrompt.value) {
+    dismissedQuickReplyItemId.value = latestQuickReplyPrompt.value.itemId;
+  }
+}
+
 const sessionPermissions = computed(() =>
   agents.pendingPermissions.filter((p) => p.sessionId === agents.activeSessionId),
+);
+
+const openApprovalMenuKey = ref<string | null>(null);
+
+const approvalAgentDisplayName = computed(() => {
+  const provider = agents.activeSession?.provider ?? activeChatProvider.value?.provider;
+  if (provider === 'claude-terminal') return 'Claude';
+  if (provider === 'antigravity') return 'Antigravity';
+  if (provider === 'codex') return 'Codex';
+  return agents.activeSession?.agentName ?? 'Agent';
+});
+
+function isShellApprovalTool(toolName: string): boolean {
+  const lower = toolName.toLowerCase();
+  return (
+    lower === 'execute' ||
+    lower === 'bash' ||
+    lower === 'shell' ||
+    lower.includes('command') ||
+    lower.includes('terminal')
+  );
+}
+
+function approvalHeadline(toolName: string): string {
+  if (isShellApprovalTool(toolName)) {
+    return `Allow ${approvalAgentDisplayName.value} to run this command?`;
+  }
+  return `Allow ${approvalAgentDisplayName.value} to use ${toolName}?`;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function highlightShellCommand(raw: string): string {
+  const tokens = raw.match(/(\s+|&&|\|\||[|><;]+|"[^"]*"|'[^']*'|\S+)/g) ?? [raw];
+  let expectCmd = true;
+  return tokens
+    .map((tok) => {
+      if (/^\s+$/.test(tok)) return tok;
+      if (/^(&&|\|\||[|><;]+)$/.test(tok)) {
+        expectCmd = /^(&&|\|\||[|;]+)$/.test(tok);
+        return `<span class="cmd-op">${escapeHtml(tok)}</span>`;
+      }
+      if (expectCmd) {
+        expectCmd = false;
+        return `<span class="cmd-bin">${escapeHtml(tok)}</span>`;
+      }
+      if (tok.startsWith('"') || tok.startsWith("'") || tok.includes('/') || tok.startsWith('-')) {
+        return `<span class="cmd-arg">${escapeHtml(tok)}</span>`;
+      }
+      return `<span class="cmd-arg">${escapeHtml(tok)}</span>`;
+    })
+    .join('');
+}
+
+function toggleApprovalMenu(key: string): void {
+  openApprovalMenuKey.value = openApprovalMenuKey.value === key ? null : key;
+}
+
+function respondAndCloseApproval(
+  sessionId: string,
+  requestId: unknown,
+  decision: 'allow-once' | 'allow-always' | 'deny',
+): void {
+  openApprovalMenuKey.value = null;
+  void agents.respondPermission(sessionId, requestId, decision);
+}
+
+function onApprovalKeydown(ev: KeyboardEvent): void {
+  if (sessionPermissions.value.length === 0) return;
+  if (!(ev.metaKey || ev.ctrlKey) || ev.key !== 'Enter') return;
+  const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+  if (activeTag === 'TEXTAREA' && promptText.value.trim().length > 0) return;
+  const first = sessionPermissions.value[0];
+  if (!first) return;
+  ev.preventDefault();
+  respondAndCloseApproval(
+    first.sessionId,
+    first.requestId,
+    ev.shiftKey ? 'allow-always' : 'allow-once',
+  );
+}
+
+watch(
+  () => sessionPermissions.value.length,
+  (len, prev) => {
+    if (len > prev) {
+      scrollToBottom(true);
+    }
+    if (len === 0) {
+      openApprovalMenuKey.value = null;
+    }
+  },
 );
 
 const currentApprovalMode = computed<AgentApprovalMode>(
@@ -211,6 +367,7 @@ const BUILTIN_CLAUDE_COMMANDS: SlashCommandOption[] = [
 ];
 
 onMounted(() => {
+  window.addEventListener('keydown', onApprovalKeydown);
   if (agents.providers.length === 0) {
     void agents.refreshProviders();
   }
@@ -1462,6 +1619,7 @@ async function openChangeDiffInSplit(
                 :answered="answeredQuestionIds.has(item.id)"
                 :disabled="!canSendPrompt"
                 @submit="onAnswerQuestions"
+                @skip="onAnswerQuestions('Skipped.')"
               />
 
               <div v-else-if="item.diffs?.length" class="diff-step">
@@ -1482,7 +1640,103 @@ async function openChangeDiffInSplit(
               </template>
             </div>
 
-            <div v-if="agents.loading" class="typing-indicator" role="status">
+            <div
+              v-for="perm in sessionPermissions"
+              :key="`inline-perm-${JSON.stringify(perm.requestId)}`"
+              class="approval-inline-card"
+              role="region"
+              aria-label="Tool approval request"
+            >
+              <div class="approval-inline-header">
+                {{ approvalHeadline(perm.toolName) }}
+              </div>
+              <div class="approval-inline-body">
+                <div class="approval-inline-desc">
+                  Tool: <span class="approval-inline-toolname">{{ perm.toolName }}</span>
+                </div>
+                <div class="approval-cmd-box">
+                  <span v-if="isShellApprovalTool(perm.toolName)" class="approval-cmd-prompt">$</span>
+                  <!-- eslint-disable-next-line vue/no-v-html -->
+                  <pre class="approval-cmd-code" v-html="highlightShellCommand(perm.title)" />
+                </div>
+                <div class="approval-inline-footer">
+                  <button
+                    type="button"
+                    class="approval-deny-btn"
+                    @click="respondAndCloseApproval(perm.sessionId, perm.requestId, 'deny')"
+                  >
+                    Deny
+                  </button>
+                  <div class="approval-split-wrap">
+                    <div class="approval-split-btn">
+                      <button
+                        type="button"
+                        class="approval-primary-main"
+                        title="Allow once (⌘↵)"
+                        @click="respondAndCloseApproval(perm.sessionId, perm.requestId, 'allow-once')"
+                      >
+                        <span>Allow</span>
+                        <span class="approval-keys" aria-hidden="true">
+                          <kbd>⌘</kbd><kbd>↵</kbd>
+                        </span>
+                      </button>
+                      <span class="approval-split-sep" aria-hidden="true" />
+                      <button
+                        type="button"
+                        class="approval-primary-caret"
+                        aria-label="More allow options"
+                        @click.stop="toggleApprovalMenu(JSON.stringify(perm.requestId))"
+                      >
+                        <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                          <path
+                            d="M4 6l4 4 4-4"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      </button>
+                    </div>
+                    <div
+                      v-if="openApprovalMenuKey === JSON.stringify(perm.requestId)"
+                      class="approval-split-menu"
+                    >
+                      <button
+                        type="button"
+                        class="approval-menu-item"
+                        @click="respondAndCloseApproval(perm.sessionId, perm.requestId, 'allow-once')"
+                      >
+                        <span>Allow once</span>
+                        <span class="approval-menu-kbd">⌘↵</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="approval-menu-item"
+                        @click="respondAndCloseApproval(perm.sessionId, perm.requestId, 'allow-always')"
+                      >
+                        <span>Always allow</span>
+                        <span class="approval-menu-kbd">⇧⌘↵</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <QuestionCard
+              v-if="latestQuickReplyPrompt"
+              :key="`quick-${latestQuickReplyPrompt.itemId}`"
+              :questions="latestQuickReplyPrompt.questions"
+              :reply-map="latestQuickReplyPrompt.replyMap"
+              :answered="false"
+              :disabled="!canSendPrompt"
+              @submit="onSubmitQuickReply"
+              @skip="onSkipQuickReply"
+            />
+
+            <div v-if="agents.loading && sessionPermissions.length === 0" class="typing-indicator" role="status">
               <span class="typing-dots" aria-hidden="true"><i /><i /><i /></span>
               <span class="typing-label">Thinking</span>
             </div>
@@ -1529,49 +1783,6 @@ async function openChangeDiffInSplit(
                 <span class="slash-cmd">{{ item.cmd }}</span>
                 <span class="slash-label">{{ item.label }}</span>
               </button>
-            </div>
-
-            <div v-if="sessionPermissions.length > 0" class="approval-dock" role="region" aria-label="Pending tool approvals">
-              <div
-                v-for="perm in sessionPermissions"
-                :key="JSON.stringify(perm.requestId)"
-                class="approval-card"
-              >
-                <div class="approval-head">
-                  <div class="approval-meta">
-                    <span class="approval-dot" aria-hidden="true" />
-                    <span class="approval-kicker">Approval</span>
-                    <span class="approval-tool">{{ perm.toolName }}</span>
-                  </div>
-                  <div class="approval-actions">
-                    <button
-                      type="button"
-                      class="approval-btn approval-allow"
-                      title="Allow this action once"
-                      @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-once')"
-                    >
-                      Allow
-                    </button>
-                    <button
-                      type="button"
-                      class="approval-btn approval-always"
-                      title="Allow and remember this tool for the current session"
-                      @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-always')"
-                    >
-                      Always
-                    </button>
-                    <button
-                      type="button"
-                      class="approval-btn approval-deny"
-                      title="Deny this action"
-                      @click="agents.respondPermission(perm.sessionId, perm.requestId, 'deny')"
-                    >
-                      Deny
-                    </button>
-                  </div>
-                </div>
-                <pre class="approval-cmd">{{ perm.title }}</pre>
-              </div>
             </div>
 
             <form
@@ -2314,6 +2525,7 @@ async function openChangeDiffInSplit(
   flex-direction: column;
   flex-shrink: 0;
   min-width: 0;
+  contain: layout style;
 }
 
 .welcome-card {
@@ -3687,133 +3899,267 @@ async function openChangeDiffInSplit(
   color: var(--danger);
 }
 
-.approval-dock {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 8px;
+.approval-inline-card {
+  width: 100%;
+  flex: 0 0 auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  overflow: visible;
+  margin-top: 4px;
 }
 
-.approval-card {
-  padding: 8px 10px;
-  border: 1px solid rgba(229, 181, 103, 0.42);
-  border-left: 3px solid var(--warn);
-  border-radius: 8px;
+.approval-inline-header {
+  padding: 11px 16px;
   background: var(--bg-elevated);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 11px 11px 0 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.approval-inline-body {
+  padding: 12px 16px 14px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 12px;
 }
 
-.approval-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.approval-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.approval-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warn);
-  flex-shrink: 0;
-  box-shadow: 0 0 0 3px rgba(229, 181, 103, 0.2);
-}
-
-.approval-kicker {
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--warn);
-}
-
-.approval-tool {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.approval-cmd {
-  margin: 0;
-  padding: 5px 8px;
-  border-radius: 5px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.4;
+.approval-inline-desc {
+  font-size: 12.5px;
   color: var(--text-secondary);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  max-height: 84px;
+}
+
+.approval-inline-toolname {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.approval-cmd-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 11px 14px;
+  border-radius: 9px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  max-height: 160px;
   overflow-y: auto;
 }
 
-.approval-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.approval-cmd-prompt {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  user-select: none;
   flex-shrink: 0;
 }
 
-.approval-btn {
-  border-radius: 5px;
-  padding: 3px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.3;
-  cursor: pointer;
-  transition: filter 100ms ease, background-color 100ms ease, color 100ms ease;
-}
-
-.approval-allow {
-  border: 1px solid transparent;
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.approval-allow:hover {
-  filter: brightness(1.08);
-}
-
-.approval-always {
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
+.approval-cmd-code {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
   color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
-.approval-always:hover {
+.approval-cmd-code :deep(.cmd-bin) {
+  color: var(--code-type);
+}
+
+.approval-cmd-code :deep(.cmd-arg) {
+  color: var(--code-str);
+}
+
+.approval-cmd-code :deep(.cmd-op) {
+  color: var(--text-secondary);
+}
+
+.approval-inline-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.approval-deny-btn {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.approval-deny-btn:hover {
+  filter: brightness(1.1);
+}
+
+.approval-split-wrap {
+  position: relative;
+}
+
+.approval-split-btn {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 8px;
+  background: var(--text-primary);
+  color: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.approval-primary-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 6px 10px 6px 13px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.approval-primary-main:hover,
+.approval-primary-caret:hover {
+  background: rgba(128, 128, 128, 0.18);
+}
+
+.approval-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.approval-keys kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.approval-split-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 5px 0;
+  background: rgba(128, 128, 128, 0.35);
+}
+
+.approval-primary-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 0 9px;
+  cursor: pointer;
+}
+
+.approval-split-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 175px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.approval-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  padding: 6px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.approval-menu-item:hover {
   background: var(--bg-hover);
 }
 
-.approval-deny {
-  border: 1px solid rgba(224, 108, 117, 0.35);
-  background: rgba(224, 108, 117, 0.08);
-  color: var(--danger);
+.approval-menu-kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
 }
 
-.approval-deny:hover {
-  background: rgba(224, 108, 117, 0.18);
+.quick-reply-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 2px 2px;
+  flex: 0 0 auto;
+}
+
+.quick-reply-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.quick-reply-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quick-reply-btn {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: filter 100ms ease, background-color 100ms ease;
+}
+
+.quick-reply-btn:hover {
+  filter: brightness(1.1);
+}
+
+.quick-reply-btn.primary {
+  border-color: var(--text-primary);
+  background: var(--text-primary);
+  color: var(--bg-canvas);
+  font-weight: 600;
 }
 
 .btn {

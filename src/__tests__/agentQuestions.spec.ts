@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { answerIsComplete, extractQuestions, formatAnswers } from '../utils/agentQuestions';
+import {
+  answerIsComplete,
+  extractQuestions,
+  extractQuickReplies,
+  formatAnswers,
+} from '../utils/agentQuestions';
 
 describe('extractQuestions', () => {
   it('parses AskUserQuestion input', () => {
@@ -57,5 +62,21 @@ describe('formatAnswers', () => {
   it('treats free text alone as a complete answer', () => {
     expect(answerIsComplete({ selected: [], other: '  ' })).toBe(false);
     expect(answerIsComplete({ selected: [], other: 'custom' })).toBe(true);
+  });
+});
+
+describe('extractQuickReplies', () => {
+  it('suggests commit/PR/merge and rebuild quick answers when asked', () => {
+    const replies = extractQuickReplies(
+      'All checks passed.\n\nWant me to rebuild nostd.app and commit, PR, and merge?',
+    );
+    expect(replies.map((r) => r.label)).toContain('Commit, PR, merge & rebuild');
+    expect(replies[0].primary).toBe(true);
+  });
+
+  it('suggests Yes/No for confirmation questions and returns empty for statements', () => {
+    const yn = extractQuickReplies('Should I proceed with updating the schema?');
+    expect(yn.map((r) => r.label)).toEqual(['Yes, go ahead', 'No, hold off']);
+    expect(extractQuickReplies('All tests passed cleanly.')).toEqual([]);
   });
 });

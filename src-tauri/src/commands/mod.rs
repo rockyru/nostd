@@ -225,7 +225,7 @@ pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, AppEr
 }
 
 #[tauri::command]
-pub fn update_app_settings(
+pub async fn update_app_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, AppError> {
@@ -437,15 +437,20 @@ pub fn sftp_upload_from_workspace(
 }
 
 #[tauri::command]
-pub fn pty_spawn(
+pub async fn pty_spawn(
     app: AppHandle,
     state: State<'_, AppState>,
     cols: u16,
     rows: u16,
 ) -> Result<String, AppError> {
     let cwd = state.workspace.current_root()?;
-    let (on_data, on_exit) = pty_emitters(app);
-    state.pty.spawn_session(cwd, cols, rows, on_data, on_exit)
+    let pty = Arc::clone(&state.pty);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (on_data, on_exit) = pty_emitters(app);
+        pty.spawn_session(cwd, cols, rows, on_data, on_exit)
+    })
+    .await
+    .map_err(|e| AppError::PtyError(format!("PTY spawn task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -528,22 +533,28 @@ fn pty_emitters(
 }
 
 #[tauri::command]
-pub fn pty_write(
+pub async fn pty_write(
     state: State<'_, AppState>,
     session_id: String,
     data: String,
 ) -> Result<(), AppError> {
-    state.pty.write(&session_id, &data)
+    let pty = Arc::clone(&state.pty);
+    tauri::async_runtime::spawn_blocking(move || pty.write(&session_id, &data))
+        .await
+        .map_err(|e| AppError::PtyError(format!("PTY write task failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn pty_resize(
+pub async fn pty_resize(
     state: State<'_, AppState>,
     session_id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), AppError> {
-    state.pty.resize(&session_id, cols, rows)
+    let pty = Arc::clone(&state.pty);
+    tauri::async_runtime::spawn_blocking(move || pty.resize(&session_id, cols, rows))
+        .await
+        .map_err(|e| AppError::PtyError(format!("PTY resize task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -858,14 +869,17 @@ pub fn agent_set_approval_mode(
 }
 
 #[tauri::command]
-pub fn agent_get_session(
+pub async fn agent_get_session(
     state: State<'_, AppState>,
     session_id: String,
     since_sequence: Option<u64>,
 ) -> Result<AgentSessionDetail, AppError> {
-    state
-        .agents
-        .get_session_detail_since(&session_id, since_sequence)
+    let agents = Arc::clone(&state.agents);
+    tauri::async_runtime::spawn_blocking(move || {
+        agents.get_session_detail_since(&session_id, since_sequence)
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Agent session read failed: {e}")))?
 }
 
 #[tauri::command]
