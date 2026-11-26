@@ -18,6 +18,13 @@ vi.mock('../ipc/client', async (importOriginal) => {
     githubListRunJobs: vi.fn(),
     githubGetJobLogs: vi.fn(),
     githubCancelRequest: vi.fn(),
+    githubListWorkflows: vi.fn(),
+    githubListEnvironments: vi.fn(),
+    githubListDeployments: vi.fn(),
+    githubDispatchWorkflow: vi.fn(),
+    githubRerunWorkflow: vi.fn(),
+    cicdListDeploymentHistory: vi.fn(),
+    cicdRecordRollback: vi.fn(),
   };
 });
 
@@ -220,5 +227,61 @@ describe('github store', () => {
     rejectInflight({ code: 'CANCELED', message: 'Operation canceled' });
     await logPromise;
     expect(store.error).toBe('Request canceled.');
+  });
+
+  it('enforces explicit production approval for dispatch and rollback', async () => {
+    vi.mocked(ipcClient.githubGetRepoBinding).mockResolvedValueOnce({
+      workspaceId: 'ws-1',
+      owner: 'rockyru',
+      repo: 'nostd',
+      source: 'detected',
+      updatedAtMs: 1000,
+    });
+    vi.mocked(ipcClient.githubDetectWorkspaceRepo).mockResolvedValueOnce(null);
+
+    const store = useGitHubStore();
+    await store.loadWorkspaceBinding();
+
+    const blockedDispatch = await store.dispatchWorkflow({
+      workflowId: '1',
+      gitRef: 'main',
+      environment: 'production',
+      approvedProduction: false,
+    });
+    expect(blockedDispatch).toBeNull();
+    expect(store.error).toContain('Explicit production approval');
+    expect(ipcClient.githubDispatchWorkflow).not.toHaveBeenCalled();
+
+    const blockedRollback = await store.recordRollback({
+      environment: 'production',
+      targetRef: 'v1.0.0',
+      approvedProduction: false,
+    });
+    expect(blockedRollback).toBeNull();
+    expect(ipcClient.cicdRecordRollback).not.toHaveBeenCalled();
+
+    vi.mocked(ipcClient.cicdRecordRollback).mockResolvedValueOnce({
+      id: 'dep-1',
+      workspaceId: 'ws-1',
+      repoSlug: 'rockyru/nostd',
+      environment: 'production',
+      gitRef: 'v1.0.0',
+      workflowId: null,
+      action: 'rollback',
+      status: 'rolled_back',
+      approvedByUser: true,
+      serverId: null,
+      notes: 'verified rollback',
+      createdAtMs: 3000,
+    });
+
+    const okRollback = await store.recordRollback({
+      environment: 'production',
+      targetRef: 'v1.0.0',
+      approvedProduction: true,
+      notes: 'verified rollback',
+    });
+    expect(okRollback?.approvedByUser).toBe(true);
+    expect(store.deploymentHistory).toHaveLength(1);
   });
 });

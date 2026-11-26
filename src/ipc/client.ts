@@ -8,6 +8,7 @@ import type {
   AgentSessionSummary,
   AppErrorPayload,
   AppSettings,
+  DeploymentRecord,
   DirEntry,
   ExternalEditorId,
   ExternalEditorInfo,
@@ -16,10 +17,13 @@ import type {
   GitFileDiff,
   GitHubApiResult,
   GitHubAuthStatus,
+  GitHubDeployment,
+  GitHubEnvironment,
   GitHubJobLogs,
   GitHubPullRequest,
   GitHubRepoSlug,
   GitHubRepoSummary,
+  GitHubWorkflowDef,
   GitHubWorkflowJob,
   GitHubWorkflowRun,
   GitStatusSummary,
@@ -473,6 +477,102 @@ export async function onAgentStateChanged(
   handler: (payload: AgentSessionSummary) => void,
 ): Promise<UnlistenFn> {
   return listen<AgentSessionSummary>('agent:state-changed', (event) => handler(event.payload));
+}
+
+export async function githubListWorkflows(
+  slug: string,
+  requestId?: string,
+): Promise<GitHubApiResult<GitHubWorkflowDef[]>> {
+  return invoke<GitHubApiResult<GitHubWorkflowDef[]>>('github_list_workflows', {
+    slug,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubListEnvironments(
+  slug: string,
+  requestId?: string,
+): Promise<GitHubApiResult<GitHubEnvironment[]>> {
+  return invoke<GitHubApiResult<GitHubEnvironment[]>>('github_list_environments', {
+    slug,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubListDeployments(
+  slug: string,
+  environment?: string | null,
+  page = 1,
+  perPage = 25,
+  requestId?: string,
+): Promise<GitHubApiResult<GitHubDeployment[]>> {
+  return invoke<GitHubApiResult<GitHubDeployment[]>>('github_list_deployments', {
+    slug,
+    environment: environment ?? null,
+    page,
+    perPage,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubDispatchWorkflow(params: {
+  slug: string;
+  workflowId: string;
+  gitRef: string;
+  environment: string;
+  approvedProduction: boolean;
+  serverId?: string | null;
+  notes?: string | null;
+  inputs?: Record<string, unknown> | null;
+  requestId?: string;
+}): Promise<DeploymentRecord> {
+  return invoke<DeploymentRecord>('github_dispatch_workflow', {
+    slug: params.slug,
+    workflowId: params.workflowId,
+    gitRef: params.gitRef,
+    environment: params.environment,
+    approvedProduction: params.approvedProduction,
+    serverId: params.serverId ?? null,
+    notes: params.notes ?? null,
+    inputs: params.inputs ?? null,
+    requestId: params.requestId ?? null,
+  });
+}
+
+export async function githubRerunWorkflow(
+  slug: string,
+  runId: number,
+  failedOnly: boolean,
+  requestId?: string,
+): Promise<void> {
+  return invoke<void>('github_rerun_workflow', {
+    slug,
+    runId,
+    failedOnly,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function cicdListDeploymentHistory(limit = 50): Promise<DeploymentRecord[]> {
+  return invoke<DeploymentRecord[]>('cicd_list_deployment_history', { limit });
+}
+
+export async function cicdRecordRollback(params: {
+  repoSlug: string;
+  environment: string;
+  targetRef: string;
+  approvedProduction: boolean;
+  serverId?: string | null;
+  notes?: string | null;
+}): Promise<DeploymentRecord> {
+  return invoke<DeploymentRecord>('cicd_record_rollback', {
+    repoSlug: params.repoSlug,
+    environment: params.environment,
+    targetRef: params.targetRef,
+    approvedProduction: params.approvedProduction,
+    serverId: params.serverId ?? null,
+    notes: params.notes ?? null,
+  });
 }
 
 export async function onPtyData(

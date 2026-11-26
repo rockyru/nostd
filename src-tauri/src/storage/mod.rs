@@ -26,6 +26,37 @@ pub struct RepositoryBinding {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentRecord {
+    pub id: String,
+    pub workspace_id: String,
+    pub repo_slug: String,
+    pub environment: String,
+    pub git_ref: String,
+    pub workflow_id: Option<String>,
+    pub action: String,
+    pub status: String,
+    pub approved_by_user: bool,
+    pub server_id: Option<String>,
+    pub notes: Option<String>,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentActionInput {
+    pub repo_slug: String,
+    pub environment: String,
+    pub git_ref: String,
+    pub workflow_id: Option<String>,
+    pub action: String,
+    pub status: String,
+    pub approved_by_user: bool,
+    pub server_id: Option<String>,
+    pub notes: Option<String>,
+}
+
 /// Validates a GitHub owner or repository name segment.
 pub fn validate_repo_slug_part(kind: &str, value: &str) -> Result<(), AppError> {
     let ok = !value.is_empty()
@@ -936,6 +967,123 @@ impl StorageService {
         .map_err(map_sqlite_err)?;
         Ok(())
     }
+
+    pub fn record_deployment_action(
+        &self,
+        workspace_id: &str,
+        input: &DeploymentActionInput,
+    ) -> Result<DeploymentRecord, AppError> {
+        let env_clean = input.environment.trim();
+        if env_clean.is_empty() {
+            return Err(AppError::InvalidPath("environment cannot be empty".into()));
+        }
+        if env_clean.eq_ignore_ascii_case("production") && !input.approved_by_user {
+            return Err(AppError::GitHubError {
+                status: Some(403),
+                message: "Explicit production approval is required before deploying or rolling back production".into(),
+            });
+        }
+        if !matches!(input.action.as_str(), "deploy" | "rollback" | "rerun") {
+            return Err(AppError::StorageError("invalid deployment action".into()));
+        }
+        let id = Uuid::new_v4().to_string();
+        let created_at_ms = now_ms();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO deployment_records (
+                    id, workspace_id, repo_slug, environment, git_ref, workflow_id,
+                    action, status, approved_by_user, server_id, notes, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    id,
+                    workspace_id,
+                    input.repo_slug.trim(),
+                    env_clean,
+                    input.git_ref.trim(),
+                    input.workflow_id,
+                    input.action,
+                    input.status,
+                    if input.approved_by_user { 1 } else { 0 },
+                    input.server_id,
+                    input.notes,
+                    created_at_ms as i64,
+                ],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        Ok(DeploymentRecord {
+            id,
+            workspace_id: workspace_id.to_string(),
+            repo_slug: input.repo_slug.trim().to_string(),
+            environment: env_clean.to_string(),
+            git_ref: input.git_ref.trim().to_string(),
+            workflow_id: input.workflow_id.clone(),
+            action: input.action.clone(),
+            status: input.status.clone(),
+            approved_by_user: input.approved_by_user,
+            server_id: input.server_id.clone(),
+            notes: input.notes.clone(),
+            created_at_ms,
+        })
+    }
+
+    pub fn list_deployment_records(
+        &self,
+        workspace_id: &str,
+        limit: usize,
+    ) -> Result<Vec<DeploymentRecord>, AppError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, repo_slug, environment, git_ref, workflow_id,
+                        action, status, approved_by_user, server_id, notes, created_at_ms
+                 FROM deployment_records
+                 WHERE workspace_id = ?1
+                 ORDER BY created_at_ms DESC, rowid DESC
+                 LIMIT ?2",
+            )
+            .map_err(map_sqlite_err)?;
+        let rows = stmt
+            .query_map(params![workspace_id, limit.clamp(1, 200) as i64], |row| {
+                Ok(DeploymentRecord {
+                    id: row.get(0)?,
+                    workspace_id: row.get(1)?,
+                    repo_slug: row.get(2)?,
+                    environment: row.get(3)?,
+                    git_ref: row.get(4)?,
+                    workflow_id: row.get(5)?,
+                    action: row.get(6)?,
+                    status: row.get(7)?,
+                    approved_by_user: row.get::<_, i64>(8)? != 0,
+                    server_id: row.get(9)?,
+                    notes: row.get(10)?,
+                    created_at_ms: row.get::<_, i64>(11)?.max(0) as u64,
+                })
+            })
+            .map_err(map_sqlite_err)?;
+
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row.map_err(map_sqlite_err)?);
+        }
+        Ok(list)
+    }
+
+    pub fn update_deployment_status(
+        &self,
+        id: &str,
+        status: &str,
+        notes: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE deployment_records SET status = ?1, notes = COALESCE(?2, notes) WHERE id = ?3",
+            params![status, notes, id],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
 }
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
@@ -1080,6 +1228,44 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
         .map_err(map_sqlite_err)?;
     }
 
+    let has_v4: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 4",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v4.is_none() {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS deployment_records (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                repo_slug TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                git_ref TEXT NOT NULL,
+                workflow_id TEXT,
+                action TEXT NOT NULL,
+                status TEXT NOT NULL,
+                approved_by_user INTEGER NOT NULL DEFAULT 0,
+                server_id TEXT,
+                notes TEXT,
+                created_at_ms INTEGER NOT NULL,
+                FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_deployment_records_ws_time
+                ON deployment_records(workspace_id, created_at_ms DESC);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
     tx.commit().map_err(map_sqlite_err)?;
     Ok(())
 }
@@ -1170,6 +1356,72 @@ mod tests {
             .expect("bind again");
         svc.remove_workspace(&ws.id).expect("remove ws");
         assert!(svc.get_repository_binding(&ws.id).expect("get").is_none());
+    }
+
+    #[test]
+    fn deployment_audit_and_production_approval_gate() {
+        let svc = StorageService::open_in_memory().expect("in-memory db");
+        let ws = svc
+            .upsert_workspace("/tmp/cicd-project", "cicd-project")
+            .expect("upsert ws");
+
+        let blocked = svc.record_deployment_action(
+            &ws.id,
+            &DeploymentActionInput {
+                repo_slug: "rockyru/nostd".into(),
+                environment: "production".into(),
+                git_ref: "main".into(),
+                workflow_id: Some("ci.yml".into()),
+                action: "deploy".into(),
+                status: "dispatched".into(),
+                approved_by_user: false,
+                server_id: None,
+                notes: None,
+            },
+        );
+        assert!(blocked.is_err());
+
+        let staging = svc
+            .record_deployment_action(
+                &ws.id,
+                &DeploymentActionInput {
+                    repo_slug: "rockyru/nostd".into(),
+                    environment: "staging".into(),
+                    git_ref: "feat/test".into(),
+                    workflow_id: Some("deploy.yml".into()),
+                    action: "deploy".into(),
+                    status: "dispatched".into(),
+                    approved_by_user: false,
+                    server_id: None,
+                    notes: Some("sandbox staging deploy".into()),
+                },
+            )
+            .expect("staging deploy");
+        svc.update_deployment_status(&staging.id, "healthy", Some("smoke passed"))
+            .expect("update status");
+
+        let rollback = svc
+            .record_deployment_action(
+                &ws.id,
+                &DeploymentActionInput {
+                    repo_slug: "rockyru/nostd".into(),
+                    environment: "production".into(),
+                    git_ref: "v1.0.0".into(),
+                    workflow_id: None,
+                    action: "rollback".into(),
+                    status: "rolled_back".into(),
+                    approved_by_user: true,
+                    server_id: None,
+                    notes: Some("approved rollback".into()),
+                },
+            )
+            .expect("approved prod rollback");
+        assert!(rollback.approved_by_user);
+
+        let list = svc.list_deployment_records(&ws.id, 10).expect("list");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].action, "rollback");
+        assert_eq!(list[1].status, "healthy");
     }
 
     #[test]

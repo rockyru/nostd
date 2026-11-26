@@ -54,6 +54,13 @@ async function onOpenActions(): Promise<void> {
     await github.refreshAll();
   }
 }
+
+async function onOpenDeployments(): Promise<void> {
+  github.openDashboard('deployments');
+  if (github.workflows.length === 0 && github.deploymentHistory.length === 0) {
+    await github.refreshAll();
+  }
+}
 </script>
 
 <template>
@@ -133,6 +140,10 @@ async function onOpenActions(): Promise<void> {
         <button type="button" class="nav-btn" @click="onOpenActions">
           <span>Actions &amp; Logs</span>
           <span class="mono-muted">{{ github.runs.length || 'Open' }}</span>
+        </button>
+        <button type="button" class="nav-btn" @click="onOpenDeployments">
+          <span>CI/CD &amp; Deploys</span>
+          <span class="mono-muted">{{ github.deploymentHistory.length || 'Open' }}</span>
         </button>
         <button
           v-if="github.loading && github.activeRequestId"

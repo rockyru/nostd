@@ -397,3 +397,43 @@ export interface AgentPromptResult {
   state: AgentSessionState;
   result: unknown;
 }
+
+export interface GitHubWorkflowDef {
+  id: number;
+  name: string;
+  path: string;
+  state: string;
+}
+
+export interface GitHubEnvironment {
+  id: number;
+  name: string;
+  protectedBranches: boolean;
+  hasReviewers: boolean;
+  htmlUrl: string;
+}
+
+export interface GitHubDeployment {
+  id: number;
+  environment: string;
+  gitRef: string;
+  task: string;
+  creator: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeploymentRecord {
+  id: string;
+  workspaceId: string;
+  repoSlug: string;
+  environment: string;
+  gitRef: string;
+  workflowId: string | null;
+  action: string;
+  status: string;
+  approvedByUser: boolean;
+  serverId: string | null;
+  notes: string | null;
+  createdAtMs: number;
+}
