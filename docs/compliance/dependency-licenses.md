@@ -5,16 +5,16 @@
 
 ## 1. Rust / Cargo Dependencies (`src-tauri/Cargo.lock`)
 
-Inspected via `cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1`:
-- **Total external packages in graph:** 450
+Inspected via `cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 --locked`:
+- **Total external packages in graph:** 479 (updated for Phase 1 with `rusqlite` `bundled` + `notify` v7)
 - **Unknown / missing SPDX expressions:** **0**
 - **GPL / AGPL / SSPL crates:** **0**
 - **Distribution by SPDX expression:**
-  - Dual-licensed permissive (`MIT OR Apache-2.0`, `Apache-2.0 OR MIT`, `MIT/Apache-2.0`, `Apache-2.0/MIT`, `Apache-2.0 AND MIT`, `Apache-2.0 / MIT`, `0BSD OR MIT OR Apache-2.0`, `Unlicense OR MIT`, `Zlib OR Apache-2.0 OR MIT`, etc.): majority of graph (~420+ crates)
-  - `MIT`: 110
+  - Dual-licensed permissive (`MIT OR Apache-2.0`, `Apache-2.0 OR MIT`, `MIT/Apache-2.0`, `Apache-2.0/MIT`, `Apache-2.0 AND MIT`, `Apache-2.0 / MIT`, `0BSD OR MIT OR Apache-2.0`, `Unlicense OR MIT`, `Zlib OR Apache-2.0 OR MIT`, `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`, etc.): majority of graph (~330+ crates)
+  - `MIT`: 115
   - `Unicode-3.0`: 18 (`icu_*` crates)
   - `MPL-2.0`: 7 (`cssparser@0.37.0`, `cssparser@0.38.0`, `cssparser-macros@0.7.1`, `dtoa-short@0.3.5`, `option-ext@0.2.0`, `selectors@0.38.0`, `selectors@0.41.0`) — transitive dependencies of Tauri / `dirs` / `html5ever`
-  - `BSD-3-Clause` / `BSD-2-Clause` / `Zlib` / `ISC`: 7
+  - `BSD-3-Clause` / `BSD-2-Clause` / `Zlib` / `ISC` / `CC0-1.0` / `Apache-2.0`: 10
   - `MIT OR Apache-2.0 OR LGPL-2.1-or-later`: 2 (`rfd` transitive GTK/Linux bits; elect `MIT OR Apache-2.0` and macOS does not use GTK)
 
 **Compliance Note (`MPL-2.0`):** `MPL-2.0` is weak file-level copyleft and compatible with distributing an `Apache-2.0` binary/application provided source notices for unmodified `MPL-2.0` crates (and any modifications to `.rs` files within those crates, if ever made) are preserved in `NOTICE` and release SBOM at Phase 9.
