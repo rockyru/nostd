@@ -46,7 +46,16 @@ pub struct PermissionRequest {
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionDecision {
     AllowOnce,
+    AllowAlways,
     Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApprovalMode {
+    #[default]
+    Ask,
+    Auto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

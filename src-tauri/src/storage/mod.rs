@@ -230,6 +230,45 @@ impl AppSettings {
     }
 }
 
+/// Saved agent conversations kept per workspace (oldest pruned beyond this).
+pub const MAX_SAVED_CONVERSATIONS_PER_WORKSPACE: usize = 30;
+/// Upper bound on a single saved conversation's JSON (events + prompts).
+pub const MAX_CONVERSATION_JSON_BYTES: usize = 32 * 1024 * 1024;
+
+/// Listing entry for a saved agent conversation (no transcript payload).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentConversationSummary {
+    pub id: String,
+    pub provider: String,
+    pub profile_id: Option<String>,
+    pub title: String,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+/// A saved agent conversation with its transcript, for resume.
+#[derive(Debug, Clone)]
+pub struct AgentConversationRecord {
+    pub summary: AgentConversationSummary,
+    pub workspace_path: String,
+    pub remote_session_id: String,
+    pub events_json: String,
+    pub prompts_json: String,
+}
+
+/// Fields written when saving a conversation.
+pub struct AgentConversationInput<'a> {
+    pub id: &'a str,
+    pub workspace_path: &'a str,
+    pub provider: &'a str,
+    pub remote_session_id: &'a str,
+    pub profile_id: Option<&'a str>,
+    pub title: &'a str,
+    pub events_json: &'a str,
+    pub prompts_json: &'a str,
+}
+
 pub struct StorageService {
     conn: Mutex<Connection>,
 }
@@ -279,6 +318,130 @@ impl StorageService {
         self.conn
             .lock()
             .map_err(|_| AppError::StorageError("Storage mutex poisoned".into()))
+    }
+
+    /// Inserts or updates a saved agent conversation, then prunes the
+    /// workspace's oldest conversations beyond the retention cap.
+    pub fn save_agent_conversation(
+        &self,
+        input: &AgentConversationInput<'_>,
+    ) -> Result<(), AppError> {
+        if input.events_json.len() + input.prompts_json.len() > MAX_CONVERSATION_JSON_BYTES {
+            return Err(AppError::StorageError(
+                "Conversation is too large to save".into(),
+            ));
+        }
+        let title: String = input.title.trim().chars().take(120).collect();
+        let now = now_ms() as i64;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO agent_conversations (
+                id, workspace_path, provider, remote_session_id, profile_id, title,
+                events_json, prompts_json, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+                remote_session_id = excluded.remote_session_id,
+                profile_id = excluded.profile_id,
+                title = excluded.title,
+                events_json = excluded.events_json,
+                prompts_json = excluded.prompts_json,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                input.id,
+                input.workspace_path,
+                input.provider,
+                input.remote_session_id,
+                input.profile_id,
+                title,
+                input.events_json,
+                input.prompts_json,
+                now,
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+        conn.execute(
+            "DELETE FROM agent_conversations
+             WHERE workspace_path = ?1 AND id NOT IN (
+                SELECT id FROM agent_conversations WHERE workspace_path = ?1
+                ORDER BY updated_at_ms DESC LIMIT ?2
+             )",
+            params![
+                input.workspace_path,
+                MAX_SAVED_CONVERSATIONS_PER_WORKSPACE as i64
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
+    pub fn list_agent_conversations(
+        &self,
+        workspace_path: &str,
+    ) -> Result<Vec<AgentConversationSummary>, AppError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, provider, profile_id, title, created_at_ms, updated_at_ms
+                 FROM agent_conversations
+                 WHERE workspace_path = ?1
+                 ORDER BY updated_at_ms DESC, rowid DESC",
+            )
+            .map_err(map_sqlite_err)?;
+        let rows = stmt
+            .query_map(params![workspace_path], |row| {
+                Ok(AgentConversationSummary {
+                    id: row.get(0)?,
+                    provider: row.get(1)?,
+                    profile_id: row.get(2)?,
+                    title: row.get(3)?,
+                    created_at_ms: row.get::<_, i64>(4)?.max(0) as u64,
+                    updated_at_ms: row.get::<_, i64>(5)?.max(0) as u64,
+                })
+            })
+            .map_err(map_sqlite_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_sqlite_err)?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_agent_conversation(
+        &self,
+        id: &str,
+    ) -> Result<Option<AgentConversationRecord>, AppError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT id, provider, profile_id, title, created_at_ms, updated_at_ms,
+                    workspace_path, remote_session_id, events_json, prompts_json
+             FROM agent_conversations WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(AgentConversationRecord {
+                    summary: AgentConversationSummary {
+                        id: row.get(0)?,
+                        provider: row.get(1)?,
+                        profile_id: row.get(2)?,
+                        title: row.get(3)?,
+                        created_at_ms: row.get::<_, i64>(4)?.max(0) as u64,
+                        updated_at_ms: row.get::<_, i64>(5)?.max(0) as u64,
+                    },
+                    workspace_path: row.get(6)?,
+                    remote_session_id: row.get(7)?,
+                    events_json: row.get(8)?,
+                    prompts_json: row.get(9)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(map_sqlite_err)
+    }
+
+    pub fn delete_agent_conversation(&self, id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM agent_conversations WHERE id = ?1", params![id])
+            .map_err(map_sqlite_err)?;
+        Ok(())
     }
 
     pub fn upsert_workspace(
@@ -1426,6 +1589,41 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
         .map_err(map_sqlite_err)?;
     }
 
+    let has_v6: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 6",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v6.is_none() {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS agent_conversations (
+                id TEXT PRIMARY KEY,
+                workspace_path TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                remote_session_id TEXT NOT NULL,
+                profile_id TEXT,
+                title TEXT NOT NULL,
+                events_json TEXT NOT NULL,
+                prompts_json TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_conversations_ws_time
+                ON agent_conversations(workspace_path, updated_at_ms DESC);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
     tx.commit().map_err(map_sqlite_err)?;
     Ok(())
 }
@@ -1839,5 +2037,49 @@ mod tests {
         svc.delete_server_profile(&created.id)
             .expect("delete server");
         assert!(svc.list_server_profiles(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn agent_conversations_upsert_list_get_delete_and_prune() {
+        let svc = StorageService::open_in_memory().expect("db");
+        let input = |id: &'static str, title: &'static str| AgentConversationInput {
+            id,
+            workspace_path: "/w",
+            provider: "claude-terminal",
+            remote_session_id: "00000000-0000-4000-8000-000000000001",
+            profile_id: None,
+            title,
+            events_json: "[]",
+            prompts_json: "[]",
+        };
+        svc.save_agent_conversation(&input("a", "First")).unwrap();
+        svc.save_agent_conversation(&input("a", "First renamed"))
+            .unwrap();
+        let list = svc.list_agent_conversations("/w").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "First renamed");
+        assert!(svc.list_agent_conversations("/other").unwrap().is_empty());
+
+        let rec = svc.get_agent_conversation("a").unwrap().expect("record");
+        assert_eq!(rec.workspace_path, "/w");
+        assert_eq!(rec.events_json, "[]");
+
+        svc.delete_agent_conversation("a").unwrap();
+        assert!(svc.get_agent_conversation("a").unwrap().is_none());
+
+        let ids: Vec<String> = (0..MAX_SAVED_CONVERSATIONS_PER_WORKSPACE + 3)
+            .map(|i| format!("c{i}"))
+            .collect();
+        for id in &ids {
+            svc.save_agent_conversation(&AgentConversationInput {
+                id,
+                ..input("x", "t")
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            svc.list_agent_conversations("/w").unwrap().len(),
+            MAX_SAVED_CONVERSATIONS_PER_WORKSPACE
+        );
     }
 }

@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::agents::protocol::{AgentEvent, BoundedStderrBuffer};
+use crate::agents::acp::{push_coalesced_event, MAX_EVENTS};
+use crate::agents::prompt_input::PromptAttachment;
+use crate::agents::protocol::{AgentEvent, ApprovalMode, BoundedStderrBuffer};
 use crate::error::AppError;
 
 const DEFAULT_STDERR_CAP_BYTES: usize = 64 * 1024;
-const MAX_EVENTS: usize = 1000;
 
 /// Client that supervises per-turn invocations of the unmodified `claude` binary
 /// using `-p --output-format stream-json --verbose --include-partial-messages`
@@ -71,8 +72,37 @@ impl ClaudeCliClient {
         })
     }
 
+    /// Rebuilds a client for a conversation from a previous app run: the next
+    /// turn runs with `--resume <claude_session_id>` so Claude continues with its
+    /// real context, and `prior_events` keep the transcript / usage visible.
+    pub fn new_resumed(
+        program: &Path,
+        cwd: &Path,
+        extra_env: Vec<(String, String)>,
+        claude_session_id: &str,
+        prior_events: Vec<AgentEvent>,
+    ) -> Result<Self, AppError> {
+        // Passed as a CLI argument: only accept a canonical UUID.
+        let parsed = Uuid::parse_str(claude_session_id).map_err(|_| {
+            AppError::AgentError("Saved Claude session id is not a valid UUID".into())
+        })?;
+        let mut client = Self::new_with_env(program, cwd, extra_env)?;
+        client.claude_session_id = parsed.hyphenated().to_string();
+        client.has_started_turn = Mutex::new(true);
+        let next = prior_events.iter().map(|e| e.sequence).max().unwrap_or(0) + 1;
+        client.next_seq = Arc::new(AtomicU64::new(next));
+        client.events = Arc::new(Mutex::new(prior_events));
+        Ok(client)
+    }
+
     pub fn claude_session_id(&self) -> &str {
         &self.claude_session_id
+    }
+
+    /// True once a turn completed, i.e. Claude has persisted the conversation
+    /// and it can be resumed with `--resume`.
+    pub fn has_started_turn(&self) -> bool {
+        self.has_started_turn.lock().map(|g| *g).unwrap_or(false)
     }
 
     pub fn events(&self) -> Vec<AgentEvent> {
@@ -89,8 +119,10 @@ impl ClaudeCliClient {
     pub fn prompt(
         &self,
         text: &str,
+        attachments: &[PromptAttachment],
         model: Option<&str>,
         effort: Option<&str>,
+        approval_mode: ApprovalMode,
         timeout: Duration,
     ) -> Result<Value, AppError> {
         if self.closed.load(Ordering::SeqCst) {
@@ -105,16 +137,55 @@ impl ClaudeCliClient {
             *guard
         };
 
-        let mut args = vec![
-            "-p".to_string(),
-            text.to_string(),
+        let perm_flag = match approval_mode {
+            ApprovalMode::Ask => "acceptEdits",
+            ApprovalMode::Auto => "bypassPermissions",
+        };
+
+        // Binary attachments cannot travel as a CLI argument; send the turn as a
+        // single stream-json user message on stdin with native image/document
+        // content blocks.
+        let stdin_message = if attachments.is_empty() {
+            None
+        } else {
+            let mut content: Vec<Value> = attachments
+                .iter()
+                .map(|att| {
+                    json!({
+                        "type": if att.is_image() { "image" } else { "document" },
+                        "source": {
+                            "type": "base64",
+                            "media_type": att.mime_type,
+                            "data": att.data,
+                        }
+                    })
+                })
+                .collect();
+            content.push(json!({ "type": "text", "text": text }));
+            Some(
+                json!({
+                    "type": "user",
+                    "message": { "role": "user", "content": content }
+                })
+                .to_string(),
+            )
+        };
+
+        let mut args = vec!["-p".to_string()];
+        if stdin_message.is_some() {
+            args.push("--input-format".to_string());
+            args.push("stream-json".to_string());
+        } else {
+            args.push(text.to_string());
+        }
+        args.extend([
             "--output-format".to_string(),
             "stream-json".to_string(),
             "--verbose".to_string(),
             "--include-partial-messages".to_string(),
             "--permission-mode".to_string(),
-            "acceptEdits".to_string(),
-        ];
+            perm_flag.to_string(),
+        ]);
         if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
             args.push("--model".to_string());
             args.push(m.to_string());
@@ -134,7 +205,11 @@ impl ClaudeCliClient {
         let mut cmd = Command::new(&self.program);
         cmd.args(&args)
             .current_dir(&self.cwd)
-            .stdin(Stdio::null())
+            .stdin(if stdin_message.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear();
@@ -163,6 +238,18 @@ impl ClaudeCliClient {
             ))
         })?;
         let pid = child.id();
+        if let Some(message) = stdin_message {
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| AppError::AgentError("Claude CLI stdin missing".into()))?;
+            // Write off-thread so a large payload can't deadlock against an
+            // undrained stdout pipe; dropping stdin signals end of input.
+            thread::spawn(move || {
+                let _ = stdin.write_all(message.as_bytes());
+                let _ = stdin.write_all(b"\n");
+            });
+        }
         let stdout = child
             .stdout
             .take()
@@ -180,10 +267,17 @@ impl ClaudeCliClient {
             *active = Some(ActiveProcess { child, pid });
         }
 
+        let turn_start = Instant::now();
+        let last_activity_ms = Arc::new(AtomicU64::new(0));
+        let min_coalesce_seq = self.next_seq.load(Ordering::SeqCst);
+
         let stderr_buf = Arc::clone(&self.stderr_buffer);
+        let last_activity_stderr = Arc::clone(&last_activity_ms);
         let stderr_handle = thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
+                last_activity_stderr
+                    .store(turn_start.elapsed().as_millis() as u64, Ordering::SeqCst);
                 if let Ok(mut buf) = stderr_buf.lock() {
                     buf.push_line(&line);
                 }
@@ -192,6 +286,7 @@ impl ClaudeCliClient {
 
         let events_arc = Arc::clone(&self.events);
         let next_seq = Arc::clone(&self.next_seq);
+        let last_activity_stdout = Arc::clone(&last_activity_ms);
         let stdout_result = Arc::new(Mutex::new(None::<Value>));
         let stdout_result_ref = Arc::clone(&stdout_result);
         let auth_error = Arc::new(Mutex::new(None::<String>));
@@ -201,6 +296,8 @@ impl ClaudeCliClient {
             let reader = BufReader::new(stdout);
             let mut streamed_msg_ids: HashSet<String> = HashSet::new();
             for line in reader.lines().map_while(Result::ok) {
+                last_activity_stdout
+                    .store(turn_start.elapsed().as_millis() as u64, Ordering::SeqCst);
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -224,31 +321,28 @@ impl ClaudeCliClient {
                     }
                 }
                 if let Some(usage_ev) = extract_claude_usage_event(&val) {
-                    push_event(
+                    push_coalesced_event(
                         &events_arc,
                         &next_seq,
-                        AgentEvent {
-                            sequence: 0,
-                            method: "claude/usage".to_string(),
-                            payload: usage_ev,
-                        },
+                        u64::MAX,
+                        "claude/usage",
+                        usage_ev,
+                        MAX_EVENTS,
                     );
                 }
                 for update in normalize_claude_event(&val, &mut streamed_msg_ids) {
-                    push_event(
+                    push_coalesced_event(
                         &events_arc,
                         &next_seq,
-                        AgentEvent {
-                            sequence: 0,
-                            method: "session/update".to_string(),
-                            payload: json!({ "update": update }),
-                        },
+                        min_coalesce_seq,
+                        "session/update",
+                        json!({ "update": update }),
+                        MAX_EVENTS,
                     );
                 }
             }
         });
 
-        let deadline = Instant::now() + timeout;
         let exit_status = loop {
             if self.closed.load(Ordering::SeqCst) {
                 self.terminate_active_child();
@@ -276,13 +370,16 @@ impl ClaudeCliClient {
                 }
                 break Some(status);
             }
-            if Instant::now() >= deadline {
+            let now_ms = turn_start.elapsed().as_millis() as u64;
+            let last_ms = last_activity_ms.load(Ordering::SeqCst);
+            if Duration::from_millis(now_ms.saturating_sub(last_ms)) >= timeout {
                 self.terminate_active_child();
                 let _ = stdout_handle.join();
                 let _ = stderr_handle.join();
-                return Err(AppError::AgentError(
-                    "Claude CLI prompt timed out".to_string(),
-                ));
+                return Err(AppError::Timeout(format!(
+                    "Claude CLI prompt timed out after {} ms of inactivity",
+                    timeout.as_millis()
+                )));
             }
             thread::sleep(Duration::from_millis(50));
         };
@@ -387,17 +484,6 @@ fn extract_claude_usage_event(val: &Value) -> Option<Value> {
     }
 }
 
-fn push_event(events: &Arc<Mutex<Vec<AgentEvent>>>, next_seq: &Arc<AtomicU64>, mut ev: AgentEvent) {
-    let seq = next_seq.fetch_add(1, Ordering::SeqCst);
-    ev.sequence = seq;
-    if let Ok(mut guard) = events.lock() {
-        if guard.len() >= MAX_EVENTS {
-            guard.remove(0);
-        }
-        guard.push(ev);
-    }
-}
-
 fn normalize_claude_event(val: &Value, streamed_msg_ids: &mut HashSet<String>) -> Vec<Value> {
     let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match kind {
@@ -486,12 +572,18 @@ fn normalize_claude_event(val: &Value, streamed_msg_ids: &mut HashSet<String>) -
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("tool-call");
                             let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
-                            out.push(json!({
+                            let mut update = json!({
                                 "sessionUpdate": "tool_call",
                                 "toolCallId": id,
                                 "title": name,
                                 "status": "in_progress"
-                            }));
+                            });
+                            // Full tool input (e.g. Edit old/new strings) so the UI can
+                            // render file diffs for the agent's turn.
+                            if let Some(input) = block.get("input").filter(|v| v.is_object()) {
+                                update["rawInput"] = input.clone();
+                            }
+                            out.push(update);
                         }
                         _ => {}
                     }
@@ -575,5 +667,52 @@ mod tests {
         assert_eq!(done_updates.len(), 1);
         assert_eq!(done_updates[0]["sessionUpdate"], "tool_call_update");
         assert_eq!(done_updates[0]["status"], "completed");
+    }
+
+    #[test]
+    fn resumed_client_keeps_transcript_and_resumes_session_id() {
+        let cwd = std::env::temp_dir();
+        let prior = vec![
+            AgentEvent {
+                sequence: 4,
+                method: "session/update".into(),
+                payload: json!({}),
+            },
+            AgentEvent {
+                sequence: 9,
+                method: "claude/usage".into(),
+                payload: json!({}),
+            },
+        ];
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let client = ClaudeCliClient::new_resumed(Path::new("claude"), &cwd, Vec::new(), id, prior)
+            .expect("resume");
+        assert_eq!(client.claude_session_id(), id);
+        assert!(client.has_started_turn());
+        assert_eq!(client.events().len(), 2);
+        assert_eq!(client.next_seq.load(Ordering::SeqCst), 10);
+
+        // Only canonical UUIDs may reach the CLI as a --resume argument.
+        assert!(ClaudeCliClient::new_resumed(
+            Path::new("claude"),
+            &cwd,
+            Vec::new(),
+            "--dangerous-flag",
+            Vec::new()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn tool_use_in_assistant_message_carries_raw_input() {
+        let mut streamed = HashSet::new();
+        let msg: Value = serde_json::from_str(
+            r#"{"type":"assistant","message":{"id":"msg_2","content":[{"type":"tool_use","id":"tu_2","name":"Edit","input":{"file_path":"/w/a.ts","old_string":"a","new_string":"b"}}]}}"#,
+        )
+        .unwrap();
+        let updates = normalize_claude_event(&msg, &mut streamed);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["rawInput"]["file_path"], "/w/a.ts");
+        assert_eq!(updates[0]["rawInput"]["new_string"], "b");
     }
 }

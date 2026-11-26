@@ -9,22 +9,150 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::agents::prompt_input::PromptAttachment;
 use crate::agents::protocol::{
     AgentEvent, BoundedStderrBuffer, PermissionDecision, PermissionRequest,
 };
 use crate::error::AppError;
 
 const DEFAULT_STDERR_CAP_BYTES: usize = 64 * 1024;
-const MAX_EVENTS: usize = 1000;
+pub(crate) const MAX_EVENTS: usize = 4_000;
+const MAX_COALESCED_CHUNK_BYTES: usize = 256 * 1024;
 
 pub type PermissionCallback =
     Box<dyn FnMut(&PermissionRequest) -> PermissionDecision + Send + 'static>;
+
+fn elapsed_ms(epoch: Instant) -> u64 {
+    epoch.elapsed().as_millis() as u64
+}
+
+struct ApprovalWaitGuard<'a> {
+    counter: &'a AtomicU64,
+    last_activity_ms: &'a AtomicU64,
+    epoch: Instant,
+}
+
+impl Drop for ApprovalWaitGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+        self.last_activity_ms
+            .store(elapsed_ms(self.epoch), Ordering::SeqCst);
+    }
+}
+
+fn extract_coalesceable_chunk(payload: &Value) -> Option<(&str, &str)> {
+    let update = payload.get("update").unwrap_or(payload);
+    let kind = update
+        .get("sessionUpdate")
+        .or_else(|| update.get("type"))
+        .or_else(|| update.get("kind"))
+        .and_then(|v| v.as_str())?;
+    if kind != "agent_message_chunk" && kind != "agent_thought_chunk" {
+        return None;
+    }
+    if let Some(content) = update.get("content") {
+        if let Some(s) = content.as_str() {
+            return Some((kind, s));
+        }
+        if let Some(s) = content.get("text").and_then(|t| t.as_str()) {
+            return Some((kind, s));
+        }
+        return None;
+    }
+    update
+        .get("text")
+        .and_then(|t| t.as_str())
+        .map(|s| (kind, s))
+}
+
+fn write_coalesced_text(payload: &mut Value, combined: String) {
+    if let Some(upd) = payload.get_mut("update").and_then(|u| u.as_object_mut()) {
+        if upd.contains_key("content") {
+            upd.insert(
+                "content".into(),
+                json!({ "type": "text", "text": combined }),
+            );
+        } else {
+            upd.insert("text".into(), Value::String(combined));
+        }
+        return;
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        if obj.contains_key("content") {
+            obj.insert(
+                "content".into(),
+                json!({ "type": "text", "text": combined }),
+            );
+        } else {
+            obj.insert("text".into(), Value::String(combined));
+        }
+    }
+}
+
+pub(crate) fn push_coalesced_event(
+    events: &Mutex<Vec<AgentEvent>>,
+    event_seq: &AtomicU64,
+    min_coalesce_seq: u64,
+    method: &str,
+    payload: Value,
+    max_events: usize,
+) {
+    let Ok(mut guard) = events.lock() else {
+        return;
+    };
+
+    if method == "session/update" {
+        if let Some((in_kind, in_text)) = extract_coalesceable_chunk(&payload) {
+            let merged = guard.last().and_then(|last| {
+                if last.method != "session/update" || last.sequence < min_coalesce_seq {
+                    return None;
+                }
+                let (last_kind, last_text) = extract_coalesceable_chunk(&last.payload)?;
+                if last_kind != in_kind
+                    || last_text.len().saturating_add(in_text.len()) > MAX_COALESCED_CHUNK_BYTES
+                {
+                    return None;
+                }
+                let mut combined = String::with_capacity(last_text.len() + in_text.len());
+                combined.push_str(last_text);
+                combined.push_str(in_text);
+                Some(combined)
+            });
+
+            if let Some(combined) = merged {
+                if let Some(last) = guard.last_mut() {
+                    write_coalesced_text(&mut last.payload, combined);
+                }
+                return;
+            }
+        }
+    }
+
+    let seq = event_seq.fetch_add(1, Ordering::SeqCst);
+    if guard.len() >= max_events {
+        if let Some(idx) = guard.iter().position(|e| e.method != "acp/models") {
+            guard.remove(idx);
+        } else {
+            guard.remove(0);
+        }
+    }
+    guard.push(AgentEvent {
+        sequence: seq,
+        method: method.to_string(),
+        payload,
+    });
+}
 
 pub struct AcpClient {
     child: Arc<Mutex<Option<Child>>>,
     pid: u32,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     next_id: AtomicU64,
+    event_seq: Arc<AtomicU64>,
+    coalesce_floor_seq: Arc<AtomicU64>,
+    epoch: Instant,
+    last_activity_ms: Arc<AtomicU64>,
+    pending_approvals_count: Arc<AtomicU64>,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
     events: Arc<Mutex<Vec<AgentEvent>>>,
     malformed_lines: Arc<AtomicU64>,
@@ -93,7 +221,12 @@ impl AcpClient {
             .take()
             .ok_or_else(|| AppError::AgentError("Failed to capture agent stderr".into()))?;
 
+        let epoch = Instant::now();
         let stdin_arc = Arc::new(Mutex::new(Some(stdin)));
+        let event_seq = Arc::new(AtomicU64::new(1));
+        let coalesce_floor_seq = Arc::new(AtomicU64::new(0));
+        let last_activity_ms = Arc::new(AtomicU64::new(0));
+        let pending_approvals_count = Arc::new(AtomicU64::new(0));
         let pending = Arc::new(Mutex::new(HashMap::<u64, mpsc::Sender<Value>>::new()));
         let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
         let malformed_lines = Arc::new(AtomicU64::new(0));
@@ -104,6 +237,10 @@ impl AcpClient {
 
         let pending_stdout = Arc::clone(&pending);
         let events_stdout = Arc::clone(&events);
+        let event_seq_stdout = Arc::clone(&event_seq);
+        let coalesce_floor_stdout = Arc::clone(&coalesce_floor_seq);
+        let last_activity_stdout = Arc::clone(&last_activity_ms);
+        let approvals_stdout = Arc::clone(&pending_approvals_count);
         let malformed_stdout = Arc::clone(&malformed_lines);
         let perm_stdout = Arc::clone(&perm_arc);
         let stdin_for_reply = Arc::clone(&stdin_arc);
@@ -112,13 +249,13 @@ impl AcpClient {
             .name("nostd-acp-stdout".into())
             .spawn(move || {
                 let mut reader = BufReader::new(stdout);
-                let mut seq: u64 = 0;
                 let mut line = String::new();
                 loop {
                     line.clear();
                     match reader.read_line(&mut line) {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
+                            last_activity_stdout.store(elapsed_ms(epoch), Ordering::SeqCst);
                             let trimmed = line.trim();
                             if trimmed.is_empty() {
                                 continue;
@@ -165,15 +302,33 @@ impl AcpClient {
                                         tool_name,
                                         title,
                                     };
-                                    let decision = perm_stdout
-                                        .lock()
-                                        .map(|mut cb| cb(&req))
-                                        .unwrap_or(PermissionDecision::Deny);
+                                    let decision = {
+                                        approvals_stdout.fetch_add(1, Ordering::SeqCst);
+                                        let _wait_guard = ApprovalWaitGuard {
+                                            counter: &approvals_stdout,
+                                            last_activity_ms: &last_activity_stdout,
+                                            epoch,
+                                        };
+                                        perm_stdout
+                                            .lock()
+                                            .map(|mut cb| cb(&req))
+                                            .unwrap_or(PermissionDecision::Deny)
+                                    };
                                     let options = params
                                         .and_then(|p| p.get("options"))
                                         .and_then(|o| o.as_array());
                                     let outcome_val = if let Some(opts) = options {
-                                        let pick_id = |prefix: &str| {
+                                        let pick_exact = |exact: &str| {
+                                            opts.iter()
+                                                .find(|o| {
+                                                    o.get("kind")
+                                                        .and_then(|k| k.as_str())
+                                                        == Some(exact)
+                                                })
+                                                .and_then(|o| o.get("optionId"))
+                                                .and_then(|id| id.as_str())
+                                        };
+                                        let pick_prefix = |prefix: &str| {
                                             opts.iter()
                                                 .find(|o| {
                                                     o.get("kind")
@@ -184,12 +339,28 @@ impl AcpClient {
                                                 .and_then(|id| id.as_str())
                                         };
                                         match decision {
+                                            PermissionDecision::AllowAlways => {
+                                                let id = pick_exact("allow_always")
+                                                    .or_else(|| pick_prefix("allow"))
+                                                    .or_else(|| {
+                                                        opts.first()
+                                                            .and_then(|o| o.get("optionId"))
+                                                            .and_then(|id| id.as_str())
+                                                    });
+                                                if let Some(opt_id) = id {
+                                                    json!({ "outcome": "selected", "optionId": opt_id })
+                                                } else {
+                                                    json!({ "outcome": "cancelled" })
+                                                }
+                                            }
                                             PermissionDecision::AllowOnce => {
-                                                let id = pick_id("allow").or_else(|| {
-                                                    opts.first()
-                                                        .and_then(|o| o.get("optionId"))
-                                                        .and_then(|id| id.as_str())
-                                                });
+                                                let id = pick_exact("allow_once")
+                                                    .or_else(|| pick_prefix("allow"))
+                                                    .or_else(|| {
+                                                        opts.first()
+                                                            .and_then(|o| o.get("optionId"))
+                                                            .and_then(|id| id.as_str())
+                                                    });
                                                 if let Some(opt_id) = id {
                                                     json!({ "outcome": "selected", "optionId": opt_id })
                                                 } else {
@@ -197,7 +368,9 @@ impl AcpClient {
                                                 }
                                             }
                                             PermissionDecision::Deny => {
-                                                if let Some(opt_id) = pick_id("reject") {
+                                                let id = pick_exact("reject_once")
+                                                    .or_else(|| pick_prefix("reject"));
+                                                if let Some(opt_id) = id {
                                                     json!({ "outcome": "selected", "optionId": opt_id })
                                                 } else {
                                                     json!({ "outcome": "cancelled" })
@@ -206,7 +379,8 @@ impl AcpClient {
                                         }
                                     } else {
                                         match decision {
-                                            PermissionDecision::AllowOnce => json!("approved"),
+                                            PermissionDecision::AllowOnce
+                                            | PermissionDecision::AllowAlways => json!("approved"),
                                             PermissionDecision::Deny => json!("denied"),
                                         }
                                     };
@@ -237,27 +411,27 @@ impl AcpClient {
                             }
 
                             if let Some(method_name) = method {
-                                seq += 1;
-                                if let Ok(mut ev) = events_stdout.lock() {
-                                    if ev.len() < MAX_EVENTS {
-                                        ev.push(AgentEvent {
-                                            sequence: seq,
-                                            method: method_name.to_string(),
-                                            payload: val
-                                                .get("params")
-                                                .cloned()
-                                                .unwrap_or(Value::Null),
-                                        });
-                                    }
-                                }
+                                let min_seq = coalesce_floor_stdout.load(Ordering::SeqCst);
+                                push_coalesced_event(
+                                    &events_stdout,
+                                    &event_seq_stdout,
+                                    min_seq,
+                                    method_name,
+                                    val.get("params").cloned().unwrap_or(Value::Null),
+                                    MAX_EVENTS,
+                                );
                             }
                         }
                     }
+                }
+                if let Ok(mut map) = pending_stdout.lock() {
+                    map.clear();
                 }
             })
             .map_err(|e| AppError::AgentError(format!("Failed to spawn ACP stdout reader: {e}")))?;
 
         let stderr_ref = Arc::clone(&stderr_buffer);
+        let last_activity_stderr = Arc::clone(&last_activity_ms);
         let stderr_thread = thread::Builder::new()
             .name("nostd-acp-stderr".into())
             .spawn(move || {
@@ -268,6 +442,7 @@ impl AcpClient {
                     match reader.read_line(&mut line) {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
+                            last_activity_stderr.store(elapsed_ms(epoch), Ordering::SeqCst);
                             let clean = line.trim_end_matches(['\r', '\n']);
                             if let Ok(mut buf) = stderr_ref.lock() {
                                 buf.push_line(clean);
@@ -283,6 +458,11 @@ impl AcpClient {
             pid,
             stdin: stdin_arc,
             next_id: AtomicU64::new(1),
+            event_seq,
+            coalesce_floor_seq,
+            epoch,
+            last_activity_ms,
+            pending_approvals_count,
             pending,
             events,
             malformed_lines,
@@ -303,12 +483,11 @@ impl AcpClient {
         }
     }
 
-    pub fn request(
+    fn send_rpc_request(
         &self,
         method: &str,
         params: Value,
-        timeout: Duration,
-    ) -> Result<Value, AppError> {
+    ) -> Result<(u64, mpsc::Receiver<Value>), AppError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         {
@@ -325,6 +504,9 @@ impl AcpClient {
             "method": method,
             "params": params
         });
+
+        self.last_activity_ms
+            .store(elapsed_ms(self.epoch), Ordering::SeqCst);
 
         {
             let mut stdin_guard = self
@@ -347,6 +529,16 @@ impl AcpClient {
             }
         }
 
+        Ok((id, rx))
+    }
+
+    pub fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, AppError> {
+        let (id, rx) = self.send_rpc_request(method, params)?;
         match rx.recv_timeout(timeout) {
             Ok(resp) => {
                 if let Some(err) = resp.get("error") {
@@ -354,7 +546,15 @@ impl AcpClient {
                 }
                 Ok(resp.get("result").cloned().unwrap_or(Value::Null))
             }
-            Err(_) => {
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                Err(AppError::AgentError(format!(
+                    "ACP agent exited before completing '{method}'"
+                )))
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Ok(mut map) = self.pending.lock() {
                     map.remove(&id);
                 }
@@ -362,6 +562,54 @@ impl AcpClient {
                     "ACP request '{method}' timed out after {} ms",
                     timeout.as_millis()
                 )))
+            }
+        }
+    }
+
+    pub fn request_with_idle_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        idle_timeout: Duration,
+    ) -> Result<Value, AppError> {
+        let (id, rx) = self.send_rpc_request(method, params)?;
+        let idle_ms = idle_timeout.as_millis().max(1) as u64;
+
+        loop {
+            if self.pending_approvals_count.load(Ordering::SeqCst) > 0 {
+                self.last_activity_ms
+                    .store(elapsed_ms(self.epoch), Ordering::SeqCst);
+            }
+            let now = elapsed_ms(self.epoch);
+            let last = self.last_activity_ms.load(Ordering::SeqCst);
+            let silent_ms = now.saturating_sub(last);
+            if silent_ms >= idle_ms {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                return Err(AppError::Timeout(format!(
+                    "ACP request '{method}' timed out after {} ms of inactivity",
+                    idle_timeout.as_millis()
+                )));
+            }
+
+            let wait_ms = (idle_ms - silent_ms).clamp(1, 100);
+            match rx.recv_timeout(Duration::from_millis(wait_ms)) {
+                Ok(resp) => {
+                    if let Some(err) = resp.get("error") {
+                        return Err(AppError::AgentError(format!("{method} failed: {err}")));
+                    }
+                    return Ok(resp.get("result").cloned().unwrap_or(Value::Null));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Ok(mut map) = self.pending.lock() {
+                        map.remove(&id);
+                    }
+                    return Err(AppError::AgentError(format!(
+                        "ACP agent exited before completing '{method}'"
+                    )));
+                }
             }
         }
     }
@@ -388,21 +636,91 @@ impl AcpClient {
             timeout,
         )?;
         if let Some(models) = res.get("models") {
-            if let Ok(mut ev) = self.events.lock() {
-                if ev.len() < MAX_EVENTS {
-                    let next_seq = ev.last().map(|e| e.sequence + 1).unwrap_or(1);
-                    ev.push(AgentEvent {
-                        sequence: next_seq,
-                        method: "acp/models".to_string(),
-                        payload: models.clone(),
-                    });
-                }
-            }
+            push_coalesced_event(
+                &self.events,
+                &self.event_seq,
+                u64::MAX,
+                "acp/models",
+                models.clone(),
+                MAX_EVENTS,
+            );
         }
         res.get("sessionId")
             .and_then(|s| s.as_str())
             .map(ToString::to_string)
             .ok_or_else(|| AppError::AgentError("Missing sessionId in session/new result".into()))
+    }
+
+    /// Reopens a previous agent session (requires the agent's `loadSession`
+    /// capability). The agent replays the conversation as `session/update`
+    /// notifications before responding; those replayed events are discarded
+    /// because the transcript is restored from our own saved copy.
+    pub fn load_session(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+        timeout: Duration,
+    ) -> Result<(), AppError> {
+        let replay_floor = self.event_seq.load(Ordering::SeqCst);
+        let res = self.request(
+            "session/load",
+            json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+            timeout,
+        );
+        if let Ok(mut guard) = self.events.lock() {
+            guard.retain(|e| e.sequence < replay_floor || e.method == "acp/models");
+        }
+        let res = res?;
+        if let Some(models) = res.get("models") {
+            push_coalesced_event(
+                &self.events,
+                &self.event_seq,
+                u64::MAX,
+                "acp/models",
+                models.clone(),
+                MAX_EVENTS,
+            );
+        }
+        Ok(())
+    }
+
+    /// Prepends a saved transcript ahead of any live events and continues
+    /// numbering after it, so restored and new events stay ordered.
+    pub fn seed_events(&self, prior: Vec<AgentEvent>) {
+        if prior.is_empty() {
+            return;
+        }
+        let Ok(mut guard) = self.events.lock() else {
+            return;
+        };
+        let mut next = prior.iter().map(|e| e.sequence).max().unwrap_or(0) + 1;
+        let live: Vec<AgentEvent> = guard.drain(..).collect();
+        let mut merged = prior;
+        for mut ev in live {
+            ev.sequence = next;
+            next += 1;
+            merged.push(ev);
+        }
+        if merged.len() > MAX_EVENTS {
+            let excess = merged.len() - MAX_EVENTS;
+            merged.drain(..excess);
+        }
+        *guard = merged;
+        // Held under the events lock, like push_coalesced_event's fetch_add.
+        self.event_seq.store(next, Ordering::SeqCst);
+        self.coalesce_floor_seq.store(next, Ordering::SeqCst);
+    }
+
+    /// Appends a client-side marker event (e.g. a context reset notice).
+    pub fn push_local_event(&self, method: &str, payload: Value) {
+        push_coalesced_event(
+            &self.events,
+            &self.event_seq,
+            u64::MAX,
+            method,
+            payload,
+            MAX_EVENTS,
+        );
     }
 
     pub fn set_model(
@@ -425,27 +743,57 @@ impl AcpClient {
         &self,
         session_id: &str,
         text: &str,
-        timeout: Duration,
+        idle_timeout: Duration,
     ) -> Result<Value, AppError> {
-        let res = self.request(
+        self.prompt_with_attachments(session_id, text, &[], idle_timeout)
+    }
+
+    pub fn prompt_with_attachments(
+        &self,
+        session_id: &str,
+        text: &str,
+        attachments: &[PromptAttachment],
+        idle_timeout: Duration,
+    ) -> Result<Value, AppError> {
+        self.coalesce_floor_seq
+            .store(self.event_seq.load(Ordering::SeqCst), Ordering::SeqCst);
+        let mut blocks = vec![json!({ "type": "text", "text": text })];
+        for att in attachments {
+            blocks.push(if att.is_image() {
+                json!({
+                    "type": "image",
+                    "mimeType": att.mime_type,
+                    "data": att.data,
+                })
+            } else {
+                // ACP embedded resource (requires the agent's embeddedContext capability).
+                json!({
+                    "type": "resource",
+                    "resource": {
+                        "uri": format!("attachment:///{}", att.name),
+                        "mimeType": att.mime_type,
+                        "blob": att.data,
+                    }
+                })
+            });
+        }
+        let res = self.request_with_idle_timeout(
             "session/prompt",
             json!({
                 "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": text }]
+                "prompt": blocks
             }),
-            timeout,
+            idle_timeout,
         )?;
         if res.get("usage").is_some() {
-            if let Ok(mut ev) = self.events.lock() {
-                if ev.len() < MAX_EVENTS {
-                    let next_seq = ev.last().map(|e| e.sequence + 1).unwrap_or(1);
-                    ev.push(AgentEvent {
-                        sequence: next_seq,
-                        method: "acp/usage".to_string(),
-                        payload: res.clone(),
-                    });
-                }
-            }
+            push_coalesced_event(
+                &self.events,
+                &self.event_seq,
+                u64::MAX,
+                "acp/usage",
+                res.clone(),
+                MAX_EVENTS,
+            );
         }
         Ok(res)
     }
@@ -666,5 +1014,102 @@ mod tests {
             let alive = unsafe { libc::kill(pid as libc::pid_t, 0) };
             assert_ne!(alive, 0, "fake ACP child PID {pid} survived shutdown");
         }
+    }
+
+    #[test]
+    fn streaming_activity_and_permission_waits_extend_idle_timeout_and_coalesce_chunks() {
+        let stream_client = spawn_fake(
+            "streaming-keepalive",
+            Box::new(|_| PermissionDecision::Deny),
+        );
+        stream_client.initialize(Duration::from_secs(3)).unwrap();
+        let sid = stream_client
+            .new_session(&repo_root(), Duration::from_secs(3))
+            .unwrap();
+        // Total turn takes ~300ms (5 chunks * 60ms), which exceeds the 180ms idle timeout,
+        // proving ongoing streaming resets the inactivity timer and coalesces chunks.
+        let res = stream_client
+            .prompt(&sid, "stream", Duration::from_millis(180))
+            .expect("streaming keepalive must not hit idle timeout");
+        assert_eq!(res["stopReason"], "end_turn");
+        let evs = stream_client.events();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(
+            evs[0].payload["update"]["content"]["text"],
+            "chunk-1 chunk-2 chunk-3 chunk-4 chunk-5 "
+        );
+        stream_client.shutdown();
+
+        // Slow human approval wait (260ms) with a 150ms idle timeout must not time out.
+        let slow_perm_client = spawn_fake(
+            "permission-flow",
+            Box::new(|_| {
+                thread::sleep(Duration::from_millis(260));
+                PermissionDecision::AllowOnce
+            }),
+        );
+        slow_perm_client.initialize(Duration::from_secs(3)).unwrap();
+        let sid2 = slow_perm_client
+            .new_session(&repo_root(), Duration::from_secs(3))
+            .unwrap();
+        let approved = slow_perm_client
+            .prompt(&sid2, "run shell", Duration::from_millis(150))
+            .expect("permission wait must pause idle timeout");
+        assert_eq!(approved["permissionOutcome"], "approved");
+        slow_perm_client.shutdown();
+    }
+
+    #[test]
+    fn push_coalesced_respects_turn_floor_and_evicts_without_dropping_models() {
+        let events = Mutex::new(Vec::new());
+        let seq = AtomicU64::new(1);
+
+        push_coalesced_event(
+            &events,
+            &seq,
+            u64::MAX,
+            "acp/models",
+            json!({ "availableModels": [{ "modelId": "m1" }] }),
+            4,
+        );
+
+        let turn1_floor = seq.load(Ordering::SeqCst);
+        for i in 0..1500 {
+            push_coalesced_event(
+                &events,
+                &seq,
+                turn1_floor,
+                "session/update",
+                json!({
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": format!("{i},") }
+                    }
+                }),
+                4,
+            );
+        }
+        assert_eq!(events.lock().unwrap().len(), 2);
+
+        // Turn 2 floor prevents merging into Turn 1's message chunk
+        let turn2_floor = seq.load(Ordering::SeqCst);
+        for step in ["a", "b", "c", "d"] {
+            push_coalesced_event(
+                &events,
+                &seq,
+                turn2_floor,
+                "session/update",
+                json!({ "update": { "sessionUpdate": "tool_call", "toolCallId": step } }),
+                4,
+            );
+        }
+
+        let snapshot = events.lock().unwrap().clone();
+        assert_eq!(snapshot.len(), 4);
+        assert_eq!(snapshot[0].method, "acp/models");
+        assert_eq!(
+            snapshot.last().unwrap().payload["update"]["toolCallId"],
+            "d"
+        );
     }
 }

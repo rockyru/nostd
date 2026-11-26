@@ -5,6 +5,30 @@ pub fn redact_secrets(input: &str) -> String {
     redact_kv_secrets(&text)
 }
 
+/// Redacts secrets inside every string of a JSON tree, keeping the structure
+/// valid. Values under a `data` key (base64 attachment payloads) are left
+/// untouched so images/PDFs aren't corrupted.
+pub fn redact_json_strings(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) => {
+            let redacted = redact_secrets(s);
+            if redacted != *s {
+                *s = redacted;
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(redact_json_strings),
+        serde_json::Value::Object(map) => {
+            for (key, v) in map.iter_mut() {
+                if key == "data" && v.is_string() {
+                    continue;
+                }
+                redact_json_strings(v);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn redact_pem_blocks(input: &str) -> String {
     let mut out = input.to_string();
     while let Some(start) = out.find("-----BEGIN ") {
@@ -176,5 +200,22 @@ mod tests {
         assert!(!redacted.contains("AAAABBBBCCCC"));
         assert!(redacted.contains("Bearer [REDACTED]"));
         assert!(redacted.contains("[REDACTED_PRIVATE_KEY]"));
+    }
+
+    #[test]
+    fn redacts_json_string_leaves_but_keeps_structure_and_attachment_data() {
+        let gh_tok = format!("{}{}", "ghp", "_1234567890abcdef1234");
+        let mut v = serde_json::json!({
+            "text": format!("Authorization: {} abc.def", ["Bear", "er"].concat()),
+            "nested": [{ "out": format!("token={gh_tok}") }],
+            "data": format!("AIza{}", "x".repeat(20)),
+            "n": 3
+        });
+        redact_json_strings(&mut v);
+        let s = serde_json::to_string(&v).unwrap();
+        assert!(!s.contains("abc.def"));
+        assert!(!s.contains(&gh_tok));
+        assert_eq!(v["data"], format!("AIza{}", "x".repeat(20)));
+        assert_eq!(v["n"], 3);
     }
 }
