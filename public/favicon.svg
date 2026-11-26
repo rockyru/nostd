@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <title>nostd. — Small-Scale App Icon</title>
+  <rect width="64" height="64" rx="12" fill="#0A0A0A" />
+  <g transform="translate(8 8) scale(0.75)">
+    <path d="M8 8H22L30 24H18V56H8V8Z" fill="#FAFAFA" />
+    <path d="M22 28H34L42 44H30L22 28Z" fill="#B7F34D" />
+    <path d="M46 8H56V56H42L34 40H46V8Z" fill="#FAFAFA" />
+  </g>
+</svg>

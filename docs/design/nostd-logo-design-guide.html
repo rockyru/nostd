@@ -1,0 +1,489 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>nostd. — Full Logo Design Guide</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'carbon': '#0A0A0A',
+        'graphite': '#171717',
+        'ash': '#737373',
+        'mist': '#E5E5E5',
+        'paper': '#FAFAFA',
+        'pure-white': '#FFFFFF',
+        'phosphor': '#B7F34D',
+        'on-phosphor': '#0A0A0A',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'error': '#BA1A1A',
+        'on-error': '#FFFFFF',
+        'light-primary': '#0A0A0A',
+        'light-on-primary': '#FFFFFF',
+        'light-surface': '#FAFAFA',
+        'light-on-surface': '#0A0A0A',
+        'light-surface-container': '#FFFFFF',
+        'light-surface-container-high': '#E5E5E5',
+        'light-on-surface-variant': '#525252',
+        'light-outline': '#D4D4D4',
+        'light-outline-variant': '#E5E5E5',
+        'dark-primary': '#FAFAFA',
+        'dark-on-primary': '#0A0A0A',
+        'dark-surface': '#0A0A0A',
+        'dark-on-surface': '#FAFAFA',
+        'dark-surface-container': '#171717',
+        'dark-surface-container-high': '#262626',
+        'dark-on-surface-variant': '#A3A3A3',
+        'dark-outline': '#2E2E2E',
+        'dark-outline-variant': '#1F1F1F',
+      },
+      borderRadius: {
+        'none': '0px',
+        'sm': '2px',
+        'DEFAULT': '4px',
+        'md': '6px',
+        'lg': '8px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '48px',
+        'page-margin': '32px',
+      },
+      fontFamily: {
+        'display': ['"Geist"', 'sans-serif'],
+        'headline': ['"Geist"', 'sans-serif'],
+        'title': ['"Geist"', 'sans-serif'],
+        'body': ['"Geist"', 'sans-serif'],
+        'label': ['"Geist"', 'sans-serif'],
+        'code': ['"Geist Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['48px', { lineHeight: '52px', letterSpacing: '-1.5px', fontWeight: '600' }],
+        'display-lg-mobile': ['32px', { lineHeight: '36px', letterSpacing: '-0.75px', fontWeight: '600' }],
+        'headline-lg': ['36px', { lineHeight: '42px', letterSpacing: '-1px', fontWeight: '600' }],
+        'headline-lg-mobile': ['28px', { lineHeight: '32px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'headline-md': ['24px', { lineHeight: '30px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '21px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.4px', fontWeight: '500' }],
+        'code-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'panel-resize': '150ms',
+        'surface-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'panel-resize': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'panel-resize': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <style>
+    .bg-grid-light {
+      background-image:
+        linear-gradient(to right, rgba(10, 10, 10, 0.06) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(10, 10, 10, 0.06) 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+    .bg-grid-dark {
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+    .wordmark {
+      font-family: 'Geist', sans-serif;
+      font-weight: 700;
+      letter-spacing: -0.045em;
+    }
+  </style>
+</head>
+<body class="bg-paper text-carbon font-body antialiased">
+
+  <main class="max-w-[1280px] mx-auto bg-pure-white border border-light-outline">
+
+    <!-- Cover / Document Header -->
+    <header class="px-8 py-7 bg-carbon text-paper border-b border-dark-outline flex flex-wrap items-center justify-between gap-6">
+      <div class="flex items-center gap-4">
+        <svg width="36" height="36" viewBox="0 0 64 64" fill="none" aria-label="nostd. master symbol">
+          <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#FAFAFA"></path>
+          <path d="M22 28H34L42 44H30L22 28Z" fill="#B7F34D"></path>
+          <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#FAFAFA"></path>
+        </svg>
+        <div>
+          <div class="flex items-baseline gap-3">
+            <span class="wordmark text-[28px] leading-none text-pure-white">nostd.</span>
+            <span class="font-code text-label-sm text-ash">VISUAL DESIGN GUIDE — MASTER LOGO SPECIFICATION</span>
+          </div>
+          <p class="font-code text-[12px] text-dark-on-surface-variant mt-1">
+            INTERLOCKING BRACKETS · REV 1.0 · #![no_std]
+          </p>
+        </div>
+      </div>
+      <div class="flex items-center gap-3">
+        <span class="font-code text-[11px] px-2.5 py-1 rounded-sm bg-graphite border border-dark-outline text-paper">LOCAL-FIRST</span>
+        <span class="font-code text-[11px] px-2.5 py-1 rounded-sm bg-phosphor text-on-phosphor font-semibold">BEYOND THE STANDARD.</span>
+      </div>
+    </header>
+
+    <!-- 01. Master Symbol & Geometric Construction -->
+    <section class="grid grid-cols-12 border-b border-light-outline">
+      <div class="col-span-12 lg:col-span-7 p-8 border-b lg:border-b-0 lg:border-r border-light-outline">
+        <div class="flex items-center justify-between mb-6">
+          <span class="font-code text-label-sm text-carbon font-semibold">01 / MASTER SYMBOL &amp; CONSTRUCTION GRID</span>
+          <span class="font-code text-[11px] text-ash">64 × 64 UNIT MATRIX · 1u = 1/64</span>
+        </div>
+
+        <div class="bg-grid-light border border-light-outline rounded p-10 flex items-center justify-center relative mb-6">
+          <!-- Clear Space Box -->
+          <div class="relative border border-dashed border-ash p-8 bg-pure-white/90">
+            <span class="absolute -top-5 left-0 font-code text-[11px] text-ash">CLEAR SPACE = 1X (10u STEM WIDTH)</span>
+            <span class="absolute -bottom-5 right-0 font-code text-[11px] text-ash">8u MARGIN · 2u OUTER RADIUS</span>
+
+            <svg width="224" height="224" viewBox="0 0 64 64" fill="none">
+              <!-- Construction Guides -->
+              <rect x="8" y="8" width="48" height="48" stroke="#D4D4D4" stroke-width="0.5" stroke-dasharray="2 2"></rect>
+              <line x1="18" y1="0" x2="18" y2="64" stroke="#E5E5E5" stroke-width="0.5"></line>
+              <line x1="46" y1="0" x2="46" y2="64" stroke="#E5E5E5" stroke-width="0.5"></line>
+              <line x1="22" y1="8" x2="42" y2="48" stroke="#B7F34D" stroke-width="0.75" stroke-dasharray="2 2"></line>
+
+              <!-- 3 Interlocking Modules -->
+              <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#0A0A0A"></path>
+              <path d="M22 28H34L42 44H30L22 28Z" fill="#B7F34D" stroke="#0A0A0A" stroke-width="0.75"></path>
+              <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+            </svg>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-4">
+          <div class="border border-light-outline rounded-sm p-3.5 bg-paper">
+            <div class="font-code text-[11px] text-ash">UNIT A — LEFT ANCHOR</div>
+            <div class="text-label-lg font-semibold text-carbon mt-1">Source &amp; Local Code</div>
+            <div class="font-code text-[11px] text-light-on-surface-variant mt-1">10u stem · 2u outer radius</div>
+          </div>
+          <div class="border border-light-outline rounded-sm p-3.5 bg-paper">
+            <div class="font-code text-[11px] text-ash">UNIT B — CENTER BRIDGE</div>
+            <div class="text-label-lg font-semibold text-carbon mt-1">Agent Orchestration</div>
+            <div class="font-code text-[11px] text-light-on-surface-variant mt-1">12u × 16u · 4u negative gap</div>
+          </div>
+          <div class="border border-light-outline rounded-sm p-3.5 bg-paper">
+            <div class="font-code text-[11px] text-ash">UNIT C — RIGHT ANCHOR</div>
+            <div class="text-label-lg font-semibold text-carbon mt-1">Servers &amp; Delivery</div>
+            <div class="font-code text-[11px] text-light-on-surface-variant mt-1">10u stem · 180° symmetry</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 02. Wordmark Anatomy & Clear Space / Minimum Size -->
+      <div class="col-span-12 lg:col-span-5 p-8 bg-paper flex flex-col justify-between gap-6">
+        <div>
+          <span class="font-code text-label-sm text-carbon font-semibold block mb-6">02 / WORDMARK ANATOMY &amp; CLEAR SPACE</span>
+
+          <div class="bg-pure-white border border-light-outline rounded p-8 mb-6">
+            <div class="flex items-center gap-4 mb-4">
+              <svg width="44" height="44" viewBox="0 0 64 64" fill="none">
+                <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#0A0A0A"></path>
+                <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+                <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+              </svg>
+              <span class="wordmark text-[54px] leading-none text-carbon">nostd<span class="bg-phosphor px-0.5 rounded-sm">.</span></span>
+            </div>
+            <div class="grid grid-cols-2 gap-3 pt-4 border-t border-light-outline-variant font-code text-[11px]">
+              <div><span class="text-ash">TYPEFACE:</span> Geist Bold (700)</div>
+              <div><span class="text-ash">TRACKING:</span> -0.045em</div>
+              <div><span class="text-ash">CASE:</span> Strict lowercase</div>
+              <div><span class="text-ash">PERIOD:</span> Mandatory identity mark</div>
+            </div>
+          </div>
+
+          <div class="bg-pure-white border border-light-outline rounded p-5">
+            <div class="font-code text-[11px] text-ash mb-3">MINIMUM SIZE &amp; SMALL-SCALE OPTIMIZATION</div>
+            <div class="flex items-end gap-8">
+              <div class="flex flex-col items-center gap-2">
+                <svg width="16" height="16" viewBox="0 0 64 64" fill="none">
+                  <path d="M8 8H22L30 24H18V56H8V8Z" fill="#0A0A0A"></path>
+                  <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+                  <path d="M46 8H56V56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+                </svg>
+                <span class="font-code text-[10px] text-ash">16px MIN</span>
+              </div>
+              <div class="flex flex-col items-center gap-2">
+                <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+                  <path d="M8 8H22L30 24H18V56H8V8Z" fill="#0A0A0A"></path>
+                  <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+                  <path d="M46 8H56V56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+                </svg>
+                <span class="font-code text-[10px] text-ash">24px UI</span>
+              </div>
+              <div class="flex flex-col items-center gap-2">
+                <svg width="36" height="36" viewBox="0 0 64 64" fill="none">
+                  <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#0A0A0A"></path>
+                  <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+                  <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+                </svg>
+                <span class="font-code text-[10px] text-ash">36px+</span>
+              </div>
+              <div class="font-code text-[11px] text-light-on-surface-variant ml-auto">
+                Sharp 0px corners<br>below 24px
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03. All 8 Required Logo Variations -->
+    <section class="p-8 border-b border-light-outline">
+      <div class="flex items-center justify-between mb-6">
+        <span class="font-code text-label-sm text-carbon font-semibold">03 / OFFICIAL LOGO VARIATIONS (8 LOCKUPS)</span>
+        <span class="font-code text-[11px] text-ash">CONSISTENT PROPORTIONS ACROSS ALL CONTEXTS</span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <!-- 1. Primary Horizontal -->
+        <div class="border border-light-outline rounded p-5 bg-pure-white flex flex-col justify-between min-h-[148px]">
+          <span class="font-code text-[11px] text-ash">01 / PRIMARY HORIZONTAL</span>
+          <div class="flex items-center gap-3 my-3">
+            <svg width="30" height="30" viewBox="0 0 64 64" fill="none">
+              <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#0A0A0A"></path>
+              <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+              <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+            </svg>
+            <span class="wordmark text-[26px] leading-none text-carbon">nostd.</span>
+          </div>
+          <span class="font-code text-[11px] text-light-on-surface-variant">Web header, docs, app bar</span>
+        </div>
+
+        <!-- 2. Secondary Stacked -->
+        <div class="border border-light-outline rounded p-5 bg-pure-white flex flex-col justify-between min-h-[148px]">
+          <span class="font-code text-[11px] text-ash">02 / SECONDARY STACKED</span>
+          <div class="flex flex-col items-center gap-2 my-2">
+            <svg width="34" height="34" viewBox="0 0 64 64" fill="none">
+              <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#0A0A0A"></path>
+              <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+              <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+            </svg>
+            <span class="wordmark text-[20px] leading-none text-carbon">nostd.</span>
+          </div>
+          <span class="font-code text-[11px] text-light-on-surface-variant">Splash screen, square cards</span>
+        </div>
+
+        <!-- 3. Standalone Symbol -->
+        <div class="border border-light-outline rounded p-5 bg-pure-white flex flex-col justify-between min-h-[148px]">
+          <span class="font-code text-[11px] text-ash">03 / STANDALONE SYMBOL</span>
+          <div class="flex items-center gap-4 my-2">
+            <svg width="38" height="38" viewBox="0 0 64 64" fill="none">
+              <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#0A0A0A"></path>
+              <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+              <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+            </svg>
+            <svg width="38" height="38" viewBox="0 0 64 64" fill="none">
+              <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#0A0A0A"></path>
+              <path d="M22 28H34L42 44H30L22 28Z" fill="#B7F34D"></path>
+              <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+            </svg>
+          </div>
+          <span class="font-code text-[11px] text-light-on-surface-variant">App icon, avatar, favicon</span>
+        </div>
+
+        <!-- 4. Wordmark Only -->
+        <div class="border border-light-outline rounded p-5 bg-pure-white flex flex-col justify-between min-h-[148px]">
+          <span class="font-code text-[11px] text-ash">04 / WORDMARK ONLY</span>
+          <div class="my-3">
+            <span class="wordmark text-[34px] leading-none text-carbon">nostd.</span>
+          </div>
+          <span class="font-code text-[11px] text-light-on-surface-variant">Editorial &amp; CLI references</span>
+        </div>
+
+        <!-- 5. Logo with Tagline -->
+        <div class="border border-light-outline rounded p-5 bg-pure-white flex flex-col justify-between min-h-[148px]">
+          <span class="font-code text-[11px] text-ash">05 / LOGO WITH TAGLINE</span>
+          <div class="flex items-center gap-3 my-2">
+            <svg width="30" height="30" viewBox="0 0 64 64" fill="none">
+              <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#0A0A0A"></path>
+              <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+              <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+            </svg>
+            <div>
+              <div class="wordmark text-[22px] leading-none text-carbon">nostd.</div>
+              <div class="font-code text-[11px] text-ash mt-1">Beyond the standard.</div>
+            </div>
+          </div>
+          <span class="font-code text-[11px] text-light-on-surface-variant">Open Graph &amp; release notes</span>
+        </div>
+
+        <!-- 6. Monochrome Black -->
+        <div class="border border-light-outline rounded p-5 bg-pure-white flex flex-col justify-between min-h-[148px]">
+          <span class="font-code text-[11px] text-ash">06 / MONOCHROME BLACK</span>
+          <div class="flex items-center gap-3 my-3">
+            <svg width="30" height="30" viewBox="0 0 64 64" fill="none">
+              <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#000000"></path>
+              <path d="M22 28H34L42 44H30L22 28Z" fill="#000000"></path>
+              <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#000000"></path>
+            </svg>
+            <span class="wordmark text-[26px] leading-none text-[#000000]">nostd.</span>
+          </div>
+          <span class="font-code text-[11px] text-light-on-surface-variant">100% #000000 single-ink</span>
+        </div>
+
+        <!-- 7. Monochrome White -->
+        <div class="border border-carbon rounded p-5 bg-carbon flex flex-col justify-between min-h-[148px]">
+          <span class="font-code text-[11px] text-ash">07 / MONOCHROME WHITE</span>
+          <div class="flex items-center gap-3 my-3">
+            <svg width="30" height="30" viewBox="0 0 64 64" fill="none">
+              <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#FFFFFF"></path>
+              <path d="M22 28H34L42 44H30L22 28Z" fill="#FFFFFF"></path>
+              <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#FFFFFF"></path>
+            </svg>
+            <span class="wordmark text-[26px] leading-none text-pure-white">nostd.</span>
+          </div>
+          <span class="font-code text-[11px] text-ash">100% #FFFFFF dark ground</span>
+        </div>
+
+        <!-- 8. Small-Scale Optimized -->
+        <div class="border border-light-outline rounded p-5 bg-pure-white flex flex-col justify-between min-h-[148px]">
+          <span class="font-code text-[11px] text-ash">08 / SMALL-SCALE (16×16)</span>
+          <div class="flex items-center gap-4 my-2">
+            <div class="w-8 h-8 rounded bg-carbon flex items-center justify-center">
+              <svg width="16" height="16" viewBox="0 0 64 64" fill="none">
+                <path d="M8 8H22L30 24H18V56H8V8Z" fill="#FAFAFA"></path>
+                <path d="M22 28H34L42 44H30L22 28Z" fill="#FAFAFA"></path>
+                <path d="M46 8H56V56H42L34 40H46V8Z" fill="#FAFAFA"></path>
+              </svg>
+            </div>
+            <div class="w-6 h-6 rounded-sm bg-paper border border-light-outline flex items-center justify-center">
+              <svg width="14" height="14" viewBox="0 0 64 64" fill="none">
+                <path d="M8 8H22L30 24H18V56H8V8Z" fill="#0A0A0A"></path>
+                <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+                <path d="M46 8H56V56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+              </svg>
+            </div>
+          </div>
+          <span class="font-code text-[11px] text-light-on-surface-variant">Pixel-snapped 0px corners</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04. Application Icons & Color Rules -->
+    <section class="grid grid-cols-12 border-b border-light-outline">
+      <div class="col-span-12 lg:col-span-6 p-8 border-b lg:border-b-0 lg:border-r border-light-outline">
+        <span class="font-code text-label-sm text-carbon font-semibold block mb-5">04 / APPLICATION ICON TARGETS</span>
+        <div class="grid grid-cols-4 gap-4 mb-5">
+          <div class="border border-light-outline rounded p-4 flex flex-col items-center gap-2 bg-paper">
+            <div class="w-12 h-12 rounded-[10px] bg-carbon flex items-center justify-center">
+              <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
+                <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#FAFAFA"></path>
+                <path d="M22 28H34L42 44H30L22 28Z" fill="#B7F34D"></path>
+                <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#FAFAFA"></path>
+              </svg>
+            </div>
+            <span class="font-code text-[11px] text-ash">macOS .icns</span>
+          </div>
+
+          <div class="border border-light-outline rounded p-4 flex flex-col items-center gap-2 bg-paper">
+            <div class="w-12 h-12 rounded-sm bg-carbon flex items-center justify-center">
+              <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
+                <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#FAFAFA"></path>
+                <path d="M22 28H34L42 44H30L22 28Z" fill="#FAFAFA"></path>
+                <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#FAFAFA"></path>
+              </svg>
+            </div>
+            <span class="font-code text-[11px] text-ash">Windows .ico</span>
+          </div>
+
+          <div class="border border-light-outline rounded p-4 flex flex-col items-center gap-2 bg-paper">
+            <div class="w-12 h-12 rounded-full bg-pure-white border border-carbon flex items-center justify-center">
+              <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+                <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#0A0A0A"></path>
+                <path d="M22 28H34L42 44H30L22 28Z" fill="#0A0A0A"></path>
+                <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#0A0A0A"></path>
+              </svg>
+            </div>
+            <span class="font-code text-[11px] text-ash">Linux PNG</span>
+          </div>
+
+          <div class="border border-light-outline rounded p-4 flex flex-col items-center gap-2 bg-paper">
+            <div class="w-12 h-12 rounded bg-graphite flex items-center justify-center">
+              <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
+                <path d="M8 10C8 8.895 8.895 8 10 8H22L30 24H18V56H10C8.895 56 8 55.105 8 54V10Z" fill="#B7F34D"></path>
+                <path d="M22 28H34L42 44H30L22 28Z" fill="#FAFAFA"></path>
+                <path d="M46 8H54C55.105 8 56 8.895 56 10V54C56 55.105 55.105 56 54 56H42L34 40H46V8Z" fill="#B7F34D"></path>
+              </svg>
+            </div>
+            <span class="font-code text-[11px] text-ash">Dev / Canary</span>
+          </div>
+        </div>
+        <p class="font-code text-[12px] text-light-on-surface-variant">
+          No text, no tagline, no drop shadows, and no 3D bevels inside application icons.
+        </p>
+      </div>
+
+      <!-- 05. Incorrect Usage / Restrictions -->
+      <div class="col-span-12 lg:col-span-6 p-8 bg-paper">
+        <span class="font-code text-label-sm text-carbon font-semibold block mb-5">05 / LOGO RESTRICTIONS (DO NOT)</span>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="border border-light-outline rounded p-4 bg-pure-white flex items-center gap-3">
+            <span class="font-code text-[11px] px-1.5 py-0.5 rounded-sm bg-error text-on-error">NO</span>
+            <span class="text-body-md text-carbon">Do not drop the trailing period (<code class="font-code">nostd</code>)</span>
+          </div>
+          <div class="border border-light-outline rounded p-4 bg-pure-white flex items-center gap-3">
+            <span class="font-code text-[11px] px-1.5 py-0.5 rounded-sm bg-error text-on-error">NO</span>
+            <span class="text-body-md text-carbon">Do not apply neon gradients or glass blur</span>
+          </div>
+          <div class="border border-light-outline rounded p-4 bg-pure-white flex items-center gap-3">
+            <span class="font-code text-[11px] px-1.5 py-0.5 rounded-sm bg-error text-on-error">NO</span>
+            <span class="text-body-md text-carbon">Do not add AI sparkles, brains, or brackets</span>
+          </div>
+          <div class="border border-light-outline rounded p-4 bg-pure-white flex items-center gap-3">
+            <span class="font-code text-[11px] px-1.5 py-0.5 rounded-sm bg-error text-on-error">NO</span>
+            <span class="text-body-md text-carbon">Do not create separate logos for modules</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06. Modular Product Identity -->
+    <footer class="p-8 bg-pure-white flex flex-wrap items-center justify-between gap-4">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-code text-label-sm text-ash mr-2">06 / UNIFIED MODULES:</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.editor</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.agents</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.terminal</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.servers</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.git</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.pipelines</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.deploy</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.monitor</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.remote</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.db</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.cli</span>
+        <span class="font-code text-[12px] px-2 py-1 rounded-sm bg-paper border border-light-outline text-carbon">nostd.sdk</span>
+      </div>
+    </footer>
+
+  </main>
+
+
+
+</body></html>
