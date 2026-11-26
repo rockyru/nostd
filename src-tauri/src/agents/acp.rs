@@ -16,7 +16,8 @@ use crate::agents::protocol::{
 use crate::error::AppError;
 
 const DEFAULT_STDERR_CAP_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_EVENTS: usize = 4_000;
+pub(crate) const MAX_EVENTS: usize = 800;
+const MAX_EVENT_STRING_BYTES: usize = 64 * 1024;
 const MAX_COALESCED_CHUNK_BYTES: usize = 256 * 1024;
 
 pub type PermissionCallback =
@@ -89,14 +90,44 @@ fn write_coalesced_text(payload: &mut Value, combined: String) {
     }
 }
 
+fn cap_payload_strings(value: &mut Value, max_bytes: usize) {
+    match value {
+        Value::String(s) => {
+            if s.len() > max_bytes {
+                let mut end = max_bytes;
+                while end > 0 && !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                s.truncate(end);
+                s.push_str("\n...[truncated for memory budget]");
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                cap_payload_strings(item, max_bytes);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if k == "data" {
+                    continue;
+                }
+                cap_payload_strings(v, max_bytes);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn push_coalesced_event(
     events: &Mutex<Vec<AgentEvent>>,
     event_seq: &AtomicU64,
     min_coalesce_seq: u64,
     method: &str,
-    payload: Value,
+    mut payload: Value,
     max_events: usize,
 ) {
+    cap_payload_strings(&mut payload, MAX_EVENT_STRING_BYTES);
     let Ok(mut guard) = events.lock() else {
         return;
     };

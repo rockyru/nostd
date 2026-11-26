@@ -66,6 +66,39 @@ pub fn check_remote_reconnect_conflict(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopbackForwardSpec {
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub bind_spec: String,
+    pub ssh_args: Vec<String>,
+}
+
+/// Validates a loopback-only SSH port forward (`127.0.0.1` only; never exposes `0.0.0.0`).
+pub fn validate_loopback_port_forward(
+    local_port: u16,
+    remote_port: u16,
+) -> Result<LoopbackForwardSpec, crate::error::AppError> {
+    if local_port < 1024 {
+        return Err(crate::error::AppError::InvalidPath(
+            "Local forward port must be >= 1024 (unprivileged loopback port)".into(),
+        ));
+    }
+    if remote_port == 0 {
+        return Err(crate::error::AppError::InvalidPath(
+            "Remote forward port must be >= 1".into(),
+        ));
+    }
+    let bind_spec = format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}");
+    Ok(LoopbackForwardSpec {
+        local_port,
+        remote_port,
+        ssh_args: vec!["-N".into(), "-L".into(), bind_spec.clone()],
+        bind_spec,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +133,17 @@ mod tests {
         );
         assert!(conflict_reconn.conflict);
         assert_eq!(conflict_reconn.resolution, "manual_diff_required");
+    }
+
+    #[test]
+    fn enforces_loopback_only_port_forwarding() {
+        let ok = validate_loopback_port_forward(5173, 5173).expect("valid forward");
+        assert_eq!(ok.bind_spec, "127.0.0.1:5173:127.0.0.1:5173");
+        assert_eq!(
+            ok.ssh_args,
+            vec!["-N", "-L", "127.0.0.1:5173:127.0.0.1:5173"]
+        );
+        assert!(validate_loopback_port_forward(80, 8080).is_err());
+        assert!(validate_loopback_port_forward(5173, 0).is_err());
     }
 }

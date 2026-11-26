@@ -15,6 +15,7 @@ import LocalPreviewPane from './features/preview/LocalPreviewPane.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
 import FilePreview from './components/FilePreview.vue';
+import CommandPalette, { type PaletteCommand } from './components/CommandPalette.vue';
 import ConfirmDialog from './components/ConfirmDialog.vue';
 import NostdLogo from './components/NostdLogo.vue';
 import RailIcon from './components/RailIcon.vue';
@@ -33,6 +34,7 @@ const githubStore = useGitHubStore();
 const agentsStore = useAgentsStore();
 const terminalState = ref('idle');
 const showPreview = ref(false);
+const showCommandPalette = ref(false);
 const showRightAiPanel = ref(true);
 const rightAiWidth = ref(360);
 const sidebarCollapsed = ref(false);
@@ -151,6 +153,113 @@ function toggleTerminalDrawer(): void {
   void store.updateSettings({ showTerminal: !store.settings.showTerminal });
 }
 
+const paletteCommands = computed<PaletteCommand[]>(() => {
+  const cmds: PaletteCommand[] = [
+    {
+      id: 'workspace.open',
+      category: 'Workspace',
+      label: 'Open Project Folder…',
+      run: () => store.openWorkspaceFolderDialog(),
+    },
+    {
+      id: 'editor.save',
+      category: 'Editor',
+      label: 'Save Active File',
+      shortcut: '⌘S',
+      disabled: !store.activeTab || !store.activeTab.dirty,
+      run: () => store.saveActiveTab(),
+    },
+    {
+      id: 'editor.split',
+      category: 'Editor',
+      label: store.secondaryTab ? 'Close Split Editor' : 'Split Editor Right',
+      shortcut: '⌘\\',
+      disabled: !store.activeTab,
+      run: () => store.toggleSplitEditor(),
+    },
+    {
+      id: 'editor.diff',
+      category: 'Editor',
+      label: store.diffMode ? 'Exit Diff View' : 'Toggle Diff View',
+      disabled: !store.activeTab,
+      run: () => store.toggleDiffMode(),
+    },
+    {
+      id: 'view.terminal',
+      category: 'View',
+      label: store.settings.showTerminal ? 'Hide Terminal' : 'Show Terminal',
+      shortcut: '⌃`',
+      run: () => toggleTerminalDrawer(),
+    },
+    {
+      id: 'view.preview',
+      category: 'View',
+      label: showPreview.value ? 'Hide Localhost Preview' : 'Show Localhost Preview',
+      run: () => {
+        showPreview.value = !showPreview.value;
+      },
+    },
+    {
+      id: 'view.ai-chat',
+      category: 'AI',
+      label: agentsStore.showDashboard ? 'Hide Centered AI Chat' : 'Open Centered AI Chat',
+      run: () => {
+        agentsStore.showDashboard = !agentsStore.showDashboard;
+      },
+    },
+    {
+      id: 'view.theme',
+      category: 'Appearance',
+      label: `Switch Theme to ${store.settings.theme === 'dark' ? 'Light' : 'Dark'}`,
+      run: () =>
+        store.updateSettings({
+          theme: store.settings.theme === 'dark' ? 'light' : 'dark',
+        }),
+    },
+  ];
+
+  for (const item of railItems) {
+    cmds.push({
+      id: `panel.${item.id}`,
+      category: 'Sidebar',
+      label: `Show ${item.label}`,
+      run: () => {
+        sidebarCollapsed.value = false;
+        store.setSidebarPanel(item.id);
+      },
+    });
+  }
+
+  for (const tab of store.openTabs) {
+    cmds.push({
+      id: `tab.${tab.relativePath}`,
+      category: 'Open Tab',
+      label: tab.relativePath,
+      run: () => selectEditorTab(tab.relativePath),
+    });
+  }
+
+  return cmds;
+});
+
+function onGlobalKeydown(ev: KeyboardEvent): void {
+  const mod = ev.metaKey || ev.ctrlKey;
+  if (mod && ev.shiftKey && ev.key.toLowerCase() === 'p') {
+    ev.preventDefault();
+    showCommandPalette.value = !showCommandPalette.value;
+    return;
+  }
+  if (mod && ev.key === '\\') {
+    ev.preventDefault();
+    store.toggleSplitEditor();
+    return;
+  }
+  if (ev.ctrlKey && ev.key === '`') {
+    ev.preventDefault();
+    toggleTerminalDrawer();
+  }
+}
+
 watch(
   () => store.workspaceId,
   (wsId) => {
@@ -246,6 +355,7 @@ watch(
 );
 
 onMounted(async () => {
+  window.addEventListener('keydown', onGlobalKeydown);
   await store.initApp();
   await Promise.allSettled([
     serversStore.refreshProfiles(store.workspaceId),
@@ -261,6 +371,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown);
   activeResizeCleanup?.();
   unlistenFs?.();
   serversStore.disposePolling();
@@ -321,6 +432,26 @@ onBeforeUnmount(() => {
         @click="store.toggleDiffMode()"
       >
         {{ store.diffMode ? 'Exit Diff' : 'Diff View' }}
+      </button>
+
+      <button
+        type="button"
+        class="btn"
+        :class="{ toggled: !!store.secondaryTab }"
+        :disabled="!store.activeTab"
+        title="Split Editor Right (⌘\)"
+        @click="store.toggleSplitEditor()"
+      >
+        Split
+      </button>
+
+      <button
+        type="button"
+        class="btn"
+        title="Command Palette (⌘⇧P)"
+        @click="showCommandPalette = true"
+      >
+        ⌘⇧P
       </button>
 
       <button
@@ -514,26 +645,27 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="editor-area">
-            <FilePreview
-              v-if="store.activeTab && isPreviewableFile && store.filePreviewMode && !store.diffMode"
-              :tab="store.activeTab"
-              @open-source="store.filePreviewMode = false"
-            />
-            <MonacoEditor
-              v-else-if="store.activeTab"
-              :tab="store.activeTab"
-              :diff-mode="store.diffMode"
-              :theme="store.settings.theme"
-              :font-size="store.settings.editorFontSize"
-              :diff-original-content="store.activeTab.diffOriginalContent"
-              :reveal-line="store.revealLine"
-              :reveal-seq="store.revealSeq"
-              @update:content="(val) => store.updateTabContent(store.activeTab!.relativePath, val)"
-              @save="store.saveActiveTab()"
-              @cursor="(line, col) => store.setCursorPosition(line, col)"
-            />
-            <div v-else class="empty-editor">
+          <div class="editor-area" :class="{ 'split-active': !!store.secondaryTab }">
+            <div class="editor-pane primary-pane">
+              <FilePreview
+                v-if="store.activeTab && isPreviewableFile && store.filePreviewMode && !store.diffMode"
+                :tab="store.activeTab"
+                @open-source="store.filePreviewMode = false"
+              />
+              <MonacoEditor
+                v-else-if="store.activeTab"
+                :tab="store.activeTab"
+                :diff-mode="store.diffMode"
+                :theme="store.settings.theme"
+                :font-size="store.settings.editorFontSize"
+                :diff-original-content="store.activeTab.diffOriginalContent"
+                :reveal-line="store.revealLine"
+                :reveal-seq="store.revealSeq"
+                @update:content="(val) => store.updateTabContent(store.activeTab!.relativePath, val)"
+                @save="store.saveActiveTab()"
+                @cursor="(line, col) => store.setCursorPosition(line, col)"
+              />
+              <div v-else class="empty-editor">
               <div class="welcome-shell">
                 <div class="welcome-hero">
                   <NostdLogo :size="36" />
@@ -659,6 +791,44 @@ onBeforeUnmount(() => {
                 </div>
               </div>
             </div>
+            </div>
+            <div v-if="store.secondaryTab" class="editor-pane secondary-pane">
+              <div class="split-header">
+                <select
+                  class="split-select"
+                  :value="store.secondaryTab.relativePath"
+                  aria-label="Secondary editor file"
+                  @change="store.setSecondaryTab(($event.target as HTMLSelectElement).value)"
+                >
+                  <option
+                    v-for="tab in store.openTabs"
+                    :key="tab.relativePath"
+                    :value="tab.relativePath"
+                  >
+                    {{ tab.relativePath }}
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  class="close-tab"
+                  title="Close Split Editor"
+                  aria-label="Close Split Editor"
+                  @click="store.setSecondaryTab(null)"
+                >
+                  ×
+                </button>
+              </div>
+              <div class="split-editor-host">
+                <MonacoEditor
+                  :tab="store.secondaryTab"
+                  :diff-mode="false"
+                  :theme="store.settings.theme"
+                  :font-size="store.settings.editorFontSize"
+                  @update:content="(val) => store.updateTabContent(store.secondaryTab!.relativePath, val)"
+                  @save="store.saveActiveTab()"
+                />
+              </div>
+            </div>
           </div>
           </div>
 
@@ -704,6 +874,11 @@ onBeforeUnmount(() => {
     </footer>
 
     <ConfirmDialog />
+    <CommandPalette
+      :open="showCommandPalette"
+      :commands="paletteCommands"
+      @close="showCommandPalette = false"
+    />
   </div>
 </template>
 
@@ -1048,6 +1223,49 @@ onBeforeUnmount(() => {
 }
 
 .editor-area {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+}
+
+.editor-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.secondary-pane {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.split-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.split-select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 11px;
+  padding: 2px 6px;
+}
+
+.split-editor-host {
   flex: 1;
   min-height: 0;
   position: relative;

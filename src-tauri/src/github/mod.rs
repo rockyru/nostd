@@ -1112,6 +1112,228 @@ impl<T: GitHubTransport> GitHubClient<T> {
         let _ = parse_http_response(&raw)?;
         Ok(())
     }
+
+    pub fn cancel_workflow_run(
+        &self,
+        slug: &str,
+        run_id: u64,
+        request_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        validate_repo_slug(slug)?;
+        let endpoint = format!("/repos/{slug}/actions/runs/{run_id}/cancel");
+        let raw = self.transport.post_json(&endpoint, None, request_id)?;
+        let _ = parse_http_response(&raw)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowDagNode {
+    pub id: String,
+    pub name: String,
+    pub needs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowYamlDiagnostic {
+    pub file: String,
+    pub line: usize,
+    pub severity: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAnalysis {
+    pub file: String,
+    pub jobs: Vec<WorkflowDagNode>,
+    pub diagnostics: Vec<WorkflowYamlDiagnostic>,
+}
+
+pub fn analyze_workflow_yaml(file: &str, content: &str) -> WorkflowAnalysis {
+    let mut jobs: Vec<WorkflowDagNode> = Vec::new();
+    let mut diagnostics: Vec<WorkflowYamlDiagnostic> = Vec::new();
+    let mut has_on = false;
+    let mut has_jobs = false;
+    let mut in_jobs = false;
+    let mut current_job_idx: Option<usize> = None;
+    let mut in_needs_list = false;
+
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw_line.len() - raw_line.trim_start().len();
+
+        if indent == 0 {
+            in_needs_list = false;
+            current_job_idx = None;
+            if trimmed.starts_with("on:") {
+                has_on = true;
+            }
+            in_jobs = trimmed == "jobs:";
+            if in_jobs {
+                has_jobs = true;
+            }
+        } else if in_jobs && indent == 2 && trimmed.ends_with(':') && !trimmed.starts_with('-') {
+            let job_id = trimmed.trim_end_matches(':').trim().to_string();
+            in_needs_list = false;
+            if jobs.iter().any(|j| j.id == job_id) {
+                diagnostics.push(WorkflowYamlDiagnostic {
+                    file: file.to_string(),
+                    line: line_no,
+                    severity: "error".into(),
+                    message: format!("Duplicate job id `{job_id}`"),
+                });
+            }
+            jobs.push(WorkflowDagNode {
+                id: job_id.clone(),
+                name: job_id,
+                needs: Vec::new(),
+            });
+            current_job_idx = Some(jobs.len() - 1);
+        } else if let Some(jidx) = current_job_idx {
+            if indent == 4 && trimmed.starts_with("name:") {
+                in_needs_list = false;
+                let val = trimmed
+                    .trim_start_matches("name:")
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                if !val.is_empty() {
+                    jobs[jidx].name = val.to_string();
+                }
+            } else if indent == 4 && trimmed.starts_with("needs:") {
+                let rest = trimmed.trim_start_matches("needs:").trim();
+                if rest.is_empty() {
+                    in_needs_list = true;
+                } else if rest.starts_with('[') && rest.ends_with(']') {
+                    in_needs_list = false;
+                    for item in rest[1..rest.len() - 1].split(',') {
+                        let dep = item.trim().trim_matches('"').trim_matches('\'');
+                        if !dep.is_empty() {
+                            jobs[jidx].needs.push(dep.to_string());
+                        }
+                    }
+                } else {
+                    in_needs_list = false;
+                    jobs[jidx]
+                        .needs
+                        .push(rest.trim_matches('"').trim_matches('\'').to_string());
+                }
+            } else if in_needs_list && trimmed.starts_with("- ") {
+                let dep = trimmed
+                    .trim_start_matches("- ")
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                if !dep.is_empty() {
+                    jobs[jidx].needs.push(dep.to_string());
+                }
+            } else if indent <= 4 {
+                in_needs_list = false;
+            }
+        }
+
+        if trimmed.contains("pull_request_target") {
+            diagnostics.push(WorkflowYamlDiagnostic {
+                file: file.to_string(),
+                line: line_no,
+                severity: "warning".into(),
+                message: "Review `pull_request_target` carefully to avoid executing untrusted PR code with secrets".into(),
+            });
+        }
+        if let Some(uses_val) = trimmed
+            .strip_prefix("uses:")
+            .or_else(|| trimmed.strip_prefix("- uses:"))
+        {
+            let target = uses_val.trim().trim_matches('"').trim_matches('\'');
+            if !target.starts_with("./") && !target.starts_with("docker://") {
+                if let Some((_, ref_part)) = target.split_once('@') {
+                    let is_sha =
+                        ref_part.len() == 40 && ref_part.bytes().all(|b| b.is_ascii_hexdigit());
+                    if !is_sha {
+                        diagnostics.push(WorkflowYamlDiagnostic {
+                            file: file.to_string(),
+                            line: line_no,
+                            severity: "warning".into(),
+                            message: format!(
+                                "Action `{target}` is not pinned to a 40-char commit SHA"
+                            ),
+                        });
+                    }
+                } else {
+                    diagnostics.push(WorkflowYamlDiagnostic {
+                        file: file.to_string(),
+                        line: line_no,
+                        severity: "error".into(),
+                        message: format!("Action `{target}` is missing a version/SHA ref (`@ref`)"),
+                    });
+                }
+            }
+        }
+    }
+
+    if !has_on {
+        diagnostics.push(WorkflowYamlDiagnostic {
+            file: file.to_string(),
+            line: 1,
+            severity: "error".into(),
+            message: "Workflow is missing top-level `on:` trigger".into(),
+        });
+    }
+    if !has_jobs {
+        diagnostics.push(WorkflowYamlDiagnostic {
+            file: file.to_string(),
+            line: 1,
+            severity: "error".into(),
+            message: "Workflow is missing top-level `jobs:` section".into(),
+        });
+    }
+
+    WorkflowAnalysis {
+        file: file.to_string(),
+        jobs,
+        diagnostics,
+    }
+}
+
+pub fn analyze_workspace_workflows(
+    root: &std::path::Path,
+) -> Result<Vec<WorkflowAnalysis>, AppError> {
+    let dir = root.join(".github").join("workflows");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut results = Vec::new();
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|e| AppError::Io(format!("Failed reading .github/workflows: {e}")))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext != "yml" && ext != "yaml" {
+            continue;
+        }
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            let rel = format!(
+                ".github/workflows/{}",
+                path.file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("workflow.yml")
+            );
+            results.push(analyze_workflow_yaml(&rel, &content));
+        }
+    }
+    results.sort_by(|a, b| a.file.cmp(&b.file));
+    Ok(results)
 }
 
 fn not_modified_result<T>(resp: GitHubResponse) -> GitHubApiResult<T> {
@@ -1276,7 +1498,7 @@ pub fn validate_post_endpoint_allowlist(endpoint: &str) -> Result<(), AppError> 
         && parts[0] == "repos"
         && parts[3] == "actions"
         && parts[4] == "runs"
-        && matches!(parts[6], "rerun" | "rerun-failed-jobs");
+        && matches!(parts[6], "rerun" | "rerun-failed-jobs" | "cancel");
     if is_dispatch || is_rerun {
         Ok(())
     } else {

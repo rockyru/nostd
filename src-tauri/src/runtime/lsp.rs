@@ -3,7 +3,8 @@ use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,21 @@ pub struct LspSessionInfo {
     pub workspace_root: String,
     pub initialized: bool,
     pub diagnostic_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LspCompletionItem {
+    pub label: String,
+    pub detail: Option<String>,
+    pub insert_text: Option<String>,
+    pub kind: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LspHoverResult {
+    pub contents: String,
 }
 
 const KNOWN_LSP_SERVERS: &[(&str, &str, &str, &[&str])] = &[
@@ -127,12 +143,16 @@ pub fn validate_local_preview_url(raw: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
+type PendingMap = Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>;
+
 struct LspSessionHandle {
     language: String,
     workspace_root: PathBuf,
     stdin: Arc<Mutex<ChildStdin>>,
     child: Arc<Mutex<Child>>,
     diagnostics: Arc<Mutex<HashMap<String, Vec<LspDiagnostic>>>>,
+    pending: PendingMap,
+    next_id: AtomicU64,
     initialized: bool,
 }
 
@@ -194,10 +214,12 @@ impl LspManager {
 
         let diagnostics: Arc<Mutex<HashMap<String, Vec<LspDiagnostic>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let diag_clone = Arc::clone(&diagnostics);
+        let pending_clone = Arc::clone(&pending);
 
         thread::spawn(move || {
-            read_lsp_stdout(stdout, diag_clone);
+            read_lsp_stdout(stdout, diag_clone, pending_clone);
         });
 
         let stdin_arc = Arc::new(Mutex::new(stdin));
@@ -230,6 +252,8 @@ impl LspManager {
             stdin: stdin_arc,
             child: Arc::new(Mutex::new(child)),
             diagnostics,
+            pending,
+            next_id: AtomicU64::new(10),
             initialized: true,
         };
 
@@ -331,6 +355,112 @@ impl LspManager {
         Ok(diags.get(&uri).cloned().unwrap_or_default())
     }
 
+    pub fn request_completions(
+        &self,
+        server_id: &str,
+        relative_path: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Vec<LspCompletionItem>, AppError> {
+        let result = self.send_position_request(
+            server_id,
+            relative_path,
+            "textDocument/completion",
+            line,
+            character,
+        )?;
+        Ok(parse_completion_response(&result))
+    }
+
+    pub fn request_hover(
+        &self,
+        server_id: &str,
+        relative_path: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Option<LspHoverResult>, AppError> {
+        let result = self.send_position_request(
+            server_id,
+            relative_path,
+            "textDocument/hover",
+            line,
+            character,
+        )?;
+        Ok(parse_hover_response(&result))
+    }
+
+    fn send_position_request(
+        &self,
+        server_id: &str,
+        relative_path: &str,
+        method: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Value, AppError> {
+        let rel = Path::new(relative_path);
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(AppError::InvalidPath(
+                "Invalid relative path for LSP request".into(),
+            ));
+        }
+
+        let (stdin, pending, req_id, uri) = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| AppError::Io("LSP session lock poisoned".into()))?;
+            let handle = guard.get(server_id).ok_or_else(|| {
+                AppError::NotFound(format!("LSP session `{server_id}` not active"))
+            })?;
+            let req_id = handle.next_id.fetch_add(1, Ordering::Relaxed);
+            let uri = path_to_file_uri(&handle.workspace_root.join(rel));
+            (
+                Arc::clone(&handle.stdin),
+                Arc::clone(&handle.pending),
+                req_id,
+                uri,
+            )
+        };
+
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut p = pending
+                .lock()
+                .map_err(|_| AppError::Io("LSP pending lock poisoned".into()))?;
+            p.insert(req_id, tx);
+        }
+
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": {
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character }
+            }
+        });
+        if let Err(err) = write_lsp_frame(&stdin, &msg) {
+            if let Ok(mut p) = pending.lock() {
+                p.remove(&req_id);
+            }
+            return Err(err);
+        }
+
+        match rx.recv_timeout(Duration::from_millis(1500)) {
+            Ok(val) => Ok(val),
+            Err(_) => {
+                if let Ok(mut p) = pending.lock() {
+                    p.remove(&req_id);
+                }
+                Ok(Value::Null)
+            }
+        }
+    }
+
     pub fn list_active(&self) -> Vec<LspSessionInfo> {
         let Ok(guard) = self.sessions.lock() else {
             return Vec::new();
@@ -400,6 +530,7 @@ fn write_lsp_frame(stdin: &Arc<Mutex<ChildStdin>>, payload: &Value) -> Result<()
 fn read_lsp_stdout(
     stdout: std::process::ChildStdout,
     diagnostics: Arc<Mutex<HashMap<String, Vec<LspDiagnostic>>>>,
+    pending: PendingMap,
 ) {
     let mut reader = BufReader::new(stdout);
     loop {
@@ -430,6 +561,14 @@ fn read_lsp_stdout(
             return;
         }
         if let Ok(val) = serde_json::from_slice::<Value>(&buf) {
+            if let Some(id) = val.get("id").and_then(Value::as_u64) {
+                if let Ok(mut guard) = pending.lock() {
+                    if let Some(tx) = guard.remove(&id) {
+                        let _ = tx.send(val.get("result").cloned().unwrap_or(Value::Null));
+                        continue;
+                    }
+                }
+            }
             if let Some((uri, items)) = parse_publish_diagnostics(&val) {
                 if let Ok(mut guard) = diagnostics.lock() {
                     if guard.len() >= MAX_DIAGNOSTIC_FILES && !guard.contains_key(&uri) {
@@ -441,6 +580,64 @@ fn read_lsp_stdout(
                 }
             }
         }
+    }
+}
+
+fn parse_completion_response(result: &Value) -> Vec<LspCompletionItem> {
+    let items_arr = if let Some(arr) = result.as_array() {
+        arr
+    } else if let Some(arr) = result.get("items").and_then(Value::as_array) {
+        arr
+    } else {
+        return Vec::new();
+    };
+    items_arr
+        .iter()
+        .take(100)
+        .filter_map(|item| {
+            let label = item.get("label")?.as_str()?.to_string();
+            let detail = item
+                .get("detail")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let insert_text = item
+                .get("insertText")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let kind = item.get("kind").and_then(Value::as_u64).map(|k| k as u32);
+            Some(LspCompletionItem {
+                label,
+                detail,
+                insert_text,
+                kind,
+            })
+        })
+        .collect()
+}
+
+fn parse_hover_response(result: &Value) -> Option<LspHoverResult> {
+    let contents = result.get("contents")?;
+    let text = if let Some(s) = contents.as_str() {
+        s.to_string()
+    } else if let Some(v) = contents.get("value").and_then(Value::as_str) {
+        v.to_string()
+    } else {
+        let arr = contents.as_array()?;
+        arr.iter()
+            .filter_map(|item| {
+                item.as_str().map(ToString::to_string).or_else(|| {
+                    item.get("value")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(LspHoverResult { contents: text })
     }
 }
 
@@ -580,5 +777,24 @@ mod tests {
         assert_eq!(items[0].character, 8);
         assert_eq!(items[0].severity, 1);
         assert_eq!(items[0].source.as_deref(), Some("rustc"));
+    }
+
+    #[test]
+    fn parses_completion_and_hover_responses() {
+        let comp = json!({
+            "items": [
+                { "label": "println!", "detail": "macro", "insertText": "println!(\"$1\")", "kind": 15 }
+            ]
+        });
+        let items = parse_completion_response(&comp);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "println!");
+        assert_eq!(items[0].detail.as_deref(), Some("macro"));
+
+        let hover = json!({
+            "contents": { "kind": "markdown", "value": "```rust\nfn main()\n```" }
+        });
+        let parsed = parse_hover_response(&hover).expect("hover");
+        assert!(parsed.contents.contains("fn main()"));
     }
 }

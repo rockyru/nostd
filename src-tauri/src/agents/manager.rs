@@ -784,8 +784,20 @@ impl AgentManager {
     }
 
     pub fn get_session_detail(&self, session_id: &str) -> Result<AgentSessionDetail, AppError> {
+        self.get_session_detail_since(session_id, None)
+    }
+
+    pub fn get_session_detail_since(
+        &self,
+        session_id: &str,
+        since_sequence: Option<u64>,
+    ) -> Result<AgentSessionDetail, AppError> {
         let session = self.get_arc(session_id)?;
-        Ok(session.detail())
+        let mut detail = session.detail();
+        if let Some(since) = since_sequence {
+            detail.events.retain(|e| e.sequence >= since);
+        }
+        Ok(detail)
     }
 
     pub fn close_session(&self, session_id: &str) -> Result<(), AppError> {
