@@ -17,6 +17,11 @@
   --warn: #e5b567;
   --danger: #ba1a1a;
   --ok: #15803d;
+  --code-kw: #c792ea;
+  --code-str: #b7f34d;
+  --code-num: #f78c6c;
+  --code-com: #737373;
+  --code-type: #82aaff;
   --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif;
   --font-mono: 'Geist Mono', 'SF Mono', Menlo, Monaco, 'Cascadia Mono', monospace;
 }
@@ -40,6 +45,12 @@
   --warn: #d97706;
   --danger: #dc2626;
   --ok: #16a34a;
+  /* Darker syntax colors so code stays readable on light backgrounds. */
+  --code-kw: #7c3aed;
+  --code-str: #3f6212;
+  --code-num: #c2410c;
+  --code-com: #6b7280;
+  --code-type: #1d4ed8;
 }
 
 *,

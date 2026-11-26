@@ -632,12 +632,15 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  /* Padding lives on the container, not the xterm host: FitAddon measures the
+     host's computed height (border-box) and would otherwise overshoot rows,
+     clipping the last line flush against the bottom edge. */
+  padding: 6px 8px 10px;
 }
 
 .terminal-host {
   width: 100%;
   height: 100%;
-  padding: 6px 8px;
 }
 
 .empty-terminal {
