@@ -1,20 +1,56 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import FileTree from './features/explorer/FileTree.vue';
+import SearchPanel from './features/search/SearchPanel.vue';
+import GitPanel from './features/git/GitPanel.vue';
+import SettingsPanel from './features/settings/SettingsPanel.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
+import NostdLogo from './components/NostdLogo.vue';
+import { onWorkspaceFsChanged } from './ipc/client';
+import type { SidebarPanelId } from './ipc/types';
 import { useWorkspaceStore } from './stores/workspace';
 
 const store = useWorkspaceStore();
-const showTerminal = ref(true);
 const terminalState = ref('idle');
+let unlistenFs: UnlistenFn | null = null;
 
 const availableEditors = computed(() =>
   store.externalEditors.filter((editor) => editor.available),
 );
 
-onMounted(() => {
-  void store.refreshExternalEditors();
+const railItems: Array<{ id: SidebarPanelId; label: string; short: string }> = [
+  { id: 'explorer', label: 'Explorer', short: 'Files' },
+  { id: 'search', label: 'Search', short: 'Find' },
+  { id: 'git', label: 'Source Control', short: 'Git' },
+  { id: 'settings', label: 'Settings', short: 'Prefs' },
+];
+
+function onSelectRecent(ev: Event): void {
+  const path = (ev.target as HTMLSelectElement).value;
+  if (path) {
+    void store.openWorkspacePath(path);
+  }
+}
+
+function toggleTerminalDrawer(): void {
+  void store.updateSettings({ showTerminal: !store.settings.showTerminal });
+}
+
+onMounted(async () => {
+  await store.initApp();
+  try {
+    unlistenFs = await onWorkspaceFsChanged((payload) => {
+      void store.handleFsChanged(payload);
+    });
+  } catch {
+    // Non-fatal in headless test environments
+  }
+});
+
+onBeforeUnmount(() => {
+  unlistenFs?.();
 });
 </script>
 
@@ -22,13 +58,31 @@ onMounted(() => {
   <div class="shell">
     <header class="topbar">
       <div class="brand">
+        <NostdLogo :size="20" />
         <span class="wordmark">nostd.</span>
-        <span class="phase-tag">Phase 0A</span>
+        <span class="phase-tag">Phase 1</span>
       </div>
 
       <button type="button" class="btn primary" @click="store.openWorkspaceFolderDialog()">
         Open Folder
       </button>
+
+      <select
+        v-if="store.recentWorkspaces.length > 0"
+        class="recent-select"
+        :value="store.workspace?.canonicalPath ?? ''"
+        aria-label="Recent workspaces"
+        @change="onSelectRecent"
+      >
+        <option value="" disabled>Recent projects...</option>
+        <option
+          v-for="ws in store.recentWorkspaces"
+          :key="ws.id"
+          :value="ws.canonicalPath"
+        >
+          {{ ws.pinned ? '★ ' : '' }}{{ ws.name }}
+        </option>
+      </select>
 
       <div v-if="store.workspace" class="workspace-pill" :title="store.workspace.canonicalPath">
         {{ store.workspace.canonicalPath }}
@@ -69,8 +123,8 @@ onMounted(() => {
       <button
         type="button"
         class="btn"
-        :class="{ toggled: showTerminal }"
-        @click="showTerminal = !showTerminal"
+        :class="{ toggled: store.settings.showTerminal }"
+        @click="toggleTerminalDrawer"
       >
         Terminal
       </button>
@@ -82,7 +136,24 @@ onMounted(() => {
     </div>
 
     <main class="workspace-main">
-      <FileTree />
+      <nav class="activity-rail" aria-label="Primary sidebar">
+        <button
+          v-for="item in railItems"
+          :key="item.id"
+          type="button"
+          class="rail-btn"
+          :class="{ active: store.settings.sidebarPanel === item.id }"
+          :title="item.label"
+          @click="store.setSidebarPanel(item.id)"
+        >
+          {{ item.short }}
+        </button>
+      </nav>
+
+      <FileTree v-if="store.settings.sidebarPanel === 'explorer'" />
+      <SearchPanel v-else-if="store.settings.sidebarPanel === 'search'" />
+      <GitPanel v-else-if="store.settings.sidebarPanel === 'git'" />
+      <SettingsPanel v-else />
 
       <section class="center-pane">
         <div v-if="store.openTabs.length > 0" class="tabstrip">
@@ -106,18 +177,56 @@ onMounted(() => {
           </div>
         </div>
 
+        <div
+          v-if="store.activeTab && (store.activeTab.externalChangeDetected || store.activeTab.recoveredFromBackup || (store.diffMode && store.activeTab.diffLabel))"
+          class="editor-notices"
+        >
+          <div v-if="store.activeTab.externalChangeDetected" class="notice-bar warn">
+            <span>File changed on disk outside nostd.</span>
+            <div class="notice-actions">
+              <button
+                type="button"
+                class="notice-btn"
+                @click="store.reloadTabFromDisk(store.activeTab.relativePath)"
+              >
+                Reload from Disk
+              </button>
+              <button
+                type="button"
+                class="notice-btn"
+                @click="store.saveActiveTab(true)"
+              >
+                Overwrite Disk
+              </button>
+            </div>
+          </div>
+          <div v-if="store.activeTab.recoveredFromBackup" class="notice-bar info">
+            <span>Recovered unsaved changes from local backup.</span>
+          </div>
+          <div v-if="store.diffMode && store.activeTab.diffLabel" class="notice-bar info">
+            <span>Comparing {{ store.activeTab.diffLabel }}</span>
+          </div>
+        </div>
+
         <div class="editor-area">
           <MonacoEditor
             v-if="store.activeTab"
             :tab="store.activeTab"
             :diff-mode="store.diffMode"
+            :theme="store.settings.theme"
+            :font-size="store.settings.editorFontSize"
+            :diff-original-content="store.activeTab.diffOriginalContent"
+            :reveal-line="store.revealLine"
+            :reveal-seq="store.revealSeq"
             @update:content="(val) => store.updateTabContent(store.activeTab!.relativePath, val)"
             @save="store.saveActiveTab()"
             @cursor="(line, col) => store.setCursorPosition(line, col)"
           />
           <div v-else class="empty-editor">
+            <NostdLogo :size="44" />
             <h1>nostd.</h1>
-            <p>Beyond the standard — Engineering Control Plane + Monaco + Supervised PTY</p>
+            <p class="tagline">Beyond the standard.</p>
+            <p>Local-First Engineering Control Plane + Monaco + Supervised PTY</p>
             <button
               v-if="!store.workspace"
               type="button"
@@ -127,13 +236,32 @@ onMounted(() => {
               Open Project Folder
             </button>
             <p v-else class="hint">Select a file from the explorer to edit or inspect diffs.</p>
+
+            <div
+              v-if="!store.workspace && store.recentWorkspaces.length > 0"
+              class="recent-welcome"
+            >
+              <div class="recent-title">Recent Projects</div>
+              <button
+                v-for="ws in store.recentWorkspaces"
+                :key="ws.id"
+                type="button"
+                class="recent-item"
+                @click="store.openWorkspacePath(ws.canonicalPath)"
+              >
+                <span class="recent-name">{{ ws.pinned ? '★ ' : '' }}{{ ws.name }}</span>
+                <span class="recent-path">{{ ws.canonicalPath }}</span>
+              </button>
+            </div>
           </div>
         </div>
 
         <TerminalPanel
           :workspace-path="store.workspace?.canonicalPath ?? null"
-          :visible="showTerminal"
-          @close="showTerminal = false"
+          :visible="store.settings.showTerminal"
+          :theme="store.settings.theme"
+          :font-size="store.settings.terminalFontSize"
+          @close="store.updateSettings({ showTerminal: false })"
           @state-change="(label) => (terminalState = label)"
         />
       </section>
@@ -141,6 +269,9 @@ onMounted(() => {
 
     <footer class="statusbar">
       <span>{{ store.statusMessage }}</span>
+      <span v-if="store.gitSummary?.isRepo" class="git-pill">
+        git: {{ store.gitSummary.branch ?? 'detached' }}{{ store.gitSummary.dirty ? ' *' : '' }}
+      </span>
       <div class="spacer" />
       <span v-if="store.activeTab">{{ store.activeTab.language }}</span>
       <span v-if="store.activeTab">
@@ -171,15 +302,16 @@ onMounted(() => {
 
 .brand {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   margin-right: 6px;
 }
 
 .wordmark {
   font-weight: 700;
-  font-size: 14px;
-  letter-spacing: -0.02em;
+  font-size: 16px;
+  letter-spacing: -0.045em;
+  line-height: 1;
 }
 
 .phase-tag {
@@ -190,8 +322,17 @@ onMounted(() => {
   padding: 1px 5px;
 }
 
+.recent-select {
+  max-width: 190px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
 .workspace-pill {
-  max-width: 320px;
+  max-width: 280px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -228,9 +369,16 @@ onMounted(() => {
 }
 
 .btn.primary {
-  background: var(--accent-muted);
+  background: var(--accent);
   border-color: var(--accent);
-  color: var(--text-primary);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  opacity: 0.9;
 }
 
 .btn.toggled {
@@ -245,7 +393,7 @@ onMounted(() => {
   padding: 6px 12px;
   background: rgba(224, 108, 117, 0.14);
   border-bottom: 1px solid var(--danger);
-  color: #f4b6bc;
+  color: var(--danger);
   font-size: 12px;
 }
 
@@ -263,6 +411,40 @@ onMounted(() => {
   min-height: 0;
   display: flex;
   overflow: hidden;
+}
+
+.activity-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 52px;
+  padding: 8px 4px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.rail-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 5px;
+  padding: 7px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: center;
+}
+
+.rail-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.rail-btn.active {
+  background: var(--accent-muted);
+  border-color: var(--accent);
+  color: var(--text-primary);
 }
 
 .center-pane {
@@ -319,6 +501,45 @@ onMounted(() => {
   color: var(--text-primary);
 }
 
+.editor-notices {
+  display: flex;
+  flex-direction: column;
+}
+
+.notice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 12px;
+  font-size: 11px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.notice-bar.warn {
+  background: rgba(229, 181, 103, 0.14);
+  color: var(--warn);
+}
+
+.notice-bar.info {
+  background: var(--accent-muted);
+  color: var(--text-primary);
+}
+
+.notice-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.notice-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
 .editor-area {
   flex: 1;
   min-height: 0;
@@ -336,13 +557,23 @@ onMounted(() => {
   color: var(--text-secondary);
   text-align: center;
   padding: 24px;
+  overflow-y: auto;
 }
 
 .empty-editor h1 {
   margin: 0;
-  font-size: 28px;
-  letter-spacing: -0.03em;
+  font-size: 36px;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  line-height: 1;
   color: var(--text-primary);
+}
+
+.tagline {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .empty-editor p {
@@ -351,6 +582,53 @@ onMounted(() => {
 }
 
 .hint {
+  color: var(--text-muted);
+}
+
+.recent-welcome {
+  margin-top: 12px;
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+
+.recent-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.recent-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  cursor: pointer;
+  text-align: left;
+}
+
+.recent-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.recent-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.recent-path {
+  font-family: var(--font-mono);
+  font-size: 10px;
   color: var(--text-muted);
 }
 
@@ -363,5 +641,10 @@ onMounted(() => {
   background: var(--bg-surface);
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.git-pill {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
 }
 </style>
