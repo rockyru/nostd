@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import NostdLogo from '../../components/NostdLogo.vue';
 import type { AgentEvent } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
+import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
 
 interface ChatTimelineItem {
   id: string;
@@ -387,6 +389,7 @@ async function openChangeDiffInSplit(
 
           <div ref="chatScrollRef" class="events-pane">
             <div v-if="chatTimeline.length === 0 && !agents.loading" class="welcome-card">
+              <NostdLogo :size="38" />
               <h3>{{ workspace.workspace ? `Ask about ${workspace.workspace.name}` : 'Ask nostd AI' }}</h3>
               <p class="welcome-sub">
                 Project-aware chatbox connected to your open workspace.
@@ -578,6 +581,13 @@ async function openChangeDiffInSplit(
             <span class="insp-link-name mono">{{ entry.relativePath }}</span>
           </button>
         </section>
+
+        <details v-if="agents.activeSession" class="insp-section insp-diag">
+          <summary class="insp-title insp-summary">Diagnostics &amp; Attachments</summary>
+          <div class="insp-diag-body">
+            <AgentDiagnosticsBox />
+          </div>
+        </details>
       </aside>
     </div>
   </div>
@@ -687,10 +697,9 @@ async function openChangeDiffInSplit(
 
 .welcome-card {
   margin: auto 0;
-  padding: 28px 24px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--bg-surface);
+  padding: 24px 16px;
+  background: transparent;
+  border: none;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -1087,18 +1096,28 @@ async function openChangeDiffInSplit(
 }
 
 .btn.toggled {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
+  color: var(--text-primary);
 }
 
 .ok-btn {
-  border-color: var(--ok);
+  border-color: var(--border-subtle);
   color: var(--ok);
 }
 
 .danger-btn {
-  border-color: var(--danger);
+  border-color: var(--border-subtle);
   color: var(--danger);
+}
+
+.insp-summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.insp-diag-body {
+  margin-top: 8px;
 }
 
 .badge {

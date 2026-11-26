@@ -56,7 +56,7 @@ const markdownHtml = computed(() => {
   };
   const closeTable = () => {
     if (inTable) {
-      html.push('</tbody></table>');
+      html.push('</tbody></table></div>');
       inTable = false;
     }
   };
@@ -131,7 +131,7 @@ const markdownHtml = computed(() => {
       }
       if (!inTable) {
         inTable = true;
-        html.push('<table><thead><tr>');
+        html.push('<div class="table-scroll"><table><thead><tr>');
         for (const c of cells) {
           html.push(`<th>${renderInlineMarkdown(c)}</th>`);
         }
@@ -281,12 +281,19 @@ const csvTable = computed(() => {
 
 <style scoped>
 .file-preview {
-  flex: 1;
-  min-height: 0;
+  height: 100%;
+  width: 100%;
+  box-sizing: border-box;
   overflow: auto;
   padding: 20px 28px;
   background: var(--bg-canvas);
   color: var(--text-primary);
+}
+
+.md-body :deep(.table-scroll) {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 10px 0;
 }
 
 .preview-meta {
