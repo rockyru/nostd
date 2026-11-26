@@ -33,7 +33,7 @@ export interface WorkspaceSessionState {
 }
 
 export type ThemeMode = 'dark' | 'light';
-export type SidebarPanelId = 'explorer' | 'search' | 'git' | 'github' | 'servers' | 'settings';
+export type SidebarPanelId = 'explorer' | 'search' | 'git' | 'github' | 'agents' | 'servers' | 'settings';
 
 export type ServerEnvironment = 'development' | 'staging' | 'production' | 'custom';
 export type SshAuthMode = 'agent' | 'key_path';
@@ -333,4 +333,67 @@ export interface GitHubApiResult<T> {
   nextPage: number | null;
   rateLimit: GitHubRateLimitInfo;
   notModified: boolean;
+}
+
+export type AgentProviderId = 'codex' | 'claude-terminal' | 'antigravity' | 'local';
+export type AgentBillingMode = 'subscription' | 'api-metered' | 'local' | 'unknown';
+export type AgentSessionState =
+  | 'starting'
+  | 'auth-required'
+  | 'ready'
+  | 'running'
+  | 'awaiting-approval'
+  | 'canceling'
+  | 'failed'
+  | 'closed';
+export type PermissionDecision = 'allow-once' | 'deny';
+
+export interface ProviderDescriptor {
+  provider: AgentProviderId;
+  displayName: string;
+  transport: string;
+  billingMode: AgentBillingMode;
+  installed: boolean;
+  enabled: boolean;
+  binaryPath: string | null;
+  disabledReason: string | null;
+  complianceNote: string;
+}
+
+export interface PendingPermissionItem {
+  sessionId: string;
+  requestId: unknown;
+  toolName: string;
+  title: string;
+}
+
+export interface AgentSessionSummary {
+  id: string;
+  provider: AgentProviderId;
+  billingMode: AgentBillingMode;
+  state: AgentSessionState;
+  remoteSessionId: string | null;
+  authMethods: string[];
+  agentName: string | null;
+  agentVersion: string | null;
+  lastError: string | null;
+}
+
+export interface AgentEvent {
+  sequence: number;
+  method: string;
+  payload: unknown;
+}
+
+export interface AgentSessionDetail {
+  summary: AgentSessionSummary;
+  events: AgentEvent[];
+  pendingPermissions: PendingPermissionItem[];
+  stderrPreview: string;
+}
+
+export interface AgentPromptResult {
+  sessionId: string;
+  state: AgentSessionState;
+  result: unknown;
 }

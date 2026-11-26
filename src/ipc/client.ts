@@ -2,6 +2,10 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  AgentPromptResult,
+  AgentProviderId,
+  AgentSessionDetail,
+  AgentSessionSummary,
   AppErrorPayload,
   AppSettings,
   DirEntry,
@@ -22,7 +26,10 @@ import type {
   GitWorktreeInfo,
   HostVerificationResult,
   LinuxMetricsSnapshot,
+  PendingPermissionItem,
+  PermissionDecision,
   PersistedTab,
+  ProviderDescriptor,
   PtyDataPayload,
   PtyExitPayload,
   RepositoryBinding,
@@ -411,6 +418,61 @@ export async function githubGetJobLogs(
 
 export async function githubCancelRequest(requestId: string): Promise<boolean> {
   return invoke<boolean>('github_cancel_request', { requestId });
+}
+
+export async function ptySpawnProvider(
+  provider: AgentProviderId,
+  cols: number,
+  rows: number,
+): Promise<string> {
+  return invoke<string>('pty_spawn_provider', { provider, cols, rows });
+}
+
+export async function agentListProviders(): Promise<ProviderDescriptor[]> {
+  return invoke<ProviderDescriptor[]>('agent_list_providers');
+}
+
+export async function agentStartAcpSession(
+  provider: AgentProviderId,
+): Promise<AgentSessionSummary> {
+  return invoke<AgentSessionSummary>('agent_start_acp_session', { provider });
+}
+
+export async function agentSendPrompt(
+  sessionId: string,
+  prompt: string,
+): Promise<AgentPromptResult> {
+  return invoke<AgentPromptResult>('agent_send_prompt', { sessionId, prompt });
+}
+
+export async function agentRespondPermission(
+  sessionId: string,
+  requestId: unknown,
+  decision: PermissionDecision,
+): Promise<void> {
+  return invoke<void>('agent_respond_permission', { sessionId, requestId, decision });
+}
+
+export async function agentGetSession(sessionId: string): Promise<AgentSessionDetail> {
+  return invoke<AgentSessionDetail>('agent_get_session', { sessionId });
+}
+
+export async function agentCloseSession(sessionId: string): Promise<void> {
+  return invoke<void>('agent_close_session', { sessionId });
+}
+
+export async function onAgentPermissionRequest(
+  handler: (payload: PendingPermissionItem) => void,
+): Promise<UnlistenFn> {
+  return listen<PendingPermissionItem>('agent:permission-request', (event) =>
+    handler(event.payload),
+  );
+}
+
+export async function onAgentStateChanged(
+  handler: (payload: AgentSessionSummary) => void,
+): Promise<UnlistenFn> {
+  return listen<AgentSessionSummary>('agent:state-changed', (event) => handler(event.payload));
 }
 
 export async function onPtyData(

@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use tauri::{Manager, RunEvent};
 
+use crate::agents::manager::AgentManager;
 use crate::commands::AppState;
 use crate::github::GitHubRequestTracker;
 use crate::storage::StorageService;
@@ -33,6 +34,7 @@ pub fn run() {
 
             let pty = Arc::new(PtyManager::new());
             let github_tracker = Arc::new(GitHubRequestTracker::new());
+            let agents = Arc::new(AgentManager::new());
             let state = AppState {
                 workspace: WorkspaceService::new(),
                 watcher: WorkspaceWatcher::new(),
@@ -40,6 +42,7 @@ pub fn run() {
                 known_hosts_path,
                 pty,
                 github_tracker,
+                agents,
             };
 
             app.manage(state);
@@ -82,6 +85,7 @@ pub fn run() {
             commands::sftp_upload_from_workspace,
             commands::pty_spawn,
             commands::pty_spawn_ssh,
+            commands::pty_spawn_provider,
             commands::pty_write,
             commands::pty_resize,
             commands::pty_interrupt,
@@ -99,6 +103,12 @@ pub fn run() {
             commands::github_list_run_jobs,
             commands::github_get_job_logs,
             commands::github_cancel_request,
+            commands::agent_list_providers,
+            commands::agent_start_acp_session,
+            commands::agent_send_prompt,
+            commands::agent_respond_permission,
+            commands::agent_get_session,
+            commands::agent_close_session,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -109,6 +119,7 @@ pub fn run() {
                 app_state.watcher.stop();
                 app_state.pty.shutdown_all();
                 app_state.github_tracker.cancel_all();
+                app_state.agents.shutdown_all();
             }
         }
     });
