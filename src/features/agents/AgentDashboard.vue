@@ -862,7 +862,10 @@ async function openChangeDiffInSplit(
 }
 
 .composer-box:focus-within {
-  border-color: var(--accent);
+  border-color: var(--border-strong);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(173, 255, 47, 0.22);
 }
 
 .composer-textarea {

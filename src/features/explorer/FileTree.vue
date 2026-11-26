@@ -6,47 +6,54 @@ import FileTreeNode from './FileTreeNode.vue';
 
 const store = useWorkspaceStore();
 const agents = useAgentsStore();
-const showNewFileInput = ref(false);
-const newFilePath = ref('');
-const newFileInputRef = ref<HTMLInputElement | null>(null);
+const showCreateInput = ref(false);
+const createMode = ref<'file' | 'folder'>('file');
+const createPath = ref('');
+const createInputRef = ref<HTMLInputElement | null>(null);
 
 watch(
   () => store.pendingNewFileDir,
   (prefix) => {
     if (prefix !== null) {
-      showNewFileInput.value = true;
-      newFilePath.value = prefix;
+      createMode.value = store.pendingCreateMode;
+      showCreateInput.value = true;
+      createPath.value = prefix;
       store.pendingNewFileDir = null;
       void nextTick(() => {
-        newFileInputRef.value?.focus();
+        createInputRef.value?.focus();
       });
     }
   },
 );
 
-function openNewFilePrompt(): void {
-  showNewFileInput.value = true;
-  newFilePath.value = '';
+function openCreatePrompt(mode: 'file' | 'folder'): void {
+  createMode.value = mode;
+  showCreateInput.value = true;
+  createPath.value = '';
   void nextTick(() => {
-    newFileInputRef.value?.focus();
+    createInputRef.value?.focus();
   });
 }
 
-function cancelNewFile(): void {
-  showNewFileInput.value = false;
-  newFilePath.value = '';
+function cancelCreate(): void {
+  showCreateInput.value = false;
+  createPath.value = '';
 }
 
-async function submitNewFile(): Promise<void> {
-  const target = newFilePath.value.trim();
+async function submitCreate(): Promise<void> {
+  const target = createPath.value.trim();
   if (!target) {
-    cancelNewFile();
+    cancelCreate();
     return;
   }
-  const ok = await store.createFile(target);
+  const ok =
+    createMode.value === 'folder'
+      ? await store.createFolder(target)
+      : await store.createFile(target);
   if (ok) {
-    cancelNewFile();
-    if (!agents.splitEditor) {
+    const wasFile = createMode.value === 'file';
+    cancelCreate();
+    if (wasFile && !agents.splitEditor) {
       agents.showDashboard = false;
     }
   }
@@ -62,26 +69,35 @@ async function submitNewFile(): Promise<void> {
         <button
           v-if="store.workspace"
           type="button"
-          class="new-file-btn"
+          class="new-btn"
           title="New File in Project"
-          @click="openNewFilePrompt"
+          @click="openCreatePrompt('file')"
         >
           + File
+        </button>
+        <button
+          v-if="store.workspace"
+          type="button"
+          class="new-btn"
+          title="New Folder in Project"
+          @click="openCreatePrompt('folder')"
+        >
+          + Dir
         </button>
       </div>
     </div>
 
-    <form v-if="showNewFileInput" class="new-file-form" @submit.prevent="submitNewFile">
+    <form v-if="showCreateInput" class="new-file-form" @submit.prevent="submitCreate">
       <input
-        ref="newFileInputRef"
-        v-model="newFilePath"
+        ref="createInputRef"
+        v-model="createPath"
         type="text"
         class="new-file-input"
-        placeholder="e.g. src/notes.md"
-        @keydown.esc="cancelNewFile"
+        :placeholder="createMode === 'folder' ? 'e.g. src/components' : 'e.g. src/notes.md'"
+        @keydown.esc="cancelCreate"
       />
-      <button type="submit" class="new-file-ok" title="Create file">✓</button>
-      <button type="button" class="new-file-cancel" title="Cancel" @click="cancelNewFile">×</button>
+      <button type="submit" class="new-file-ok" title="Create">✓</button>
+      <button type="button" class="new-file-cancel" title="Cancel" @click="cancelCreate">×</button>
     </form>
 
     <div class="explorer-list">
@@ -123,7 +139,7 @@ async function submitNewFile(): Promise<void> {
 .header-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -133,22 +149,23 @@ async function submitNewFile(): Promise<void> {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 90px;
+  max-width: 68px;
 }
 
-.new-file-btn {
+.new-btn {
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
   background: var(--bg-elevated);
-  color: var(--text-primary);
+  color: var(--text-secondary);
   font-size: 10px;
   padding: 2px 6px;
   cursor: pointer;
   flex-shrink: 0;
 }
 
-.new-file-btn:hover {
-  border-color: var(--accent);
+.new-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .new-file-form {
@@ -181,6 +198,11 @@ async function submitNewFile(): Promise<void> {
   padding: 2px 6px;
   font-size: 11px;
   cursor: pointer;
+}
+
+.new-file-ok:hover,
+.new-file-cancel:hover {
+  background: var(--bg-hover);
 }
 
 .explorer-list {

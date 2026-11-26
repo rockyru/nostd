@@ -65,11 +65,12 @@ async function openAsSource(): Promise<void> {
   }
 }
 
-async function onNewFileInDir(entry: DirEntry): Promise<void> {
+async function onCreateInDir(entry: DirEntry, mode: 'file' | 'folder'): Promise<void> {
   closeMenu();
   if (!store.expandedDirs[entry.relativePath]) {
     await store.toggleDirectory(entry.relativePath);
   }
+  store.pendingCreateMode = mode;
   store.pendingNewFileDir = `${entry.relativePath}/`;
 }
 </script>
@@ -107,7 +108,7 @@ async function onNewFileInDir(entry: DirEntry): Promise<void> {
         type="button"
         class="add-in-dir"
         title="New file inside folder"
-        @click.stop="onNewFileInDir(entry)"
+        @click.stop="onCreateInDir(entry, 'file')"
       >
         +
       </button>
@@ -119,14 +120,22 @@ async function onNewFileInDir(entry: DirEntry): Promise<void> {
       :style="{ left: `${menuPos.x}px`, top: `${menuPos.y}px` }"
       @click.stop
     >
-      <button
-        v-if="entry.isDir"
-        type="button"
-        class="ctx-item"
-        @click="onNewFileInDir(entry)"
-      >
-        New File Here
-      </button>
+      <template v-if="entry.isDir">
+        <button
+          type="button"
+          class="ctx-item"
+          @click="onCreateInDir(entry, 'file')"
+        >
+          New File Here
+        </button>
+        <button
+          type="button"
+          class="ctx-item"
+          @click="onCreateInDir(entry, 'folder')"
+        >
+          New Folder Here
+        </button>
+      </template>
       <template v-else>
         <button
           v-if="isPreviewable"

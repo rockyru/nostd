@@ -60,6 +60,7 @@ pub fn run() {
             commands::list_directory,
             commands::read_file,
             commands::write_file,
+            commands::create_directory,
             commands::list_recent_workspaces,
             commands::set_workspace_pinned,
             commands::remove_recent_workspace,

@@ -140,6 +140,14 @@ pub fn write_file(
 }
 
 #[tauri::command]
+pub fn create_directory(
+    state: State<'_, AppState>,
+    relative_path: String,
+) -> Result<String, AppError> {
+    state.workspace.create_directory(&relative_path)
+}
+
+#[tauri::command]
 pub fn list_recent_workspaces(
     state: State<'_, AppState>,
 ) -> Result<Vec<WorkspaceRecord>, AppError> {

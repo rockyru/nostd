@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import {
   clearDirtyBuffer,
+  createDirectory,
   detectExternalEditors,
   formatIpcError,
   getAppSettings,
@@ -79,6 +80,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const diffMode = ref(false);
   const filePreviewMode = ref(false);
   const pendingNewFileDir = ref<string | null>(null);
+  const pendingCreateMode = ref<'file' | 'folder'>('file');
   const externalEditors = ref<ExternalEditorInfo[]>([]);
   const errorBanner = ref<string | null>(null);
   const statusMessage = ref('Ready');
@@ -400,6 +402,34 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       await loadDirectory(parentDir);
       await openFile(clean);
       statusMessage.value = `Created ${clean}`;
+      return true;
+    } catch (err) {
+      setError(err);
+      return false;
+    }
+  }
+
+  async function createFolder(relativePath: string): Promise<boolean> {
+    const clean = relativePath.trim().replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!clean) return false;
+    try {
+      clearError();
+      const created = await createDirectory(clean);
+      const lastSlash = created.lastIndexOf('/');
+      const parentDir = lastSlash > 0 ? created.slice(0, lastSlash) : '';
+      if (parentDir) {
+        expandedDirs.value = {
+          ...expandedDirs.value,
+          [parentDir]: true,
+        };
+      }
+      await loadDirectory(parentDir);
+      expandedDirs.value = {
+        ...expandedDirs.value,
+        [created]: true,
+      };
+      await loadDirectory(created);
+      statusMessage.value = `Created folder ${created}`;
       return true;
     } catch (err) {
       setError(err);
@@ -737,6 +767,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     diffMode,
     filePreviewMode,
     pendingNewFileDir,
+    pendingCreateMode,
     externalEditors,
     errorBanner,
     statusMessage,
@@ -766,6 +797,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     loadDirectory,
     toggleDirectory,
     createFile,
+    createFolder,
     openFile,
     updateTabContent,
     saveActiveTab,

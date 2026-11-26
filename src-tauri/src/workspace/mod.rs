@@ -278,6 +278,38 @@ impl WorkspaceService {
         self.write_file_checked(relative_path, content, None, true)
     }
 
+    pub fn create_directory(&self, relative_path: &str) -> Result<String, AppError> {
+        let root = self.current_root()?;
+        let norm = normalize_relative(relative_path)?;
+        let candidate = root.join(&norm);
+
+        // Verify the deepest existing ancestor stays within the canonical workspace root.
+        let mut ancestor = candidate.as_path();
+        while !ancestor.exists() {
+            ancestor = ancestor
+                .parent()
+                .ok_or_else(|| AppError::InvalidPath("Path has no existing ancestor".into()))?;
+        }
+        let canonical_ancestor =
+            fs::canonicalize(ancestor).map_err(|err| AppError::Io(err.to_string()))?;
+        if !canonical_ancestor.starts_with(&root) {
+            return Err(AppError::PathEscape(norm.display().to_string()));
+        }
+
+        if let Ok(meta) = fs::symlink_metadata(&candidate) {
+            if !meta.is_dir() {
+                return Err(AppError::InvalidPath(format!(
+                    "{} already exists and is not a directory",
+                    norm.display()
+                )));
+            }
+            return Ok(path_to_slash(&norm));
+        }
+
+        fs::create_dir_all(&candidate).map_err(|err| AppError::Io(err.to_string()))?;
+        Ok(path_to_slash(&norm))
+    }
+
     pub fn write_file_checked(
         &self,
         relative_path: &str,

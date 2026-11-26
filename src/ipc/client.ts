@@ -103,6 +103,10 @@ export async function writeFile(
   });
 }
 
+export async function createDirectory(relativePath: string): Promise<string> {
+  return invoke<string>('create_directory', { relativePath });
+}
+
 export async function listRecentWorkspaces(): Promise<WorkspaceRecord[]> {
   return invoke<WorkspaceRecord[]>('list_recent_workspaces');
 }
