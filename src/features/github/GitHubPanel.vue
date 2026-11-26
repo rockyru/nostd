@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from 'vue';
 import { useGitHubStore } from '../../stores/github';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { requestConfirm } from '../../utils/confirm';
 
 const github = useGitHubStore();
 const workspace = useWorkspaceStore();
@@ -124,7 +125,16 @@ async function onOpenDeployments(): Promise<void> {
               v-if="github.binding"
               type="button"
               class="mini-btn"
-              @click="github.clearBinding()"
+              @click="
+                requestConfirm({
+                  title: 'Unbind repository',
+                  message: `Remove GitHub repository binding for ${github.repoSlug}?`,
+                  confirmLabel: 'Unbind',
+                  danger: true,
+                }).then((ok) => {
+                  if (ok) void github.clearBinding();
+                })
+              "
             >
               Unbind
             </button>
@@ -217,10 +227,17 @@ async function onOpenDeployments(): Promise<void> {
 
 .repo-slug {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   font-size: 12px;
+  min-width: 0;
+}
+
+.repo-slug .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .bind-form {
@@ -299,18 +316,20 @@ async function onOpenDeployments(): Promise<void> {
 .badge {
   font-size: 10px;
   font-family: var(--font-mono);
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid var(--border-strong);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .badge.ok {
-  border-color: var(--ok);
-  color: var(--ok);
+  background: var(--accent-muted);
+  color: var(--text-primary);
 }
 
 .badge.warn {
-  border-color: var(--warn);
+  background: rgba(245, 158, 11, 0.14);
   color: var(--warn);
 }
 

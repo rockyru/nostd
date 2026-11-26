@@ -105,6 +105,25 @@ impl PtyManager {
         FData: Fn(String, String) + Send + 'static,
         FExit: Fn(String, Option<u32>) + Send + 'static,
     {
+        self.spawn_program_session_with_env(program, args, cwd, &[], cols, rows, on_data, on_exit)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_program_session_with_env<FData, FExit>(
+        &self,
+        program: &std::path::Path,
+        args: &[String],
+        cwd: PathBuf,
+        extra_env: &[(String, String)],
+        cols: u16,
+        rows: u16,
+        on_data: FData,
+        on_exit: FExit,
+    ) -> Result<String, AppError>
+    where
+        FData: Fn(String, String) + Send + 'static,
+        FExit: Fn(String, Option<u32>) + Send + 'static,
+    {
         if !cwd.is_dir() {
             return Err(AppError::InvalidPath(format!(
                 "PTY working directory is not a directory: {}",
@@ -116,6 +135,9 @@ impl PtyManager {
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
 
         self.spawn_command_session(cmd, cols.max(10), rows.max(4), on_data, on_exit)
     }

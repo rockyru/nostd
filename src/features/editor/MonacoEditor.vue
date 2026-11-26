@@ -2,6 +2,7 @@
 import { markRaw, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import * as monaco from 'monaco-editor';
 import { ensureMonacoWorkers } from './monacoWorkers';
+import { lspGetDiagnostics, lspListActive, lspNotifyDocument } from '../../ipc/client';
 import type { EditorTab } from '../../stores/workspace';
 import type { ThemeMode } from '../../ipc/types';
 
@@ -31,6 +32,68 @@ const modifiedModel = shallowRef<monaco.editor.ITextModel | null>(null);
 let disposables: monaco.IDisposable[] = [];
 let applyingExternal = false;
 let themesRegistered = false;
+let lspDocVersion = 1;
+let lspSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+function lspServerForLanguage(lang: string): string | null {
+  switch (lang) {
+    case 'rust':
+      return 'rust-analyzer';
+    case 'typescript':
+    case 'javascript':
+      return 'typescript-language-server';
+    case 'html':
+      return 'vue-language-server';
+    case 'php':
+      return 'intelephense';
+    case 'python':
+      return 'pyright';
+    case 'go':
+      return 'gopls';
+    default:
+      return null;
+  }
+}
+
+async function syncLspDiagnostics(isOpen: boolean): Promise<void> {
+  const model = codeModel.value;
+  if (!model || props.diffMode) return;
+  const serverId = lspServerForLanguage(props.tab.language);
+  if (!serverId) return;
+  try {
+    const active = await lspListActive();
+    if (!active.some((s) => s.serverId === serverId)) return;
+    lspDocVersion += 1;
+    await lspNotifyDocument({
+      serverId,
+      relativePath: props.tab.relativePath,
+      languageId: props.tab.language,
+      version: lspDocVersion,
+      text: model.getValue(),
+      isOpen,
+    });
+    const diags = await lspGetDiagnostics(serverId, props.tab.relativePath);
+    monaco.editor.setModelMarkers(
+      model,
+      'nostd-lsp',
+      diags.map((d) => ({
+        startLineNumber: d.line + 1,
+        startColumn: d.character + 1,
+        endLineNumber: d.endLine + 1,
+        endColumn: d.endCharacter + 1,
+        message: d.source ? `[${d.source}] ${d.message}` : d.message,
+        severity:
+          d.severity === 1
+            ? monaco.MarkerSeverity.Error
+            : d.severity === 2
+              ? monaco.MarkerSeverity.Warning
+              : monaco.MarkerSeverity.Info,
+      })),
+    );
+  } catch {
+    // Non-fatal in headless / inactive LSP contexts
+  }
+}
 
 function ensureMonacoThemes(): void {
   if (themesRegistered) return;
@@ -57,7 +120,8 @@ function ensureMonacoThemes(): void {
       'editorGutter.background': '#FAFAFA',
       'editorLineNumber.foreground': '#737373',
       'editorLineNumber.activeForeground': '#0A0A0A',
-      'editorCursor.foreground': '#0A0A0A',
+      'editorCursor.foreground': '#65A30D',
+      'editor.selectionBackground': '#B7F34D38',
     },
   });
 }
@@ -165,7 +229,20 @@ function mountEditor(): void {
       fontFamily: "'SF Mono', Menlo, Monaco, 'Cascadia Mono', monospace",
       minimap: { enabled: false },
       tabSize: 2,
+      wordWrap: 'on',
       scrollBeyondLastLine: false,
+      autoClosingBrackets: 'always',
+      autoClosingQuotes: 'always',
+      autoSurround: 'languageDefined',
+      bracketPairColorization: { enabled: true },
+      matchBrackets: 'always',
+      guides: { bracketPairs: true, indentation: true },
+      autoIndent: 'full',
+      quickSuggestions: { other: true, comments: false, strings: true },
+      suggestOnTriggerCharacters: true,
+      acceptSuggestionOnEnter: 'on',
+      tabCompletion: 'on',
+      wordBasedSuggestions: 'currentDocument',
     }),
   );
 
@@ -173,10 +250,62 @@ function mountEditor(): void {
     emit('save');
   });
 
+  const VOID_HTML_TAGS = new Set([
+    'area',
+    'base',
+    'br',
+    'col',
+    'embed',
+    'hr',
+    'img',
+    'input',
+    'link',
+    'meta',
+    'param',
+    'source',
+    'track',
+    'wbr',
+  ]);
+
   disposables.push(
-    model.onDidChangeContent(() => {
+    model.onDidChangeContent((ev) => {
       if (!applyingExternal) {
+        const change = ev.changes[0];
+        if (change && change.text === '>' && ev.changes.length === 1) {
+          const lang = model.getLanguageId();
+          if (['html', 'xml', 'javascript', 'typescript', 'php'].includes(lang)) {
+            const pos = editor.getPosition();
+            if (pos) {
+              const lineText = model.getLineContent(pos.lineNumber);
+              const before = lineText.slice(0, pos.column - 1);
+              const after = lineText.slice(pos.column - 1);
+              const match = before.match(/<([A-Za-z][A-Za-z0-9:._-]*)(?:\s[^<>]*?)?>$/);
+              if (
+                match &&
+                !before.endsWith('/>') &&
+                !before.startsWith('</') &&
+                !VOID_HTML_TAGS.has(match[1].toLowerCase()) &&
+                !after.startsWith(`</${match[1]}>`)
+              ) {
+                applyingExternal = true;
+                editor.executeEdits('nostd-auto-close-tag', [
+                  {
+                    range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+                    text: `</${match[1]}>`,
+                    forceMoveMarkers: true,
+                  },
+                ]);
+                editor.setPosition(pos);
+                applyingExternal = false;
+              }
+            }
+          }
+        }
         emit('update:content', model.getValue());
+        if (lspSyncTimer) clearTimeout(lspSyncTimer);
+        lspSyncTimer = setTimeout(() => {
+          void syncLspDiagnostics(false);
+        }, 350);
       }
     }),
     editor.onDidChangeCursorPosition((ev) => {
@@ -187,6 +316,7 @@ function mountEditor(): void {
   codeModel.value = model;
   codeEditor.value = editor;
   applyReveal(props.revealLine);
+  void syncLspDiagnostics(true);
 }
 
 onMounted(() => {

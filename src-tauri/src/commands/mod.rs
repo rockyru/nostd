@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -16,6 +16,7 @@ use crate::agents::providers::{
     list_provider_descriptors, resolve_provider_binary, ProviderDescriptor,
 };
 use crate::error::AppError;
+use crate::extensions::{discover_extensions, ExtensionRecord};
 use crate::git::{
     self, GitBranchInfo, GitFileDiff, GitHubRepoSlug, GitStatusSummary, GitWorktreeInfo,
 };
@@ -25,7 +26,10 @@ use crate::github::{
     GitHubWorkflowDef, GitHubWorkflowJob, GitHubWorkflowRun, DEFAULT_MAX_JOB_LOG_BYTES,
 };
 use crate::handoff::{self, ExternalEditorId, ExternalEditorInfo};
-use crate::runtime::lsp::{discover_lsp_servers, validate_local_preview_url, LspServerStatus};
+use crate::runtime::lsp::{
+    discover_lsp_servers, validate_local_preview_url, LspDiagnostic, LspManager, LspServerStatus,
+    LspSessionInfo,
+};
 use crate::runtime::{collect_runtime_budget, RuntimeBudgetSnapshot};
 use crate::ssh::client::{collect_remote_metrics, run_ssh_command, ssh_target_from_profile};
 use crate::ssh::infra::{
@@ -58,6 +62,8 @@ pub struct AppState {
     pub pty: Arc<PtyManager>,
     pub github_tracker: Arc<GitHubRequestTracker>,
     pub agents: Arc<AgentManager>,
+    pub lsp: Arc<LspManager>,
+    pub enabled_extensions: Mutex<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +137,19 @@ pub fn write_file(
     state
         .workspace
         .write_file_checked(&relative_path, &content, expected_modified_ms, force_write)
+}
+
+#[tauri::command]
+pub fn create_directory(
+    state: State<'_, AppState>,
+    relative_path: String,
+) -> Result<String, AppError> {
+    state.workspace.create_directory(&relative_path)
+}
+
+#[tauri::command]
+pub fn delete_entry(state: State<'_, AppState>, relative_path: String) -> Result<(), AppError> {
+    state.workspace.delete_entry(&relative_path)
 }
 
 #[tauri::command]
@@ -448,10 +467,14 @@ pub fn pty_spawn_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: Provider,
+    profile_id: Option<String>,
     cols: u16,
     rows: u16,
 ) -> Result<String, AppError> {
-    if !matches!(provider, Provider::ClaudeTerminal | Provider::Codex) {
+    if !matches!(
+        provider,
+        Provider::ClaudeTerminal | Provider::Antigravity | Provider::Codex
+    ) {
         return Err(AppError::AgentError(format!(
             "Provider {:?} does not use interactive PTY mode",
             provider
@@ -463,11 +486,19 @@ pub fn pty_spawn_provider(
             provider
         ))
     })?;
+    let extra_env = crate::agents::profiles::profile_env(provider, profile_id.as_deref())?;
     let cwd = state.workspace.current_root()?;
     let (on_data, on_exit) = pty_emitters(app);
-    state
-        .pty
-        .spawn_program_session(&bin, &[], cwd, cols, rows, on_data, on_exit)
+    state.pty.spawn_program_session_with_env(
+        &bin,
+        &[],
+        cwd,
+        &extra_env,
+        cols,
+        rows,
+        on_data,
+        on_exit,
+    )
 }
 
 fn pty_emitters(
@@ -728,10 +759,31 @@ pub fn agent_list_providers() -> Vec<ProviderDescriptor> {
 }
 
 #[tauri::command]
+pub fn agent_list_profiles(
+    provider: Provider,
+) -> Result<Vec<crate::agents::profiles::AgentAccountProfile>, AppError> {
+    crate::agents::profiles::list_profiles(provider)
+}
+
+#[tauri::command]
+pub fn agent_create_profile(
+    provider: Provider,
+    label: String,
+) -> Result<crate::agents::profiles::AgentAccountProfile, AppError> {
+    crate::agents::profiles::create_profile(provider, &label)
+}
+
+#[tauri::command]
+pub fn agent_delete_profile(provider: Provider, profile_id: String) -> Result<(), AppError> {
+    crate::agents::profiles::delete_profile(provider, &profile_id)
+}
+
+#[tauri::command]
 pub async fn agent_start_acp_session(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: Provider,
+    profile_id: Option<String>,
 ) -> Result<AgentSessionSummary, AppError> {
     let cwd = state.workspace.current_root()?;
     let agents = Arc::clone(&state.agents);
@@ -739,9 +791,10 @@ pub async fn agent_start_acp_session(
     let app_state = app;
 
     tauri::async_runtime::spawn_blocking(move || {
-        agents.start_acp_session(
+        agents.start_acp_session_with_profile(
             provider,
             &cwd,
+            profile_id.as_deref(),
             move |item| {
                 let _ = app_perm.emit("agent:permission-request", item);
             },
@@ -759,11 +812,15 @@ pub async fn agent_send_prompt(
     state: State<'_, AppState>,
     session_id: String,
     prompt: String,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> Result<AgentPromptResult, AppError> {
     let agents = Arc::clone(&state.agents);
-    tauri::async_runtime::spawn_blocking(move || agents.send_prompt(&session_id, &prompt))
-        .await
-        .map_err(|e| AppError::AgentError(format!("Agent prompt task failed: {e}")))?
+    tauri::async_runtime::spawn_blocking(move || {
+        agents.send_prompt_with_options(&session_id, &prompt, model.as_deref(), effort.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Agent prompt task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -789,6 +846,18 @@ pub fn agent_get_session(
 #[tauri::command]
 pub fn agent_close_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
     state.agents.close_session(&session_id)
+}
+
+#[tauri::command]
+pub async fn agent_set_model(
+    state: State<'_, AppState>,
+    session_id: String,
+    model_id: String,
+) -> Result<(), AppError> {
+    let agents = Arc::clone(&state.agents);
+    tauri::async_runtime::spawn_blocking(move || agents.set_model(&session_id, &model_id))
+        .await
+        .map_err(|e| AppError::AgentError(format!("Agent set_model task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1110,4 +1179,91 @@ pub fn remote_check_reconnect_conflict(
         &latest_remote_content,
         local_draft_dirty,
     )
+}
+
+#[tauri::command]
+pub fn lsp_start_server(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<LspSessionInfo, AppError> {
+    let root = state.workspace.current_root()?;
+    state.lsp.start_server(&server_id, &root)
+}
+
+#[tauri::command]
+pub fn lsp_stop_server(state: State<'_, AppState>, server_id: String) -> Result<(), AppError> {
+    state.lsp.stop_server(&server_id)
+}
+
+#[tauri::command]
+pub fn lsp_notify_document(
+    state: State<'_, AppState>,
+    server_id: String,
+    relative_path: String,
+    language_id: String,
+    version: i64,
+    text: String,
+    is_open: bool,
+) -> Result<(), AppError> {
+    state.lsp.notify_document(
+        &server_id,
+        &relative_path,
+        &language_id,
+        version,
+        &text,
+        is_open,
+    )
+}
+
+#[tauri::command]
+pub fn lsp_get_diagnostics(
+    state: State<'_, AppState>,
+    server_id: String,
+    relative_path: String,
+) -> Result<Vec<LspDiagnostic>, AppError> {
+    state.lsp.get_diagnostics(&server_id, &relative_path)
+}
+
+#[tauri::command]
+pub fn lsp_list_active(state: State<'_, AppState>) -> Vec<LspSessionInfo> {
+    state.lsp.list_active()
+}
+
+#[tauri::command]
+pub fn extensions_list(state: State<'_, AppState>) -> Result<Vec<ExtensionRecord>, AppError> {
+    let root = state.workspace.current_root()?;
+    let enabled = state
+        .enabled_extensions
+        .lock()
+        .map_err(|_| AppError::Io("Extensions lock poisoned".into()))?
+        .clone();
+    discover_extensions(&root, &enabled)
+}
+
+#[tauri::command]
+pub fn extensions_set_enabled(
+    state: State<'_, AppState>,
+    extension_id: String,
+    enabled: bool,
+) -> Result<Vec<ExtensionRecord>, AppError> {
+    let root = state.workspace.current_root()?;
+    {
+        let mut guard = state
+            .enabled_extensions
+            .lock()
+            .map_err(|_| AppError::Io("Extensions lock poisoned".into()))?;
+        if enabled {
+            if !guard.iter().any(|id| id == &extension_id) {
+                guard.push(extension_id);
+            }
+        } else {
+            guard.retain(|id| id != &extension_id);
+        }
+    }
+    let current = state
+        .enabled_extensions
+        .lock()
+        .map_err(|_| AppError::Io("Extensions lock poisoned".into()))?
+        .clone();
+    discover_extensions(&root, &current)
 }

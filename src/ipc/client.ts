@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  AgentAccountProfile,
   AgentPromptResult,
   AgentProviderId,
   AgentSessionDetail,
@@ -12,6 +13,7 @@ import type {
   DiagnosticAttachment,
   DiagnosticSourceKind,
   DirEntry,
+  ExtensionRecord,
   ExternalEditorId,
   ExternalEditorInfo,
   FileContent,
@@ -36,7 +38,9 @@ import type {
   InfraAuditRecord,
   InfraSnapshot,
   LinuxMetricsSnapshot,
+  LspDiagnostic,
   LspServerStatus,
+  LspSessionInfo,
   PendingPermissionItem,
   PermissionDecision,
   PersistedTab,
@@ -98,6 +102,14 @@ export async function writeFile(
     expectedModifiedMs: expectedModifiedMs ?? null,
     force: force ?? null,
   });
+}
+
+export async function createDirectory(relativePath: string): Promise<string> {
+  return invoke<string>('create_directory', { relativePath });
+}
+
+export async function deleteEntry(relativePath: string): Promise<void> {
+  await invoke('delete_entry', { relativePath });
 }
 
 export async function listRecentWorkspaces(): Promise<WorkspaceRecord[]> {
@@ -438,25 +450,62 @@ export async function ptySpawnProvider(
   provider: AgentProviderId,
   cols: number,
   rows: number,
+  profileId?: string | null,
 ): Promise<string> {
-  return invoke<string>('pty_spawn_provider', { provider, cols, rows });
+  return invoke<string>('pty_spawn_provider', {
+    provider,
+    profileId: profileId ?? null,
+    cols,
+    rows,
+  });
 }
 
 export async function agentListProviders(): Promise<ProviderDescriptor[]> {
   return invoke<ProviderDescriptor[]>('agent_list_providers');
 }
 
+export async function agentListProfiles(
+  provider: AgentProviderId,
+): Promise<AgentAccountProfile[]> {
+  return invoke<AgentAccountProfile[]>('agent_list_profiles', { provider });
+}
+
+export async function agentCreateProfile(
+  provider: AgentProviderId,
+  label: string,
+): Promise<AgentAccountProfile> {
+  return invoke<AgentAccountProfile>('agent_create_profile', { provider, label });
+}
+
+export async function agentDeleteProfile(
+  provider: AgentProviderId,
+  profileId: string,
+): Promise<void> {
+  return invoke<void>('agent_delete_profile', { provider, profileId });
+}
+
 export async function agentStartAcpSession(
   provider: AgentProviderId,
+  profileId?: string | null,
 ): Promise<AgentSessionSummary> {
-  return invoke<AgentSessionSummary>('agent_start_acp_session', { provider });
+  return invoke<AgentSessionSummary>('agent_start_acp_session', {
+    provider,
+    profileId: profileId ?? null,
+  });
 }
 
 export async function agentSendPrompt(
   sessionId: string,
   prompt: string,
+  model?: string | null,
+  effort?: string | null,
 ): Promise<AgentPromptResult> {
-  return invoke<AgentPromptResult>('agent_send_prompt', { sessionId, prompt });
+  return invoke<AgentPromptResult>('agent_send_prompt', {
+    sessionId,
+    prompt,
+    model: model ?? null,
+    effort: effort ?? null,
+  });
 }
 
 export async function agentRespondPermission(
@@ -473,6 +522,10 @@ export async function agentGetSession(sessionId: string): Promise<AgentSessionDe
 
 export async function agentCloseSession(sessionId: string): Promise<void> {
   return invoke<void>('agent_close_session', { sessionId });
+}
+
+export async function agentSetModel(sessionId: string, modelId: string): Promise<void> {
+  return invoke<void>('agent_set_model', { sessionId, modelId });
 }
 
 export async function onAgentPermissionRequest(
@@ -658,6 +711,47 @@ export async function remoteCheckReconnectConflict(params: {
   localDraftDirty: boolean;
 }): Promise<RemoteReconnectCheck> {
   return invoke<RemoteReconnectCheck>('remote_check_reconnect_conflict', params);
+}
+
+export async function lspStartServer(serverId: string): Promise<LspSessionInfo> {
+  return invoke<LspSessionInfo>('lsp_start_server', { serverId });
+}
+
+export async function lspStopServer(serverId: string): Promise<void> {
+  return invoke<void>('lsp_stop_server', { serverId });
+}
+
+export async function lspNotifyDocument(params: {
+  serverId: string;
+  relativePath: string;
+  languageId: string;
+  version: number;
+  text: string;
+  isOpen: boolean;
+}): Promise<void> {
+  return invoke<void>('lsp_notify_document', params);
+}
+
+export async function lspGetDiagnostics(
+  serverId: string,
+  relativePath: string,
+): Promise<LspDiagnostic[]> {
+  return invoke<LspDiagnostic[]>('lsp_get_diagnostics', { serverId, relativePath });
+}
+
+export async function lspListActive(): Promise<LspSessionInfo[]> {
+  return invoke<LspSessionInfo[]>('lsp_list_active');
+}
+
+export async function extensionsList(): Promise<ExtensionRecord[]> {
+  return invoke<ExtensionRecord[]>('extensions_list');
+}
+
+export async function extensionsSetEnabled(
+  extensionId: string,
+  enabled: boolean,
+): Promise<ExtensionRecord[]> {
+  return invoke<ExtensionRecord[]>('extensions_set_enabled', { extensionId, enabled });
 }
 
 export async function onPtyData(

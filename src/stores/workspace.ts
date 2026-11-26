@@ -2,6 +2,8 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import {
   clearDirtyBuffer,
+  createDirectory,
+  deleteEntry as ipcDeleteEntry,
   detectExternalEditors,
   formatIpcError,
   getAppSettings,
@@ -77,6 +79,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const openTabs = ref<EditorTab[]>([]);
   const activeTabPath = ref<string | null>(null);
   const diffMode = ref(false);
+  const filePreviewMode = ref(false);
+  const pendingNewFileDir = ref<string | null>(null);
+  const pendingCreateMode = ref<'file' | 'folder'>('file');
   const externalEditors = ref<ExternalEditorInfo[]>([]);
   const errorBanner = ref<string | null>(null);
   const statusMessage = ref('Ready');
@@ -378,6 +383,80 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     };
     if (next && !entriesByDir.value[relativePath]) {
       await loadDirectory(relativePath);
+    }
+  }
+
+  async function createFile(relativePath: string): Promise<boolean> {
+    const clean = relativePath.trim().replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!clean) return false;
+    try {
+      clearError();
+      await writeFile(clean, '');
+      const lastSlash = clean.lastIndexOf('/');
+      const parentDir = lastSlash > 0 ? clean.slice(0, lastSlash) : '';
+      if (parentDir) {
+        expandedDirs.value = {
+          ...expandedDirs.value,
+          [parentDir]: true,
+        };
+      }
+      await loadDirectory(parentDir);
+      await openFile(clean);
+      statusMessage.value = `Created ${clean}`;
+      return true;
+    } catch (err) {
+      setError(err);
+      return false;
+    }
+  }
+
+  async function createFolder(relativePath: string): Promise<boolean> {
+    const clean = relativePath.trim().replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!clean) return false;
+    try {
+      clearError();
+      const created = await createDirectory(clean);
+      const lastSlash = created.lastIndexOf('/');
+      const parentDir = lastSlash > 0 ? created.slice(0, lastSlash) : '';
+      if (parentDir) {
+        expandedDirs.value = {
+          ...expandedDirs.value,
+          [parentDir]: true,
+        };
+      }
+      await loadDirectory(parentDir);
+      expandedDirs.value = {
+        ...expandedDirs.value,
+        [created]: true,
+      };
+      await loadDirectory(created);
+      statusMessage.value = `Created folder ${created}`;
+      return true;
+    } catch (err) {
+      setError(err);
+      return false;
+    }
+  }
+
+  async function deleteEntry(relativePath: string): Promise<boolean> {
+    try {
+      clearError();
+      await ipcDeleteEntry(relativePath);
+      const affectedTabs = openTabs.value.filter(
+        (t) => t.relativePath === relativePath || t.relativePath.startsWith(`${relativePath}/`),
+      );
+      for (const tab of affectedTabs) {
+        await closeTab(tab.relativePath);
+      }
+      const lastSlash = relativePath.lastIndexOf('/');
+      const parentDir = lastSlash > 0 ? relativePath.slice(0, lastSlash) : '';
+      await loadDirectory(parentDir);
+      await refreshGit();
+      statusMessage.value = `Deleted ${relativePath}`;
+      return true;
+    } catch (err) {
+      setError(err);
+      return false;
     }
   }
 
@@ -709,6 +788,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     activeTabPath,
     activeTab,
     diffMode,
+    filePreviewMode,
+    pendingNewFileDir,
+    pendingCreateMode,
     externalEditors,
     errorBanner,
     statusMessage,
@@ -737,6 +819,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     openWorkspacePath,
     loadDirectory,
     toggleDirectory,
+    createFile,
+    createFolder,
+    deleteEntry,
     openFile,
     updateTabContent,
     saveActiveTab,

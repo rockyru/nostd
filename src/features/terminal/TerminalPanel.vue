@@ -27,6 +27,7 @@ interface TerminalTabMeta {
   status: string;
   sshServerId: string | null;
   providerId: AgentProviderId | null;
+  profileId: string | null;
 }
 
 interface TerminalRuntime {
@@ -44,6 +45,7 @@ const props = defineProps<{
   fontSize: number;
   sshLaunchRequest?: SshLaunchRequest | null;
   providerLaunchRequest?: ProviderTerminalLaunchRequest | null;
+  embedded?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -97,7 +99,8 @@ function xtermTheme(mode: ThemeMode) {
     return {
       background: '#FAFAFA',
       foreground: '#0A0A0A',
-      cursor: '#0A0A0A',
+      cursor: '#65A30D',
+      selectionBackground: 'rgba(183, 243, 77, 0.3)',
     };
   }
   return {
@@ -146,7 +149,7 @@ async function startSessionForTab(tabId: string): Promise<void> {
     const sid = tab.sshServerId
       ? await ptySpawnSsh(tab.sshServerId, cols, rows)
       : tab.providerId
-        ? await ptySpawnProvider(tab.providerId, cols, rows)
+        ? await ptySpawnProvider(tab.providerId, cols, rows, tab.profileId)
         : await ptySpawn(cols, rows);
     tab.sessionId = sid;
     tab.status = 'running';
@@ -199,6 +202,7 @@ function bindHostEl(tabId: string, el: HTMLElement | null): void {
 async function createTerminalTab(options?: {
   serverId?: string;
   providerId?: AgentProviderId;
+  profileId?: string | null;
   title: string;
 }): Promise<void> {
   if (!options?.serverId && !props.workspacePath) return;
@@ -242,6 +246,7 @@ async function createTerminalTab(options?: {
       status: 'starting',
       sshServerId: options?.serverId ?? null,
       providerId: options?.providerId ?? null,
+      profileId: options?.profileId ?? null,
     },
   ];
   activeTabId.value = tabId;
@@ -385,6 +390,7 @@ watch(
     if (props.providerLaunchRequest) {
       await createTerminalTab({
         providerId: props.providerLaunchRequest.provider,
+        profileId: props.providerLaunchRequest.profileId ?? null,
         title: props.providerLaunchRequest.title,
       });
     }
@@ -401,14 +407,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-show="visible" class="terminal-panel" :style="{ height: `${panelHeight}px` }">
+  <section
+    v-show="visible"
+    class="terminal-panel"
+    :class="{ embedded }"
+    :style="embedded ? undefined : { height: `${panelHeight}px` }"
+  >
     <div
+      v-if="!embedded"
       class="terminal-resizer"
       title="Drag to resize terminal"
       @mousedown="onResizeMouseDown"
     />
     <div class="terminal-toolbar">
-      <span class="title">TERMINAL</span>
+      <span v-if="!embedded" class="title">TERMINAL</span>
 
       <div class="term-tabs">
         <div
@@ -464,7 +476,7 @@ onBeforeUnmount(() => {
         >
           Clear
         </button>
-        <button type="button" class="tool-btn" @click="emit('close')">Hide</button>
+        <button v-if="!embedded" type="button" class="tool-btn" @click="emit('close')">Hide</button>
       </div>
     </div>
 
@@ -493,6 +505,23 @@ onBeforeUnmount(() => {
   background: var(--bg-canvas);
 }
 
+.terminal-panel.embedded {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  border-top: none;
+}
+
+.terminal-panel.embedded .terminal-toolbar {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.terminal-panel.embedded .actions {
+  margin-left: 0;
+}
+
 .terminal-resizer {
   height: 5px;
   margin-top: -2px;
@@ -513,6 +542,7 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   font-size: 11px;
+  flex-shrink: 0;
 }
 
 .title {
@@ -539,6 +569,8 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .term-tab.active {

@@ -1,11 +1,28 @@
 <script setup lang="ts">
-import { onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import type { ProviderDescriptor } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
+const quickPrompt = ref('');
+
+const canDirectPrompt = computed(() => {
+  if (agents.activeSession) return true;
+  return agents.providers.some((p) => p.transport === 'acp-v1' && p.enabled);
+});
+
+const latestReply = computed(() => {
+  const events = agents.activeDetail?.events ?? [];
+  if (events.length === 0) return null;
+  const last = events[events.length - 1];
+  return {
+    role: last.method,
+    text:
+      typeof last.payload === 'string' ? last.payload : JSON.stringify(last.payload, null, 2),
+  };
+});
 
 onMounted(() => {
   if (agents.providers.length === 0) {
@@ -21,6 +38,20 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
     agents.launchInteractivePtyProvider(desc.provider);
   }
 }
+
+async function onSendDirectPrompt(preset?: string): Promise<void> {
+  const text = (preset ?? quickPrompt.value).trim();
+  if (!text || !workspace.workspace) return;
+  if (!preset) {
+    quickPrompt.value = '';
+  }
+  if (!agents.activeSession) {
+    const acp = agents.providers.find((p) => p.transport === 'acp-v1' && p.enabled);
+    if (!acp) return;
+    await agents.startAcpSession(acp.provider);
+  }
+  await agents.sendPrompt(text);
+}
 </script>
 
 <template>
@@ -35,6 +66,83 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
     <div class="scroll-body">
       <div v-if="agents.error" class="error-box">
         {{ agents.error }}
+      </div>
+
+      <div class="section-label">CENTERED AI VIEW</div>
+      <div class="card">
+        <button
+          type="button"
+          class="primary-btn"
+          @click="agents.showDashboard = true"
+        >
+          {{ agents.showDashboard ? 'AI Chat Open in Center' : 'Open Centered AI Chat' }}
+        </button>
+      </div>
+
+      <div class="section-label">PROMPT BOX (NO TERMINAL NEEDED)</div>
+      <div class="card">
+        <textarea
+          v-model="quickPrompt"
+          class="prompt-input"
+          rows="3"
+          placeholder="Ask the agent about this workspace (Cmd/Ctrl+Enter to send)..."
+          :disabled="!workspace.workspace || !canDirectPrompt || agents.loading"
+          @keydown.meta.enter="onSendDirectPrompt()"
+          @keydown.ctrl.enter="onSendDirectPrompt()"
+        />
+        <div class="meta-row">
+          <button
+            type="button"
+            class="mini-btn"
+            :disabled="!workspace.workspace || !canDirectPrompt || agents.loading"
+            @click="onSendDirectPrompt('Review current git diff and summarize risks.')"
+          >
+            Review Diff
+          </button>
+          <button
+            type="button"
+            class="mini-btn"
+            :disabled="!workspace.workspace || !canDirectPrompt || agents.loading"
+            @click="onSendDirectPrompt('Inspect the repository structure and recent errors.')"
+          >
+            Inspect Repo
+          </button>
+          <button
+            type="button"
+            class="mini-btn primary-mini"
+            :disabled="!workspace.workspace || !canDirectPrompt || agents.loading || !quickPrompt.trim()"
+            @click="onSendDirectPrompt()"
+          >
+            Send
+          </button>
+        </div>
+        <div v-if="latestReply" class="reply-preview">
+          <div class="mono-muted">{{ latestReply.role.toUpperCase() }}</div>
+          <div class="reply-body">{{ latestReply.text }}</div>
+        </div>
+        <div
+          v-for="perm in agents.pendingPermissions"
+          :key="JSON.stringify(perm.requestId)"
+          class="inline-perm"
+        >
+          <span class="hint">Approve {{ perm.toolName }}: {{ perm.title }}</span>
+          <div class="meta-row">
+            <button
+              type="button"
+              class="mini-btn"
+              @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-once')"
+            >
+              Allow
+            </button>
+            <button
+              type="button"
+              class="mini-btn"
+              @click="agents.respondPermission(perm.sessionId, perm.requestId, 'deny')"
+            >
+              Deny
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="section-label">PROVIDERS</div>
@@ -243,5 +351,48 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   font-size: 11px;
   color: var(--danger);
   word-break: break-word;
+}
+
+.prompt-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-family: inherit;
+}
+
+.primary-mini {
+  background: var(--accent-muted);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.reply-preview {
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.reply-body {
+  font-size: 11px;
+  line-height: 1.35;
+  max-height: 120px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.inline-perm {
+  padding-top: 4px;
+  border-top: 1px dashed var(--warn);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 </style>

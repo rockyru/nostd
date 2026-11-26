@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod commands;
 pub mod error;
+pub mod extensions;
 pub mod git;
 pub mod github;
 pub mod handoff;
@@ -17,6 +18,7 @@ use tauri::{Manager, RunEvent};
 use crate::agents::manager::AgentManager;
 use crate::commands::AppState;
 use crate::github::GitHubRequestTracker;
+use crate::runtime::lsp::LspManager;
 use crate::storage::StorageService;
 use crate::terminal::PtyManager;
 use crate::workspace::watcher::WorkspaceWatcher;
@@ -36,6 +38,7 @@ pub fn run() {
             let pty = Arc::new(PtyManager::new());
             let github_tracker = Arc::new(GitHubRequestTracker::new());
             let agents = Arc::new(AgentManager::new());
+            let lsp = Arc::new(LspManager::new());
             let state = AppState {
                 workspace: WorkspaceService::new(),
                 watcher: WorkspaceWatcher::new(),
@@ -44,6 +47,8 @@ pub fn run() {
                 pty,
                 github_tracker,
                 agents,
+                lsp,
+                enabled_extensions: std::sync::Mutex::new(Vec::new()),
             };
 
             app.manage(state);
@@ -55,6 +60,8 @@ pub fn run() {
             commands::list_directory,
             commands::read_file,
             commands::write_file,
+            commands::create_directory,
+            commands::delete_entry,
             commands::list_recent_workspaces,
             commands::set_workspace_pinned,
             commands::remove_recent_workspace,
@@ -105,11 +112,15 @@ pub fn run() {
             commands::github_get_job_logs,
             commands::github_cancel_request,
             commands::agent_list_providers,
+            commands::agent_list_profiles,
+            commands::agent_create_profile,
+            commands::agent_delete_profile,
             commands::agent_start_acp_session,
             commands::agent_send_prompt,
             commands::agent_respond_permission,
             commands::agent_get_session,
             commands::agent_close_session,
+            commands::agent_set_model,
             commands::github_list_workflows,
             commands::github_list_environments,
             commands::github_list_deployments,
@@ -128,6 +139,13 @@ pub fn run() {
             commands::runtime_list_lsp_servers,
             commands::runtime_validate_preview_url,
             commands::remote_check_reconnect_conflict,
+            commands::lsp_start_server,
+            commands::lsp_stop_server,
+            commands::lsp_notify_document,
+            commands::lsp_get_diagnostics,
+            commands::lsp_list_active,
+            commands::extensions_list,
+            commands::extensions_set_enabled,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -139,6 +157,7 @@ pub fn run() {
                 app_state.pty.shutdown_all();
                 app_state.github_tracker.cancel_all();
                 app_state.agents.shutdown_all();
+                app_state.lsp.shutdown_all();
             }
         }
     });

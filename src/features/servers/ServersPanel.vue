@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import type { ServerEnvironment, SshAuthMode } from '../../ipc/types';
 import { useServersStore } from '../../stores/servers';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { requestConfirm } from '../../utils/confirm';
 
 const servers = useServersStore();
 const workspace = useWorkspaceStore();
@@ -51,6 +52,17 @@ async function onCreateProfile(): Promise<void> {
     showForm.value = false;
     await servers.inspectServer(created.id);
   }
+}
+
+async function onRemoveProfile(id: string, profileName: string): Promise<void> {
+  const ok = await requestConfirm({
+    title: 'Remove server profile',
+    message: `Delete SSH server profile "${profileName}"?`,
+    confirmLabel: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
+  await servers.removeProfile(id);
 }
 </script>
 
@@ -126,7 +138,7 @@ async function onCreateProfile(): Promise<void> {
           <button type="button" class="mini-btn" @click="servers.launchSshTerminal(profile.id)">
             SSH Shell
           </button>
-          <button type="button" class="mini-btn danger" @click="servers.removeProfile(profile.id)">
+          <button type="button" class="mini-btn danger" @click="onRemoveProfile(profile.id, profile.name)">
             Delete
           </button>
         </div>

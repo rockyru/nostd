@@ -8,6 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::agents::acp::AcpClient;
+use crate::agents::claude_cli::ClaudeCliClient;
 use crate::agents::protocol::{
     AgentEvent, BillingMode, PermissionDecision, PermissionRequest, Provider, SessionState,
 };
@@ -63,8 +64,30 @@ struct PendingApprovalEntry {
     tx: mpsc::Sender<PermissionDecision>,
 }
 
+#[derive(Clone)]
+enum SessionBackend {
+    Acp(Arc<AcpClient>),
+    ClaudeCli(Arc<ClaudeCliClient>),
+}
+
+impl SessionBackend {
+    fn events_and_stderr(&self) -> (Vec<AgentEvent>, String) {
+        match self {
+            Self::Acp(c) => (c.events(), c.stderr_snapshot().0),
+            Self::ClaudeCli(c) => (c.events(), c.stderr_snapshot().0),
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            Self::Acp(c) => c.shutdown(),
+            Self::ClaudeCli(c) => c.shutdown(),
+        }
+    }
+}
+
 struct ManagedSessionInner {
-    client: Option<Arc<AcpClient>>,
+    backend: Option<SessionBackend>,
     state: SessionState,
     remote_session_id: Option<String>,
     auth_methods: Vec<String>,
@@ -99,8 +122,8 @@ impl ManagedAcpSession {
 
     fn detail(&self) -> AgentSessionDetail {
         let inner = self.inner.lock().expect("session lock");
-        let (events, stderr_preview) = match inner.client.as_ref() {
-            Some(c) => (c.events(), c.stderr_snapshot().0),
+        let (events, stderr_preview) = match inner.backend.as_ref() {
+            Some(b) => b.events_and_stderr(),
             None => (Vec::new(), String::new()),
         };
         AgentSessionDetail {
@@ -147,17 +170,86 @@ impl AgentManager {
         FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
         FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
     {
-        if provider != Provider::Antigravity {
-            return Err(AppError::AgentError(format!(
-                "ACP session is only supported for Antigravity; use interactive PTY for {:?}",
+        self.start_acp_session_with_profile(provider, cwd, None, on_permission, on_state)
+    }
+
+    pub fn start_acp_session_with_profile<FPerm, FState>(
+        &self,
+        provider: Provider,
+        cwd: &Path,
+        profile_id: Option<&str>,
+        on_permission: FPerm,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
+        let extra_env = super::profiles::profile_env(provider, profile_id)?;
+        match provider {
+            Provider::Antigravity => {
+                let binary = resolve_provider_binary(provider).ok_or_else(|| {
+                    AppError::NotFound(
+                        "Antigravity (`agy`) CLI not found in allowlisted paths".into(),
+                    )
+                })?;
+                let args = vec!["acp".to_string(), "--stdio".to_string()];
+                self.start_acp_with_program_and_env(
+                    provider,
+                    &binary,
+                    &args,
+                    cwd,
+                    &extra_env,
+                    on_permission,
+                    on_state,
+                )
+            }
+            Provider::ClaudeTerminal => {
+                self.start_claude_cli_session_with_env(cwd, extra_env, on_state)
+            }
+            _ => Err(AppError::AgentError(format!(
+                "Prompt session is only supported for Antigravity and Claude Code; use interactive PTY for {:?}",
                 provider
-            )));
+            ))),
         }
-        let binary = resolve_provider_binary(provider).ok_or_else(|| {
-            AppError::NotFound("Antigravity (`agy`) CLI not found in allowlisted paths".into())
+    }
+
+    fn start_claude_cli_session_with_env<FState>(
+        &self,
+        cwd: &Path,
+        extra_env: Vec<(String, String)>,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
+        let binary = resolve_provider_binary(Provider::ClaudeTerminal).ok_or_else(|| {
+            AppError::NotFound("Claude Code (`claude`) CLI not found in allowlisted paths".into())
         })?;
-        let args = vec!["acp".to_string(), "--stdio".to_string()];
-        self.start_acp_with_program(provider, &binary, &args, cwd, on_permission, on_state)
+        let client = Arc::new(ClaudeCliClient::new_with_env(&binary, cwd, extra_env)?);
+        let session_id = Uuid::new_v4().to_string();
+        let remote_id = client.claude_session_id().to_string();
+        let session = Arc::new(ManagedAcpSession {
+            id: session_id.clone(),
+            provider: Provider::ClaudeTerminal,
+            billing_mode: BillingMode::Subscription,
+            inner: Mutex::new(ManagedSessionInner {
+                backend: Some(SessionBackend::ClaudeCli(client)),
+                state: SessionState::Ready,
+                remote_session_id: Some(remote_id),
+                auth_methods: vec!["claude-cli".to_string()],
+                agent_name: Some("Claude Code".to_string()),
+                agent_version: None,
+                last_error: None,
+                pending_permissions: Vec::new(),
+            }),
+        });
+        let summary = session.summary();
+        if let Ok(mut map) = self.sessions.lock() {
+            map.insert(session_id, session);
+        }
+        on_state(summary.clone());
+        Ok(summary)
     }
 
     pub fn start_acp_with_program<FPerm, FState>(
@@ -173,13 +265,39 @@ impl AgentManager {
         FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
         FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
     {
+        self.start_acp_with_program_and_env(
+            provider,
+            program,
+            args,
+            cwd,
+            &[],
+            on_permission,
+            on_state,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_acp_with_program_and_env<FPerm, FState>(
+        &self,
+        provider: Provider,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        extra_env: &[(String, String)],
+        on_permission: FPerm,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
         let session_id = Uuid::new_v4().to_string();
         let session = Arc::new(ManagedAcpSession {
             id: session_id.clone(),
             provider,
             billing_mode: BillingMode::Subscription,
             inner: Mutex::new(ManagedSessionInner {
-                client: None,
+                backend: None,
                 state: SessionState::Starting,
                 remote_session_id: None,
                 auth_methods: Vec::new(),
@@ -195,10 +313,11 @@ impl AgentManager {
         let on_state = Arc::new(on_state);
         let on_state_perm = Arc::clone(&on_state);
 
-        let client = AcpClient::spawn(
+        let client = AcpClient::spawn_with_env(
             program,
             args,
             cwd,
+            extra_env,
             Box::new(move |req: &PermissionRequest| {
                 let (tx, rx) = mpsc::channel();
                 let item = PendingPermissionItem {
@@ -281,7 +400,7 @@ impl AgentManager {
 
         {
             let mut inner = session.inner.lock().expect("session lock");
-            inner.client = Some(Arc::new(client));
+            inner.backend = Some(SessionBackend::Acp(Arc::new(client)));
             inner.state = state;
             inner.remote_session_id = remote_session_id;
             inner.auth_methods = auth_methods;
@@ -298,9 +417,42 @@ impl AgentManager {
         Ok(summary)
     }
 
-    pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<AgentPromptResult, AppError> {
+    pub fn set_model(&self, session_id: &str, model_id: &str) -> Result<(), AppError> {
         let session = self.get_arc(session_id)?;
-        let (client, remote_id) = {
+        let (backend, remote_id) = {
+            let inner = session
+                .inner
+                .lock()
+                .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+            let Some(remote_id) = inner.remote_session_id.clone() else {
+                return Err(AppError::AgentError(
+                    "No active remote agent session".into(),
+                ));
+            };
+            let Some(backend) = inner.backend.clone() else {
+                return Err(AppError::AgentError("Agent client is closed".into()));
+            };
+            (backend, remote_id)
+        };
+        if let SessionBackend::Acp(client) = backend {
+            client.set_model(&remote_id, model_id, ACP_INIT_TIMEOUT)?;
+        }
+        Ok(())
+    }
+
+    pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<AgentPromptResult, AppError> {
+        self.send_prompt_with_options(session_id, text, None, None)
+    }
+
+    pub fn send_prompt_with_options(
+        &self,
+        session_id: &str,
+        text: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<AgentPromptResult, AppError> {
+        let session = self.get_arc(session_id)?;
+        let (backend, remote_id) = {
             let mut inner = session
                 .inner
                 .lock()
@@ -313,18 +465,23 @@ impl AgentManager {
             }
             let Some(remote_id) = inner.remote_session_id.clone() else {
                 return Err(AppError::AgentError(
-                    "No active remote ACP session; restart session after authenticating".into(),
+                    "No active remote agent session; restart session after authenticating".into(),
                 ));
             };
-            let Some(client) = inner.client.clone() else {
-                return Err(AppError::AgentError("ACP client is closed".into()));
+            let Some(backend) = inner.backend.clone() else {
+                return Err(AppError::AgentError("Agent client is closed".into()));
             };
             inner.state = SessionState::Running;
             inner.last_error = None;
-            (client, remote_id)
+            (backend, remote_id)
         };
 
-        let prompt_res = client.prompt(&remote_id, text, ACP_PROMPT_TIMEOUT);
+        let prompt_res = match &backend {
+            SessionBackend::Acp(client) => client.prompt(&remote_id, text, ACP_PROMPT_TIMEOUT),
+            SessionBackend::ClaudeCli(client) => {
+                client.prompt(text, model, effort, ACP_PROMPT_TIMEOUT)
+            }
+        };
         let mut inner = session
             .inner
             .lock()
@@ -411,8 +568,8 @@ impl AgentManager {
         for entry in inner.pending_permissions.drain(..) {
             let _ = entry.tx.send(PermissionDecision::Deny);
         }
-        if let Some(client) = inner.client.take() {
-            client.shutdown();
+        if let Some(backend) = inner.backend.take() {
+            backend.shutdown();
         }
         inner.state = SessionState::Closed;
         Ok(())
@@ -433,8 +590,8 @@ impl AgentManager {
                 for entry in inner.pending_permissions.drain(..) {
                     let _ = entry.tx.send(PermissionDecision::Deny);
                 }
-                if let Some(client) = inner.client.take() {
-                    client.shutdown();
+                if let Some(backend) = inner.backend.take() {
+                    backend.shutdown();
                 }
                 inner.state = SessionState::Closed;
             }

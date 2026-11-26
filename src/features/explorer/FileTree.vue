@@ -1,16 +1,105 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue';
+import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import FileTreeNode from './FileTreeNode.vue';
 
 const store = useWorkspaceStore();
+const agents = useAgentsStore();
+const showCreateInput = ref(false);
+const createMode = ref<'file' | 'folder'>('file');
+const createPath = ref('');
+const createInputRef = ref<HTMLInputElement | null>(null);
+
+watch(
+  () => store.pendingNewFileDir,
+  (prefix) => {
+    if (prefix !== null) {
+      createMode.value = store.pendingCreateMode;
+      showCreateInput.value = true;
+      createPath.value = prefix;
+      store.pendingNewFileDir = null;
+      void nextTick(() => {
+        createInputRef.value?.focus();
+      });
+    }
+  },
+);
+
+function openCreatePrompt(mode: 'file' | 'folder'): void {
+  createMode.value = mode;
+  showCreateInput.value = true;
+  createPath.value = '';
+  void nextTick(() => {
+    createInputRef.value?.focus();
+  });
+}
+
+function cancelCreate(): void {
+  showCreateInput.value = false;
+  createPath.value = '';
+}
+
+async function submitCreate(): Promise<void> {
+  const target = createPath.value.trim();
+  if (!target) {
+    cancelCreate();
+    return;
+  }
+  const ok =
+    createMode.value === 'folder'
+      ? await store.createFolder(target)
+      : await store.createFile(target);
+  if (ok) {
+    const wasFile = createMode.value === 'file';
+    cancelCreate();
+    if (wasFile && !agents.splitEditor) {
+      agents.showDashboard = false;
+    }
+  }
+}
 </script>
 
 <template>
   <aside class="explorer">
     <div class="explorer-header">
       <span>EXPLORER</span>
-      <span v-if="store.workspace" class="ws-name">{{ store.workspace.name }}</span>
+      <div class="header-right">
+        <span v-if="store.workspace" class="ws-name">{{ store.workspace.name }}</span>
+        <button
+          v-if="store.workspace"
+          type="button"
+          class="new-btn"
+          title="New File in Project"
+          @click="openCreatePrompt('file')"
+        >
+          + File
+        </button>
+        <button
+          v-if="store.workspace"
+          type="button"
+          class="new-btn"
+          title="New Folder in Project"
+          @click="openCreatePrompt('folder')"
+        >
+          + Dir
+        </button>
+      </div>
     </div>
+
+    <form v-if="showCreateInput" class="new-file-form" @submit.prevent="submitCreate">
+      <input
+        ref="createInputRef"
+        v-model="createPath"
+        type="text"
+        class="new-file-input"
+        :placeholder="createMode === 'folder' ? 'e.g. src/components' : 'e.g. src/notes.md'"
+        @keydown.esc="cancelCreate"
+      />
+      <button type="submit" class="new-file-ok" title="Create">✓</button>
+      <button type="button" class="new-file-cancel" title="Cancel" @click="cancelCreate">×</button>
+    </form>
+
     <div class="explorer-list">
       <div v-if="!store.workspace" class="empty">Open a workspace folder to browse files.</div>
       <FileTreeNode
@@ -38,6 +127,7 @@ const store = useWorkspaceStore();
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: 11px;
@@ -46,13 +136,73 @@ const store = useWorkspaceStore();
   color: var(--text-muted);
 }
 
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
 .ws-name {
   color: var(--text-secondary);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 130px;
+  max-width: 68px;
+}
+
+.new-btn {
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 10px;
+  padding: 2px 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.new-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.new-file-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.new-file-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  padding: 3px 6px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+.new-file-ok,
+.new-file-cancel {
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  padding: 2px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.new-file-ok:hover,
+.new-file-cancel:hover {
+  background: var(--bg-hover);
 }
 
 .explorer-list {
