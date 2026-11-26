@@ -1,20 +1,45 @@
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import {
+  clearDirtyBuffer,
   detectExternalEditors,
   formatIpcError,
+  getAppSettings,
+  gitBranches,
+  gitFileDiff,
+  gitStatus,
+  gitWorktreeCreate,
+  gitWorktreeRemove,
+  gitWorktrees,
   listDirectory,
+  listRecentWorkspaces,
+  loadWorkspaceSession,
   openInExternalEditor as ipcOpenInExternalEditor,
   openWorkspace as ipcOpenWorkspace,
   pickWorkspaceFolder,
   readFile,
+  removeRecentWorkspace,
+  saveDirtyBuffer,
+  saveOpenTabs,
+  searchWorkspace,
+  setWorkspacePinned,
+  updateAppSettings,
   writeFile,
 } from '../ipc/client';
 import type {
+  AppSettings,
   DirEntry,
   ExternalEditorId,
   ExternalEditorInfo,
+  GitBranchInfo,
+  GitStatusSummary,
+  GitWorktreeInfo,
+  PersistedTab,
+  SearchMatch,
+  SidebarPanelId,
+  WorkspaceFsEventPayload,
   WorkspaceInfo,
+  WorkspaceRecord,
 } from '../ipc/types';
 import { detectLanguage } from '../features/editor/monacoWorkers';
 
@@ -25,10 +50,28 @@ export interface EditorTab {
   savedContent: string;
   language: string;
   dirty: boolean;
+  modifiedMs: number | null;
+  recoveredFromBackup: boolean;
+  externalChangeDetected: boolean;
+  diffOriginalContent: string | null;
+  diffLabel: string | null;
 }
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'dark',
+  editorFontSize: 13,
+  terminalFontSize: 12,
+  showTerminal: true,
+  sidebarPanel: 'explorer',
+  lastWorkspacePath: null,
+};
 
 export const useWorkspaceStore = defineStore('workspace', () => {
   const workspace = ref<WorkspaceInfo | null>(null);
+  const workspaceId = ref<string | null>(null);
+  const recentWorkspaces = ref<WorkspaceRecord[]>([]);
+  const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
+
   const entriesByDir = ref<Record<string, DirEntry[]>>({});
   const expandedDirs = ref<Record<string, boolean>>({});
   const openTabs = ref<EditorTab[]>([]);
@@ -38,10 +81,32 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const errorBanner = ref<string | null>(null);
   const statusMessage = ref('Ready');
   const cursorPosition = ref({ line: 1, column: 1 });
+  const revealLine = ref<number | null>(null);
+  const revealSeq = ref(0);
+
+  const searchQuery = ref('');
+  const searchCaseSensitive = ref(false);
+  const searchResults = ref<SearchMatch[]>([]);
+  const searchTruncated = ref(false);
+  const searchEngine = ref<string>('');
+  const searchLoading = ref(false);
+
+  const gitSummary = ref<GitStatusSummary | null>(null);
+  const gitBranchList = ref<GitBranchInfo[]>([]);
+  const gitWorktreeList = ref<GitWorktreeInfo[]>([]);
+  const gitLoading = ref(false);
+
+  const dirtyTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const activeTab = computed(
     () => openTabs.value.find((t) => t.relativePath === activeTabPath.value) ?? null,
   );
+
+  function applyTheme(theme: AppSettings['theme']): void {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.theme = theme;
+    }
+  }
 
   function clearError(): void {
     errorBanner.value = null;
@@ -51,11 +116,107 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     errorBanner.value = formatIpcError(err);
   }
 
+  function clearDirtyTimers(): void {
+    for (const timer of dirtyTimers.values()) {
+      clearTimeout(timer);
+    }
+    dirtyTimers.clear();
+  }
+
   async function refreshExternalEditors(): Promise<void> {
     try {
       externalEditors.value = await detectExternalEditors();
     } catch (err) {
       setError(err);
+    }
+  }
+
+  async function refreshRecentWorkspaces(): Promise<void> {
+    try {
+      recentWorkspaces.value = await listRecentWorkspaces();
+    } catch {
+      // Non-fatal in test/headless contexts
+    }
+  }
+
+  async function initApp(): Promise<void> {
+    await refreshExternalEditors();
+    try {
+      const loaded = await getAppSettings();
+      settings.value = loaded;
+      applyTheme(loaded.theme);
+    } catch {
+      applyTheme(settings.value.theme);
+    }
+    await refreshRecentWorkspaces();
+
+    const lastPath = settings.value.lastWorkspacePath;
+    if (lastPath) {
+      try {
+        await openWorkspacePath(lastPath);
+      } catch {
+        // Ignore stale lastWorkspacePath on startup
+        errorBanner.value = null;
+      }
+    }
+  }
+
+  async function updateSettings(patch: Partial<AppSettings>): Promise<void> {
+    const next: AppSettings = {
+      ...settings.value,
+      ...patch,
+    };
+    settings.value = next;
+    applyTheme(next.theme);
+    try {
+      const saved = await updateAppSettings(next);
+      settings.value = saved;
+      applyTheme(saved.theme);
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  function setSidebarPanel(panel: SidebarPanelId): void {
+    void updateSettings({ sidebarPanel: panel });
+    if (panel === 'git' && workspace.value) {
+      void refreshGit();
+    }
+  }
+
+  async function pinWorkspace(id: string, pinned: boolean): Promise<void> {
+    try {
+      clearError();
+      await setWorkspacePinned(id, pinned);
+      await refreshRecentWorkspaces();
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  async function forgetWorkspace(id: string): Promise<void> {
+    try {
+      clearError();
+      await removeRecentWorkspace(id);
+      await refreshRecentWorkspaces();
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  async function persistTabsNow(): Promise<void> {
+    if (!workspaceId.value) return;
+    const payload: PersistedTab[] = openTabs.value.map((tab, idx) => ({
+      relativePath: tab.relativePath,
+      tabOrder: idx,
+      cursorLine: tab.relativePath === activeTabPath.value ? cursorPosition.value.line : 1,
+      cursorCol: tab.relativePath === activeTabPath.value ? cursorPosition.value.column : 1,
+      isActive: tab.relativePath === activeTabPath.value,
+    }));
+    try {
+      await saveOpenTabs(workspaceId.value, payload);
+    } catch {
+      // Non-fatal background session persistence
     }
   }
 
@@ -74,15 +235,114 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   async function openWorkspacePath(path: string): Promise<void> {
     try {
       clearError();
+      clearDirtyTimers();
+
       const info = await ipcOpenWorkspace(path);
       workspace.value = info;
+      settings.value.lastWorkspacePath = info.canonicalPath;
       entriesByDir.value = {};
       expandedDirs.value = {};
       openTabs.value = [];
       activeTabPath.value = null;
       diffMode.value = false;
+      searchResults.value = [];
+      searchTruncated.value = false;
+      gitSummary.value = null;
+      gitBranchList.value = [];
+      gitWorktreeList.value = [];
+
       await loadDirectory('');
-      statusMessage.value = `Opened ${info.name}`;
+      await refreshRecentWorkspaces();
+
+      let recoveredCount = 0;
+      let session = null;
+      try {
+        session = await loadWorkspaceSession(info.canonicalPath);
+      } catch {
+        session = null;
+      }
+
+      if (session) {
+        workspaceId.value = session.workspace.id;
+        const dirtyMap = new Map(session.dirtyBuffers.map((b) => [b.relativePath, b]));
+        const restoredTabs: EditorTab[] = [];
+        let desiredActive: string | null = null;
+
+        for (const ptab of session.tabs) {
+          try {
+            const diskFile = await readFile(ptab.relativePath);
+            const dirtyEntry = dirtyMap.get(ptab.relativePath);
+            const name = diskFile.relativePath.split('/').pop() ?? diskFile.relativePath;
+            const recovered = dirtyEntry !== undefined && dirtyEntry.content !== diskFile.content;
+            if (recovered) {
+              recoveredCount += 1;
+            }
+            restoredTabs.push({
+              relativePath: diskFile.relativePath,
+              name,
+              content: recovered ? dirtyEntry.content : diskFile.content,
+              savedContent: diskFile.content,
+              language: detectLanguage(diskFile.relativePath),
+              dirty: recovered,
+              modifiedMs: diskFile.modifiedMs,
+              recoveredFromBackup: recovered,
+              externalChangeDetected:
+                recovered &&
+                dirtyEntry?.baseModifiedMs !== null &&
+                dirtyEntry?.baseModifiedMs !== undefined &&
+                diskFile.modifiedMs !== dirtyEntry.baseModifiedMs,
+              diffOriginalContent: null,
+              diffLabel: null,
+            });
+            if (ptab.isActive) {
+              desiredActive = diskFile.relativePath;
+            }
+          } catch {
+            // Skip files removed or unreadable since previous session
+          }
+        }
+
+        // Recover any dirty buffers that were not in editor_tabs yet
+        for (const buf of session.dirtyBuffers) {
+          if (restoredTabs.some((t) => t.relativePath === buf.relativePath)) {
+            continue;
+          }
+          try {
+            const diskFile = await readFile(buf.relativePath);
+            if (buf.content === diskFile.content) continue;
+            recoveredCount += 1;
+            const name = diskFile.relativePath.split('/').pop() ?? diskFile.relativePath;
+            restoredTabs.push({
+              relativePath: diskFile.relativePath,
+              name,
+              content: buf.content,
+              savedContent: diskFile.content,
+              language: detectLanguage(diskFile.relativePath),
+              dirty: true,
+              modifiedMs: diskFile.modifiedMs,
+              recoveredFromBackup: true,
+              externalChangeDetected:
+                buf.baseModifiedMs !== null && diskFile.modifiedMs !== buf.baseModifiedMs,
+              diffOriginalContent: null,
+              diffLabel: null,
+            });
+          } catch {
+            // Skip deleted files
+          }
+        }
+
+        openTabs.value = restoredTabs;
+        activeTabPath.value = desiredActive ?? restoredTabs[0]?.relativePath ?? null;
+      } else {
+        workspaceId.value = null;
+      }
+
+      void refreshGit();
+
+      statusMessage.value =
+        recoveredCount > 0
+          ? `Opened ${info.name} (recovered ${recoveredCount} unsaved buffer${recoveredCount > 1 ? 's' : ''})`
+          : `Opened ${info.name}`;
     } catch (err) {
       setError(err);
     }
@@ -112,10 +372,15 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
-  async function openFile(relativePath: string): Promise<void> {
+  async function openFile(relativePath: string, line?: number): Promise<void> {
     const existing = openTabs.value.find((t) => t.relativePath === relativePath);
     if (existing) {
       activeTabPath.value = existing.relativePath;
+      if (line !== undefined) {
+        revealLine.value = line;
+        revealSeq.value += 1;
+      }
+      void persistTabsNow();
       return;
     }
 
@@ -130,13 +395,45 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         savedContent: file.content,
         language: detectLanguage(file.relativePath),
         dirty: false,
+        modifiedMs: file.modifiedMs,
+        recoveredFromBackup: false,
+        externalChangeDetected: false,
+        diffOriginalContent: null,
+        diffLabel: null,
       };
       openTabs.value = [...openTabs.value, tab];
       activeTabPath.value = tab.relativePath;
+      if (line !== undefined) {
+        revealLine.value = line;
+        revealSeq.value += 1;
+      }
       statusMessage.value = `Loaded ${tab.relativePath}`;
+      void persistTabsNow();
     } catch (err) {
       setError(err);
     }
+  }
+
+  function scheduleDirtyPersist(tab: EditorTab): void {
+    if (!workspaceId.value) return;
+    const key = tab.relativePath;
+    const prev = dirtyTimers.get(key);
+    if (prev) clearTimeout(prev);
+
+    if (!tab.dirty) {
+      dirtyTimers.delete(key);
+      void clearDirtyBuffer(workspaceId.value, key).catch(() => {});
+      return;
+    }
+
+    const wsId = workspaceId.value;
+    const snapshot = tab.content;
+    const baseMs = tab.modifiedMs;
+    const timer = setTimeout(() => {
+      dirtyTimers.delete(key);
+      void saveDirtyBuffer(wsId, key, snapshot, baseMs).catch(() => {});
+    }, 300);
+    dirtyTimers.set(key, timer);
   }
 
   function updateTabContent(relativePath: string, content: string): void {
@@ -144,23 +441,119 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (!target) return;
     target.content = content;
     target.dirty = content !== target.savedContent;
+    if (!target.dirty) {
+      target.recoveredFromBackup = false;
+    }
+    scheduleDirtyPersist(target);
   }
 
-  async function saveActiveTab(): Promise<boolean> {
+  async function saveActiveTab(force = false): Promise<boolean> {
     const tab = activeTab.value;
     if (!tab) return false;
 
     try {
       clearError();
-      const result = await writeFile(tab.relativePath, tab.content);
+      const result = await writeFile(
+        tab.relativePath,
+        tab.content,
+        tab.modifiedMs,
+        force,
+      );
       tab.savedContent = tab.content;
       tab.dirty = false;
+      tab.modifiedMs = result.modifiedMs;
+      tab.recoveredFromBackup = false;
+      tab.externalChangeDetected = false;
+      tab.diffOriginalContent = null;
+      tab.diffLabel = null;
+
+      const pendingTimer = dirtyTimers.get(tab.relativePath);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        dirtyTimers.delete(tab.relativePath);
+      }
+      if (workspaceId.value) {
+        void clearDirtyBuffer(workspaceId.value, tab.relativePath).catch(() => {});
+      }
+
       statusMessage.value = `Saved ${result.relativePath} (${result.sizeBytes} B)`;
+      void refreshGit();
       return true;
     } catch (err) {
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        (err as { code?: string }).code === 'FILE_CONFLICT'
+      ) {
+        tab.externalChangeDetected = true;
+      }
       setError(err);
       return false;
     }
+  }
+
+  async function reloadTabFromDisk(relativePath: string): Promise<void> {
+    const target = openTabs.value.find((t) => t.relativePath === relativePath);
+    if (!target) return;
+    try {
+      clearError();
+      const fresh = await readFile(relativePath);
+      target.content = fresh.content;
+      target.savedContent = fresh.content;
+      target.dirty = false;
+      target.modifiedMs = fresh.modifiedMs;
+      target.recoveredFromBackup = false;
+      target.externalChangeDetected = false;
+      if (workspaceId.value) {
+        void clearDirtyBuffer(workspaceId.value, relativePath).catch(() => {});
+      }
+      statusMessage.value = `Reloaded ${relativePath} from disk`;
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  async function handleFsChanged(payload: WorkspaceFsEventPayload): Promise<void> {
+    if (!workspace.value) return;
+
+    const dirsToRefresh = new Set<string>(['']);
+    for (const rel of payload.paths) {
+      const idx = rel.lastIndexOf('/');
+      const parent = idx === -1 ? '' : rel.slice(0, idx);
+      if (entriesByDir.value[parent] !== undefined) {
+        dirsToRefresh.add(parent);
+      }
+
+      const openTab = openTabs.value.find((t) => t.relativePath === rel);
+      if (!openTab) continue;
+
+      try {
+        const fresh = await readFile(rel);
+        if (fresh.content === openTab.savedContent && fresh.modifiedMs === openTab.modifiedMs) {
+          continue;
+        }
+        if (openTab.dirty) {
+          openTab.externalChangeDetected = true;
+        } else {
+          openTab.content = fresh.content;
+          openTab.savedContent = fresh.content;
+          openTab.modifiedMs = fresh.modifiedMs;
+          openTab.externalChangeDetected = false;
+        }
+      } catch {
+        if (openTab.dirty) {
+          openTab.externalChangeDetected = true;
+        }
+      }
+    }
+
+    for (const dir of dirsToRefresh) {
+      if (entriesByDir.value[dir] !== undefined) {
+        void loadDirectory(dir);
+      }
+    }
+    void refreshGit();
   }
 
   function closeTab(relativePath: string): void {
@@ -174,18 +567,115 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? null;
       activeTabPath.value = fallback ? fallback.relativePath : null;
     }
+    void persistTabsNow();
   }
 
   function setActiveTab(relativePath: string): void {
     activeTabPath.value = relativePath;
+    void persistTabsNow();
   }
 
   function toggleDiffMode(): void {
     diffMode.value = !diffMode.value;
+    if (!diffMode.value && activeTab.value) {
+      activeTab.value.diffOriginalContent = null;
+      activeTab.value.diffLabel = null;
+    }
   }
 
   function setCursorPosition(line: number, column: number): void {
     cursorPosition.value = { line, column };
+  }
+
+  async function runSearch(query?: string): Promise<void> {
+    if (!workspace.value) return;
+    if (query !== undefined) {
+      searchQuery.value = query;
+    }
+    try {
+      clearError();
+      searchLoading.value = true;
+      const res = await searchWorkspace(searchQuery.value, searchCaseSensitive.value, 150);
+      searchResults.value = res.matches;
+      searchTruncated.value = res.truncated;
+      searchEngine.value = res.engine;
+    } catch (err) {
+      setError(err);
+    } finally {
+      searchLoading.value = false;
+    }
+  }
+
+  async function openSearchMatch(match: SearchMatch): Promise<void> {
+    await openFile(match.relativePath, match.lineNumber);
+  }
+
+  async function refreshGit(): Promise<void> {
+    if (!workspace.value) return;
+    try {
+      gitLoading.value = true;
+      const summary = await gitStatus();
+      gitSummary.value = summary;
+      if (summary.isRepo) {
+        const [branches, worktrees] = await Promise.all([gitBranches(), gitWorktrees()]);
+        gitBranchList.value = branches;
+        gitWorktreeList.value = worktrees;
+      } else {
+        gitBranchList.value = [];
+        gitWorktreeList.value = [];
+      }
+    } catch (err) {
+      setError(err);
+    } finally {
+      gitLoading.value = false;
+    }
+  }
+
+  async function openGitDiff(relativePath: string, staged: boolean): Promise<void> {
+    try {
+      clearError();
+      const diff = await gitFileDiff(relativePath, staged);
+      await openFile(relativePath);
+      const tab = openTabs.value.find((t) => t.relativePath === relativePath);
+      if (tab) {
+        tab.diffOriginalContent = diff.originalContent;
+        tab.diffLabel = staged ? 'HEAD vs Staged' : 'Index vs Working Tree';
+      }
+      diffMode.value = true;
+      statusMessage.value = `Diff: ${relativePath} (${staged ? 'staged' : 'working tree'})`;
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  async function createWorktree(
+    branchName: string,
+    createBranch: boolean,
+    baseRef?: string,
+  ): Promise<GitWorktreeInfo | null> {
+    try {
+      clearError();
+      const created = await gitWorktreeCreate(branchName, createBranch, baseRef);
+      await refreshGit();
+      statusMessage.value = `Created worktree at ${created.path}`;
+      return created;
+    } catch (err) {
+      setError(err);
+      return null;
+    }
+  }
+
+  async function removeWorktree(worktreePath: string): Promise<boolean> {
+    try {
+      clearError();
+      await gitWorktreeRemove(worktreePath);
+      await refreshGit();
+      statusMessage.value = `Removed worktree ${worktreePath}`;
+      return true;
+    } catch (err) {
+      setError(err);
+      return false;
+    }
   }
 
   async function openInExternalEditor(editorId: ExternalEditorId): Promise<void> {
@@ -201,6 +691,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   return {
     workspace,
+    workspaceId,
+    recentWorkspaces,
+    settings,
     entriesByDir,
     expandedDirs,
     openTabs,
@@ -211,8 +704,26 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     errorBanner,
     statusMessage,
     cursorPosition,
+    revealLine,
+    revealSeq,
+    searchQuery,
+    searchCaseSensitive,
+    searchResults,
+    searchTruncated,
+    searchEngine,
+    searchLoading,
+    gitSummary,
+    gitBranchList,
+    gitWorktreeList,
+    gitLoading,
     clearError,
+    initApp,
+    updateSettings,
+    setSidebarPanel,
     refreshExternalEditors,
+    refreshRecentWorkspaces,
+    pinWorkspace,
+    forgetWorkspace,
     openWorkspaceFolderDialog,
     openWorkspacePath,
     loadDirectory,
@@ -220,10 +731,18 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     openFile,
     updateTabContent,
     saveActiveTab,
+    reloadTabFromDisk,
+    handleFsChanged,
     closeTab,
     setActiveTab,
     toggleDiffMode,
     setCursorPosition,
+    runSearch,
+    openSearchMatch,
+    refreshGit,
+    openGitDiff,
+    createWorktree,
+    removeWorktree,
     openInExternalEditor,
   };
 });

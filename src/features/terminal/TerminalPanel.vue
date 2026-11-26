@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { UnlistenFn } from '@tauri-apps/api/event';
+import type { ThemeMode } from '../../ipc/types';
 import {
   formatIpcError,
   onPtyData,
@@ -15,9 +16,26 @@ import {
   ptyWrite,
 } from '../../ipc/client';
 
+interface TerminalTabMeta {
+  id: string;
+  title: string;
+  sessionId: string | null;
+  status: string;
+}
+
+interface TerminalRuntime {
+  term: Terminal;
+  fit: FitAddon;
+  hostEl: HTMLElement | null;
+  resizeObserver: ResizeObserver | null;
+  resizeTimer: number | null;
+}
+
 const props = defineProps<{
   workspacePath: string | null;
   visible: boolean;
+  theme: ThemeMode;
+  fontSize: number;
 }>();
 
 const emit = defineEmits<{
@@ -25,130 +43,248 @@ const emit = defineEmits<{
   (e: 'state-change', label: string): void;
 }>();
 
-const hostEl = shallowRef<HTMLElement | null>(null);
-const terminal = shallowRef<Terminal | null>(null);
-const fitAddon = shallowRef<FitAddon | null>(null);
-const sessionId = ref<string | null>(null);
+const tabs = ref<TerminalTabMeta[]>([]);
+const activeTabId = ref<string | null>(null);
 
+// Keep xterm.js Terminal / FitAddon instances outside Vue's reactive proxy graph.
+const runtimes = new Map<string, TerminalRuntime>();
+let nextTabSeq = 0;
 let unlistenData: UnlistenFn | null = null;
 let unlistenExit: UnlistenFn | null = null;
-let resizeObserver: ResizeObserver | null = null;
-let resizeTimer: number | null = null;
 
-async function closeActiveSession(): Promise<void> {
-  if (!sessionId.value) return;
-  const sid = sessionId.value;
-  sessionId.value = null;
-  emit('state-change', 'closed');
+const activeTab = computed(
+  () => tabs.value.find((t) => t.id === activeTabId.value) ?? null,
+);
+
+function xtermTheme(mode: ThemeMode) {
+  if (mode === 'light') {
+    return {
+      background: '#FAFAFA',
+      foreground: '#0A0A0A',
+      cursor: '#0A0A0A',
+    };
+  }
+  return {
+    background: '#0A0A0A',
+    foreground: '#FAFAFA',
+    cursor: '#B7F34D',
+  };
+}
+
+function emitSummaryState(): void {
+  const runningCount = tabs.value.filter((t) => t.sessionId !== null).length;
+  if (runningCount > 0) {
+    emit('state-change', runningCount === 1 ? 'running (1)' : `running (${runningCount})`);
+  } else if (tabs.value.length > 0) {
+    emit('state-change', activeTab.value?.status ?? 'idle');
+  } else {
+    emit('state-change', 'idle');
+  }
+}
+
+async function closeSessionForTab(tab: TerminalTabMeta): Promise<void> {
+  if (!tab.sessionId) return;
+  const sid = tab.sessionId;
+  tab.sessionId = null;
+  tab.status = 'closed';
   try {
     await ptyClose(sid);
   } catch {
     // Ignore already-closed sessions during teardown
   }
+  emitSummaryState();
 }
 
-async function startSession(): Promise<void> {
-  if (!props.workspacePath || !terminal.value || !fitAddon.value) return;
-  await closeActiveSession();
-  fitAddon.value.fit();
-  const cols = Math.max(20, terminal.value.cols);
-  const rows = Math.max(5, terminal.value.rows);
+async function startSessionForTab(tabId: string): Promise<void> {
+  const tab = tabs.value.find((t) => t.id === tabId);
+  const rt = runtimes.get(tabId);
+  if (!props.workspacePath || !tab || !rt || !rt.hostEl) return;
+
+  await closeSessionForTab(tab);
+  rt.fit.fit();
+  const cols = Math.max(20, rt.term.cols);
+  const rows = Math.max(5, rt.term.rows);
 
   try {
     const sid = await ptySpawn(cols, rows);
-    sessionId.value = sid;
-    emit('state-change', 'running');
+    tab.sessionId = sid;
+    tab.status = 'running';
+    emitSummaryState();
   } catch (err) {
-    terminal.value.writeln(`\r\n[PTY Error] ${formatIpcError(err)}`);
-    emit('state-change', 'error');
+    rt.term.writeln(`\r\n[PTY Error] ${formatIpcError(err)}`);
+    tab.status = 'error';
+    emitSummaryState();
   }
 }
 
-async function interruptShell(): Promise<void> {
-  if (!sessionId.value) return;
-  await ptyInterrupt(sessionId.value);
-}
+function resizeTab(tabId: string): void {
+  if (!props.visible || activeTabId.value !== tabId) return;
+  const tab = tabs.value.find((t) => t.id === tabId);
+  const rt = runtimes.get(tabId);
+  if (!tab || !rt || !rt.hostEl) return;
 
-function clearTerminal(): void {
-  terminal.value?.clear();
-}
-
-function handleResize(): void {
-  if (!props.visible || !fitAddon.value || !terminal.value) return;
-  fitAddon.value.fit();
-  if (sessionId.value) {
+  rt.fit.fit();
+  if (tab.sessionId) {
     void ptyResize(
-      sessionId.value,
-      Math.max(20, terminal.value.cols),
-      Math.max(5, terminal.value.rows),
+      tab.sessionId,
+      Math.max(20, rt.term.cols),
+      Math.max(5, rt.term.rows),
     );
   }
 }
 
-onMounted(async () => {
-  if (!hostEl.value) return;
+function bindHostEl(tabId: string, el: HTMLElement | null): void {
+  const rt = runtimes.get(tabId);
+  if (!rt || !el || rt.hostEl === el) return;
 
+  rt.hostEl = el;
+  rt.term.open(el);
+  rt.fit.fit();
+
+  rt.resizeObserver = new ResizeObserver(() => {
+    if (rt.resizeTimer !== null) {
+      window.clearTimeout(rt.resizeTimer);
+    }
+    rt.resizeTimer = window.setTimeout(() => resizeTab(tabId), 50);
+  });
+  rt.resizeObserver.observe(el);
+
+  const tab = tabs.value.find((t) => t.id === tabId);
+  if (tab && !tab.sessionId && props.workspacePath) {
+    void startSessionForTab(tabId);
+  }
+}
+
+async function createTerminalTab(): Promise<void> {
+  if (!props.workspacePath) return;
+
+  nextTabSeq += 1;
+  const tabId = `term-${nextTabSeq}`;
   const term = markRaw(
     new Terminal({
       cursorBlink: true,
       scrollback: 2000,
-      fontSize: 12,
-      fontFamily: "var(--font-mono)",
-      theme: {
-        background: '#0e1014',
-        foreground: '#e6ebf2',
-        cursor: '#5b9dff',
-      },
+      fontSize: props.fontSize,
+      fontFamily: 'var(--font-mono)',
+      theme: xtermTheme(props.theme),
     }),
   );
   const fit = markRaw(new FitAddon());
   term.loadAddon(fit);
-  term.open(hostEl.value);
-  fit.fit();
 
   term.onData((data) => {
-    if (sessionId.value) {
-      void ptyWrite(sessionId.value, data);
+    const current = tabs.value.find((t) => t.id === tabId);
+    if (current?.sessionId) {
+      void ptyWrite(current.sessionId, data);
     }
   });
 
-  terminal.value = term;
-  fitAddon.value = fit;
+  runtimes.set(tabId, {
+    term,
+    fit,
+    hostEl: null,
+    resizeObserver: null,
+    resizeTimer: null,
+  });
 
+  tabs.value = [
+    ...tabs.value,
+    {
+      id: tabId,
+      title: `Shell ${nextTabSeq}`,
+      sessionId: null,
+      status: 'starting',
+    },
+  ];
+  activeTabId.value = tabId;
+  await nextTick();
+  resizeTab(tabId);
+}
+
+async function closeTerminalTab(tabId: string): Promise<void> {
+  const idx = tabs.value.findIndex((t) => t.id === tabId);
+  if (idx === -1) return;
+  const tab = tabs.value[idx];
+  await closeSessionForTab(tab);
+
+  const rt = runtimes.get(tabId);
+  if (rt) {
+    if (rt.resizeTimer !== null) {
+      window.clearTimeout(rt.resizeTimer);
+    }
+    rt.resizeObserver?.disconnect();
+    rt.term.dispose();
+    runtimes.delete(tabId);
+  }
+
+  const next = tabs.value.filter((t) => t.id !== tabId);
+  tabs.value = next;
+
+  if (activeTabId.value === tabId) {
+    const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+    activeTabId.value = fallback ? fallback.id : null;
+  }
+  emitSummaryState();
+}
+
+async function closeAllTabs(): Promise<void> {
+  const existing = [...tabs.value];
+  for (const tab of existing) {
+    await closeTerminalTab(tab.id);
+  }
+}
+
+function selectTab(tabId: string): void {
+  activeTabId.value = tabId;
+  window.setTimeout(() => resizeTab(tabId), 20);
+}
+
+async function interruptActiveShell(): Promise<void> {
+  if (!activeTab.value?.sessionId) return;
+  await ptyInterrupt(activeTab.value.sessionId);
+}
+
+async function restartActiveShell(): Promise<void> {
+  if (!activeTab.value) return;
+  await startSessionForTab(activeTab.value.id);
+}
+
+function clearActiveTerminal(): void {
+  if (!activeTabId.value) return;
+  runtimes.get(activeTabId.value)?.term.clear();
+}
+
+onMounted(async () => {
   unlistenData = await onPtyData((payload) => {
-    if (payload.sessionId === sessionId.value) {
-      terminal.value?.write(payload.data);
+    const target = tabs.value.find((t) => t.sessionId === payload.sessionId);
+    if (target) {
+      runtimes.get(target.id)?.term.write(payload.data);
     }
   });
 
   unlistenExit = await onPtyExit((payload) => {
-    if (payload.sessionId === sessionId.value) {
-      sessionId.value = null;
-      emit('state-change', `exited (${payload.exitCode ?? 'unknown'})`);
-      terminal.value?.writeln(`\r\n[shell exited with code ${payload.exitCode ?? 'null'}]`);
+    const target = tabs.value.find((t) => t.sessionId === payload.sessionId);
+    if (target) {
+      target.sessionId = null;
+      target.status = `exited (${payload.exitCode ?? 'unknown'})`;
+      runtimes
+        .get(target.id)
+        ?.term.writeln(`\r\n[shell exited with code ${payload.exitCode ?? 'null'}]`);
+      emitSummaryState();
     }
   });
-
-  resizeObserver = new ResizeObserver(() => {
-    if (resizeTimer !== null) {
-      window.clearTimeout(resizeTimer);
-    }
-    resizeTimer = window.setTimeout(handleResize, 50);
-  });
-  resizeObserver.observe(hostEl.value);
 
   if (props.workspacePath) {
-    await startSession();
+    await createTerminalTab();
   }
 });
 
 watch(
   () => props.workspacePath,
   async (nextPath) => {
+    await closeAllTabs();
     if (nextPath) {
-      await startSession();
-    } else {
-      await closeActiveSession();
+      await createTerminalTab();
     }
   },
 );
@@ -156,23 +292,37 @@ watch(
 watch(
   () => props.visible,
   (isVisible) => {
-    if (isVisible) {
-      window.setTimeout(handleResize, 20);
+    if (isVisible && activeTabId.value) {
+      const id = activeTabId.value;
+      window.setTimeout(() => resizeTab(id), 20);
+    }
+  },
+);
+
+watch(
+  () => props.theme,
+  (nextTheme) => {
+    const palette = xtermTheme(nextTheme);
+    for (const rt of runtimes.values()) {
+      rt.term.options.theme = palette;
+    }
+  },
+);
+
+watch(
+  () => props.fontSize,
+  (nextSize) => {
+    for (const [id, rt] of runtimes.entries()) {
+      rt.term.options.fontSize = nextSize;
+      resizeTab(id);
     }
   },
 );
 
 onBeforeUnmount(() => {
-  if (resizeTimer !== null) {
-    window.clearTimeout(resizeTimer);
-  }
-  resizeObserver?.disconnect();
   unlistenData?.();
   unlistenExit?.();
-  void closeActiveSession();
-  terminal.value?.dispose();
-  terminal.value = null;
-  fitAddon.value = null;
+  void closeAllTabs();
 });
 </script>
 
@@ -180,19 +330,77 @@ onBeforeUnmount(() => {
   <section v-show="visible" class="terminal-panel">
     <div class="terminal-toolbar">
       <span class="title">TERMINAL</span>
-      <span class="status-pill">{{ sessionId ? 'active' : 'idle' }}</span>
+
+      <div class="term-tabs">
+        <div
+          v-for="tab in tabs"
+          :key="tab.id"
+          class="term-tab"
+          :class="{ active: tab.id === activeTabId }"
+          @click="selectTab(tab.id)"
+        >
+          <span>{{ tab.title }}</span>
+          <span class="dot" :class="{ on: tab.sessionId !== null }">●</span>
+          <button
+            type="button"
+            class="close-term-btn"
+            aria-label="Close terminal tab"
+            @click.stop="closeTerminalTab(tab.id)"
+          >
+            ×
+          </button>
+        </div>
+        <button
+          type="button"
+          class="tool-btn"
+          :disabled="!workspacePath"
+          @click="createTerminalTab"
+        >
+          + New
+        </button>
+      </div>
+
       <div class="actions">
-        <button type="button" class="tool-btn" :disabled="!sessionId" @click="interruptShell">
+        <button
+          type="button"
+          class="tool-btn"
+          :disabled="!activeTab?.sessionId"
+          @click="interruptActiveShell"
+        >
           Ctrl+C
         </button>
-        <button type="button" class="tool-btn" :disabled="!workspacePath" @click="startSession">
+        <button
+          type="button"
+          class="tool-btn"
+          :disabled="!workspacePath || !activeTab"
+          @click="restartActiveShell"
+        >
           Restart
         </button>
-        <button type="button" class="tool-btn" @click="clearTerminal">Clear</button>
+        <button
+          type="button"
+          class="tool-btn"
+          :disabled="!activeTab"
+          @click="clearActiveTerminal"
+        >
+          Clear
+        </button>
         <button type="button" class="tool-btn" @click="emit('close')">Hide</button>
       </div>
     </div>
-    <div ref="hostEl" class="terminal-host" />
+
+    <div class="terminal-hosts">
+      <div v-if="tabs.length === 0" class="empty-terminal">
+        {{ workspacePath ? 'Click + New to open a terminal session.' : 'Open a workspace to launch a terminal.' }}
+      </div>
+      <div
+        v-for="tab in tabs"
+        v-show="tab.id === activeTabId"
+        :key="tab.id"
+        :ref="(el) => bindHostEl(tab.id, el as HTMLElement | null)"
+        class="terminal-host"
+      />
+    </div>
   </section>
 </template>
 
@@ -222,13 +430,52 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
 }
 
-.status-pill {
-  font-size: 11px;
-  color: var(--text-secondary);
-  background: var(--bg-elevated);
+.term-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.term-tab {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
-  padding: 1px 6px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.term-tab.active {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.dot {
+  font-size: 8px;
+  color: var(--text-muted);
+}
+
+.dot.on {
+  color: var(--ok);
+}
+
+.close-term-btn {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.close-term-btn:hover {
+  color: var(--text-primary);
 }
 
 .actions {
@@ -256,10 +503,22 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 
-.terminal-host {
+.terminal-hosts {
+  position: relative;
   flex: 1;
   min-height: 0;
-  padding: 6px 8px;
   overflow: hidden;
+}
+
+.terminal-host {
+  width: 100%;
+  height: 100%;
+  padding: 6px 8px;
+}
+
+.empty-terminal {
+  padding: 14px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 </style>

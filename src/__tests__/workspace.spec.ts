@@ -12,6 +12,22 @@ vi.mock('../ipc/client', async (importOriginal) => {
     listDirectory: vi.fn(),
     readFile: vi.fn(),
     writeFile: vi.fn(),
+    listRecentWorkspaces: vi.fn(),
+    setWorkspacePinned: vi.fn(),
+    removeRecentWorkspace: vi.fn(),
+    loadWorkspaceSession: vi.fn(),
+    saveOpenTabs: vi.fn(),
+    saveDirtyBuffer: vi.fn(),
+    clearDirtyBuffer: vi.fn(),
+    getAppSettings: vi.fn(),
+    updateAppSettings: vi.fn(),
+    searchWorkspace: vi.fn(),
+    gitStatus: vi.fn(),
+    gitBranches: vi.fn(),
+    gitFileDiff: vi.fn(),
+    gitWorktrees: vi.fn(),
+    gitWorktreeCreate: vi.fn(),
+    gitWorktreeRemove: vi.fn(),
     detectExternalEditors: vi.fn(),
     openInExternalEditor: vi.fn(),
   };
@@ -21,6 +37,20 @@ describe('workspace store', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.resetAllMocks();
+    vi.mocked(ipcClient.listRecentWorkspaces).mockResolvedValue([]);
+    vi.mocked(ipcClient.loadWorkspaceSession).mockResolvedValue(null);
+    vi.mocked(ipcClient.saveOpenTabs).mockResolvedValue();
+    vi.mocked(ipcClient.saveDirtyBuffer).mockResolvedValue();
+    vi.mocked(ipcClient.clearDirtyBuffer).mockResolvedValue();
+    vi.mocked(ipcClient.gitStatus).mockResolvedValue({
+      isRepo: false,
+      branch: null,
+      headSha: null,
+      dirty: false,
+      ahead: 0,
+      behind: 0,
+      entries: [],
+    });
   });
 
   it('opens workspace, loads file, tracks dirty edits, saves atomically, and toggles diff', async () => {
@@ -92,5 +122,205 @@ describe('workspace store', () => {
     await store.openFile('../secret.txt');
 
     expect(store.errorBanner).toBe('[PATH_ESCAPE] Path escapes workspace boundary: ../secret.txt');
+  });
+
+  it('restores saved tabs and recovers unsaved dirty buffers from session', async () => {
+    vi.mocked(ipcClient.openWorkspace).mockResolvedValue({
+      canonicalPath: '/tmp/vue-repo',
+      name: 'vue-repo',
+    });
+    vi.mocked(ipcClient.listDirectory).mockResolvedValue([]);
+    vi.mocked(ipcClient.loadWorkspaceSession).mockResolvedValue({
+      workspace: {
+        id: 'ws-1',
+        canonicalPath: '/tmp/vue-repo',
+        name: 'vue-repo',
+        pinned: true,
+        lastOpenedMs: 1000,
+      },
+      tabs: [
+        {
+          relativePath: 'src/App.vue',
+          tabOrder: 0,
+          cursorLine: 2,
+          cursorCol: 1,
+          isActive: true,
+        },
+      ],
+      dirtyBuffers: [
+        {
+          relativePath: 'src/App.vue',
+          content: '<template>Recovered</template>',
+          baseModifiedMs: 500,
+          updatedAtMs: 900,
+        },
+      ],
+    });
+    vi.mocked(ipcClient.readFile).mockResolvedValue({
+      relativePath: 'src/App.vue',
+      content: '<template>OnDisk</template>',
+      sizeBytes: 27,
+      modifiedMs: 500,
+    });
+
+    const store = useWorkspaceStore();
+    await store.openWorkspacePath('/tmp/vue-repo');
+
+    expect(store.workspaceId).toBe('ws-1');
+    expect(store.openTabs).toHaveLength(1);
+    expect(store.activeTab?.content).toBe('<template>Recovered</template>');
+    expect(store.activeTab?.savedContent).toBe('<template>OnDisk</template>');
+    expect(store.activeTab?.dirty).toBe(true);
+    expect(store.activeTab?.recoveredFromBackup).toBe(true);
+    expect(store.statusMessage).toContain('recovered 1 unsaved buffer');
+  });
+
+  it('handles external file conflicts with reload and force overwrite options', async () => {
+    vi.mocked(ipcClient.openWorkspace).mockResolvedValue({
+      canonicalPath: '/tmp/conflict-repo',
+      name: 'conflict-repo',
+    });
+    vi.mocked(ipcClient.listDirectory).mockResolvedValue([]);
+    vi.mocked(ipcClient.readFile)
+      .mockResolvedValueOnce({
+        relativePath: 'notes.txt',
+        content: 'v1',
+        sizeBytes: 2,
+        modifiedMs: 100,
+      })
+      .mockResolvedValueOnce({
+        relativePath: 'notes.txt',
+        content: 'v2-disk',
+        sizeBytes: 7,
+        modifiedMs: 200,
+      })
+      .mockResolvedValueOnce({
+        relativePath: 'notes.txt',
+        content: 'v2-disk',
+        sizeBytes: 7,
+        modifiedMs: 200,
+      });
+
+    vi.mocked(ipcClient.writeFile)
+      .mockRejectedValueOnce({
+        code: 'FILE_CONFLICT',
+        message: 'File modified externally on disk: notes.txt',
+      })
+      .mockResolvedValueOnce({
+        relativePath: 'notes.txt',
+        sizeBytes: 8,
+        modifiedMs: 300,
+      });
+
+    const store = useWorkspaceStore();
+    await store.openWorkspacePath('/tmp/conflict-repo');
+    await store.openFile('notes.txt');
+
+    store.updateTabContent('notes.txt', 'v2-local');
+    await store.handleFsChanged({ paths: ['notes.txt'], kind: 'changed' });
+    expect(store.activeTab?.externalChangeDetected).toBe(true);
+
+    const rejected = await store.saveActiveTab(false);
+    expect(rejected).toBe(false);
+    expect(store.errorBanner).toContain('FILE_CONFLICT');
+
+    const forced = await store.saveActiveTab(true);
+    expect(forced).toBe(true);
+    expect(store.activeTab?.externalChangeDetected).toBe(false);
+    expect(store.activeTab?.modifiedMs).toBe(300);
+
+    await store.reloadTabFromDisk('notes.txt');
+    expect(store.activeTab?.content).toBe('v2-disk');
+    expect(store.activeTab?.dirty).toBe(false);
+  });
+
+  it('runs workspace search, opens Git diffs, handles dirty worktree errors, and persists settings', async () => {
+    vi.mocked(ipcClient.openWorkspace).mockResolvedValue({
+      canonicalPath: '/tmp/laravel-repo',
+      name: 'laravel-repo',
+    });
+    vi.mocked(ipcClient.listDirectory).mockResolvedValue([]);
+    vi.mocked(ipcClient.searchWorkspace).mockResolvedValue({
+      matches: [
+        {
+          relativePath: 'routes/web.php',
+          lineNumber: 18,
+          column: 5,
+          lineText: "Route::get('/health', HealthController::class);",
+        },
+      ],
+      truncated: false,
+      engine: 'ripgrep',
+    });
+    vi.mocked(ipcClient.readFile).mockResolvedValue({
+      relativePath: 'routes/web.php',
+      content: '<?php\n// content\n',
+      sizeBytes: 17,
+      modifiedMs: 400,
+    });
+    vi.mocked(ipcClient.gitStatus).mockResolvedValue({
+      isRepo: true,
+      branch: 'feat/phase-1',
+      headSha: 'abc1234',
+      dirty: true,
+      ahead: 0,
+      behind: 0,
+      entries: [
+        {
+          relativePath: 'routes/web.php',
+          indexStatus: ' ',
+          worktreeStatus: 'M',
+          staged: false,
+          unstaged: true,
+          untracked: false,
+        },
+      ],
+    });
+    vi.mocked(ipcClient.gitBranches).mockResolvedValue([
+      {
+        name: 'feat/phase-1',
+        headSha: 'abc1234',
+        upstream: null,
+        isCurrent: true,
+      },
+    ]);
+    vi.mocked(ipcClient.gitWorktrees).mockResolvedValue([]);
+    vi.mocked(ipcClient.gitFileDiff).mockResolvedValue({
+      relativePath: 'routes/web.php',
+      staged: false,
+      originalContent: '<?php\n// old\n',
+      modifiedContent: '<?php\n// content\n',
+      isNewFile: false,
+      isDeleted: false,
+    });
+    vi.mocked(ipcClient.gitWorktreeRemove).mockRejectedValue({
+      code: 'GIT_DIRTY_WORKTREE',
+      message: 'Refusing to remove dirty git worktree: /tmp/laravel-repo-wt-feat',
+    });
+    vi.mocked(ipcClient.updateAppSettings).mockImplementation(async (s) => s);
+
+    const store = useWorkspaceStore();
+    await store.openWorkspacePath('/tmp/laravel-repo');
+
+    await store.runSearch('HealthController');
+    expect(store.searchResults).toHaveLength(1);
+    await store.openSearchMatch(store.searchResults[0]);
+    expect(store.activeTabPath).toBe('routes/web.php');
+    expect(store.revealLine).toBe(18);
+
+    await store.refreshGit();
+    expect(store.gitSummary?.branch).toBe('feat/phase-1');
+
+    await store.openGitDiff('routes/web.php', false);
+    expect(store.diffMode).toBe(true);
+    expect(store.activeTab?.diffOriginalContent).toBe('<?php\n// old\n');
+
+    const removed = await store.removeWorktree('/tmp/laravel-repo-wt-feat');
+    expect(removed).toBe(false);
+    expect(store.errorBanner).toContain('GIT_DIRTY_WORKTREE');
+
+    await store.updateSettings({ theme: 'light', editorFontSize: 15 });
+    expect(store.settings.theme).toBe('light');
+    expect(document.documentElement.dataset.theme).toBe('light');
   });
 });

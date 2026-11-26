@@ -3,10 +3,16 @@ import { markRaw, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import * as monaco from 'monaco-editor';
 import { ensureMonacoWorkers } from './monacoWorkers';
 import type { EditorTab } from '../../stores/workspace';
+import type { ThemeMode } from '../../ipc/types';
 
 const props = defineProps<{
   tab: EditorTab;
   diffMode: boolean;
+  theme: ThemeMode;
+  fontSize: number;
+  diffOriginalContent?: string | null;
+  revealLine?: number | null;
+  revealSeq?: number;
 }>();
 
 const emit = defineEmits<{
@@ -24,6 +30,41 @@ const modifiedModel = shallowRef<monaco.editor.ITextModel | null>(null);
 
 let disposables: monaco.IDisposable[] = [];
 let applyingExternal = false;
+let themesRegistered = false;
+
+function ensureMonacoThemes(): void {
+  if (themesRegistered) return;
+  themesRegistered = true;
+  monaco.editor.defineTheme('nostd-dark', {
+    base: 'vs-dark',
+    inherit: true,
+    rules: [],
+    colors: {
+      'editor.background': '#0A0A0A',
+      'editorGutter.background': '#0A0A0A',
+      'editorLineNumber.foreground': '#737373',
+      'editorLineNumber.activeForeground': '#FAFAFA',
+      'editorCursor.foreground': '#B7F34D',
+      'editor.selectionBackground': '#B7F34D29',
+    },
+  });
+  monaco.editor.defineTheme('nostd-light', {
+    base: 'vs',
+    inherit: true,
+    rules: [],
+    colors: {
+      'editor.background': '#FAFAFA',
+      'editorGutter.background': '#FAFAFA',
+      'editorLineNumber.foreground': '#737373',
+      'editorLineNumber.activeForeground': '#0A0A0A',
+      'editorCursor.foreground': '#0A0A0A',
+    },
+  });
+}
+
+function monacoThemeName(mode: ThemeMode): string {
+  return mode === 'light' ? 'nostd-light' : 'nostd-dark';
+}
 
 function disposeListeners(): void {
   for (const item of disposables) {
@@ -57,23 +98,34 @@ function destroyEditors(): void {
   }
 }
 
+function applyReveal(line: number | null | undefined): void {
+  if (!line || line < 1) return;
+  const target = props.diffMode ? diffEditor.value?.getModifiedEditor() : codeEditor.value;
+  if (!target) return;
+  target.revealLineInCenter(line);
+  target.setPosition({ lineNumber: line, column: 1 });
+  target.focus();
+}
+
 function mountEditor(): void {
   if (!containerEl.value) return;
   ensureMonacoWorkers();
+  ensureMonacoThemes();
   destroyEditors();
 
+  const theme = monacoThemeName(props.theme);
+
   if (props.diffMode) {
-    const orig = markRaw(
-      monaco.editor.createModel(props.tab.savedContent, props.tab.language),
-    );
+    const originalText = props.diffOriginalContent ?? props.tab.savedContent;
+    const orig = markRaw(monaco.editor.createModel(originalText, props.tab.language));
     const mod = markRaw(monaco.editor.createModel(props.tab.content, props.tab.language));
     const diff = markRaw(
       monaco.editor.createDiffEditor(containerEl.value, {
-        theme: 'vs-dark',
+        theme,
         automaticLayout: true,
         renderSideBySide: true,
-        fontSize: 13,
-        fontFamily: "var(--font-mono)",
+        fontSize: props.fontSize,
+        fontFamily: 'var(--font-mono)',
         minimap: { enabled: false },
         scrollBeyondLastLine: false,
       }),
@@ -99,6 +151,7 @@ function mountEditor(): void {
     originalModel.value = orig;
     modifiedModel.value = mod;
     diffEditor.value = diff;
+    applyReveal(props.revealLine);
     return;
   }
 
@@ -106,10 +159,10 @@ function mountEditor(): void {
   const editor = markRaw(
     monaco.editor.create(containerEl.value, {
       model,
-      theme: 'vs-dark',
+      theme,
       automaticLayout: true,
-      fontSize: 13,
-      fontFamily: "var(--font-mono)",
+      fontSize: props.fontSize,
+      fontFamily: 'var(--font-mono)',
       minimap: { enabled: false },
       tabSize: 2,
       scrollBeyondLastLine: false,
@@ -133,6 +186,7 @@ function mountEditor(): void {
 
   codeModel.value = model;
   codeEditor.value = editor;
+  applyReveal(props.revealLine);
 }
 
 onMounted(() => {
@@ -147,10 +201,26 @@ watch(
 );
 
 watch(
-  () => props.tab.savedContent,
-  (nextSaved) => {
-    if (originalModel.value && originalModel.value.getValue() !== nextSaved) {
-      originalModel.value.setValue(nextSaved);
+  () => props.theme,
+  (nextTheme) => {
+    monaco.editor.setTheme(monacoThemeName(nextTheme));
+  },
+);
+
+watch(
+  () => props.fontSize,
+  (nextSize) => {
+    codeEditor.value?.updateOptions({ fontSize: nextSize });
+    diffEditor.value?.getOriginalEditor().updateOptions({ fontSize: nextSize });
+    diffEditor.value?.getModifiedEditor().updateOptions({ fontSize: nextSize });
+  },
+);
+
+watch(
+  () => props.diffOriginalContent ?? props.tab.savedContent,
+  (nextOriginal) => {
+    if (originalModel.value && originalModel.value.getValue() !== nextOriginal) {
+      originalModel.value.setValue(nextOriginal);
     }
   },
 );
@@ -164,6 +234,13 @@ watch(
       activeModel.setValue(nextContent);
       applyingExternal = false;
     }
+  },
+);
+
+watch(
+  () => [props.revealLine, props.revealSeq] as const,
+  ([line]) => {
+    applyReveal(line);
   },
 );
 
