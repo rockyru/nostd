@@ -206,7 +206,9 @@ impl AppSettings {
         };
 
         let sidebar_panel = match self.sidebar_panel.as_str() {
-            "explorer" | "search" | "git" | "servers" | "settings" => self.sidebar_panel.clone(),
+            "explorer" | "search" | "git" | "github" | "agents" | "servers" | "settings" => {
+                self.sidebar_panel.clone()
+            }
             _ => "explorer".to_string(),
         };
 
