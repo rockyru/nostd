@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import FileTree from './features/explorer/FileTree.vue';
 import SearchPanel from './features/search/SearchPanel.vue';
 import GitPanel from './features/git/GitPanel.vue';
+import ServersPanel from './features/servers/ServersPanel.vue';
+import ServerDashboard from './features/servers/ServerDashboard.vue';
 import SettingsPanel from './features/settings/SettingsPanel.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
 import NostdLogo from './components/NostdLogo.vue';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
+import { useServersStore } from './stores/servers';
 import { useWorkspaceStore } from './stores/workspace';
 
 const store = useWorkspaceStore();
+const serversStore = useServersStore();
 const terminalState = ref('idle');
 let unlistenFs: UnlistenFn | null = null;
 
@@ -24,12 +28,14 @@ const railItems: Array<{ id: SidebarPanelId; label: string; short: string }> = [
   { id: 'explorer', label: 'Explorer', short: 'Files' },
   { id: 'search', label: 'Search', short: 'Find' },
   { id: 'git', label: 'Source Control', short: 'Git' },
+  { id: 'servers', label: 'Servers & SSH', short: 'SSH' },
   { id: 'settings', label: 'Settings', short: 'Prefs' },
 ];
 
 function onSelectRecent(ev: Event): void {
   const path = (ev.target as HTMLSelectElement).value;
   if (path) {
+    serversStore.closeDashboard();
     void store.openWorkspacePath(path);
   }
 }
@@ -38,8 +44,34 @@ function toggleTerminalDrawer(): void {
   void store.updateSettings({ showTerminal: !store.settings.showTerminal });
 }
 
+watch(
+  () => store.workspaceId,
+  (wsId) => {
+    void serversStore.refreshProfiles(wsId);
+  },
+);
+
+watch(
+  () => store.activeTabPath,
+  (nextPath) => {
+    if (nextPath && serversStore.showDashboard) {
+      serversStore.closeDashboard();
+    }
+  },
+);
+
+watch(
+  () => serversStore.pendingSshTerminal?.seq,
+  (seq) => {
+    if (seq && !store.settings.showTerminal) {
+      void store.updateSettings({ showTerminal: true });
+    }
+  },
+);
+
 onMounted(async () => {
   await store.initApp();
+  await serversStore.refreshProfiles(store.workspaceId);
   try {
     unlistenFs = await onWorkspaceFsChanged((payload) => {
       void store.handleFsChanged(payload);
@@ -51,6 +83,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   unlistenFs?.();
+  serversStore.disposePolling();
 });
 </script>
 
@@ -60,7 +93,7 @@ onBeforeUnmount(() => {
       <div class="brand">
         <NostdLogo :size="20" />
         <span class="wordmark">nostd.</span>
-        <span class="phase-tag">Phase 1</span>
+        <span class="phase-tag">Phase 2</span>
       </div>
 
       <button type="button" class="btn primary" @click="store.openWorkspaceFolderDialog()">
@@ -153,114 +186,120 @@ onBeforeUnmount(() => {
       <FileTree v-if="store.settings.sidebarPanel === 'explorer'" />
       <SearchPanel v-else-if="store.settings.sidebarPanel === 'search'" />
       <GitPanel v-else-if="store.settings.sidebarPanel === 'git'" />
+      <ServersPanel v-else-if="store.settings.sidebarPanel === 'servers'" />
       <SettingsPanel v-else />
 
       <section class="center-pane">
-        <div v-if="store.openTabs.length > 0" class="tabstrip">
-          <div
-            v-for="tab in store.openTabs"
-            :key="tab.relativePath"
-            class="tab"
-            :class="{ active: tab.relativePath === store.activeTabPath }"
-            @click="store.setActiveTab(tab.relativePath)"
-          >
-            <span class="tab-name">{{ tab.name }}</span>
-            <span v-if="tab.dirty" class="dirty-dot" title="Unsaved changes">●</span>
-            <button
-              type="button"
-              class="close-tab"
-              aria-label="Close tab"
-              @click.stop="store.closeTab(tab.relativePath)"
-            >
-              ×
-            </button>
-          </div>
-        </div>
+        <ServerDashboard v-if="serversStore.showDashboard && serversStore.selectedServer" />
 
-        <div
-          v-if="store.activeTab && (store.activeTab.externalChangeDetected || store.activeTab.recoveredFromBackup || (store.diffMode && store.activeTab.diffLabel))"
-          class="editor-notices"
-        >
-          <div v-if="store.activeTab.externalChangeDetected" class="notice-bar warn">
-            <span>File changed on disk outside nostd.</span>
-            <div class="notice-actions">
-              <button
-                type="button"
-                class="notice-btn"
-                @click="store.reloadTabFromDisk(store.activeTab.relativePath)"
-              >
-                Reload from Disk
-              </button>
-              <button
-                type="button"
-                class="notice-btn"
-                @click="store.saveActiveTab(true)"
-              >
-                Overwrite Disk
-              </button>
-            </div>
-          </div>
-          <div v-if="store.activeTab.recoveredFromBackup" class="notice-bar info">
-            <span>Recovered unsaved changes from local backup.</span>
-          </div>
-          <div v-if="store.diffMode && store.activeTab.diffLabel" class="notice-bar info">
-            <span>Comparing {{ store.activeTab.diffLabel }}</span>
-          </div>
-        </div>
-
-        <div class="editor-area">
-          <MonacoEditor
-            v-if="store.activeTab"
-            :tab="store.activeTab"
-            :diff-mode="store.diffMode"
-            :theme="store.settings.theme"
-            :font-size="store.settings.editorFontSize"
-            :diff-original-content="store.activeTab.diffOriginalContent"
-            :reveal-line="store.revealLine"
-            :reveal-seq="store.revealSeq"
-            @update:content="(val) => store.updateTabContent(store.activeTab!.relativePath, val)"
-            @save="store.saveActiveTab()"
-            @cursor="(line, col) => store.setCursorPosition(line, col)"
-          />
-          <div v-else class="empty-editor">
-            <NostdLogo :size="44" />
-            <h1>nostd.</h1>
-            <p class="tagline">Beyond the standard.</p>
-            <p>Local-First Engineering Control Plane + Monaco + Supervised PTY</p>
-            <button
-              v-if="!store.workspace"
-              type="button"
-              class="btn primary"
-              @click="store.openWorkspaceFolderDialog()"
-            >
-              Open Project Folder
-            </button>
-            <p v-else class="hint">Select a file from the explorer to edit or inspect diffs.</p>
-
+        <template v-else>
+          <div v-if="store.openTabs.length > 0" class="tabstrip">
             <div
-              v-if="!store.workspace && store.recentWorkspaces.length > 0"
-              class="recent-welcome"
+              v-for="tab in store.openTabs"
+              :key="tab.relativePath"
+              class="tab"
+              :class="{ active: tab.relativePath === store.activeTabPath }"
+              @click="store.setActiveTab(tab.relativePath)"
             >
-              <div class="recent-title">Recent Projects</div>
+              <span class="tab-name">{{ tab.name }}</span>
+              <span v-if="tab.dirty" class="dirty-dot" title="Unsaved changes">●</span>
               <button
-                v-for="ws in store.recentWorkspaces"
-                :key="ws.id"
                 type="button"
-                class="recent-item"
-                @click="store.openWorkspacePath(ws.canonicalPath)"
+                class="close-tab"
+                aria-label="Close tab"
+                @click.stop="store.closeTab(tab.relativePath)"
               >
-                <span class="recent-name">{{ ws.pinned ? '★ ' : '' }}{{ ws.name }}</span>
-                <span class="recent-path">{{ ws.canonicalPath }}</span>
+                ×
               </button>
             </div>
           </div>
-        </div>
+
+          <div
+            v-if="store.activeTab && (store.activeTab.externalChangeDetected || store.activeTab.recoveredFromBackup || (store.diffMode && store.activeTab.diffLabel))"
+            class="editor-notices"
+          >
+            <div v-if="store.activeTab.externalChangeDetected" class="notice-bar warn">
+              <span>File changed on disk outside nostd.</span>
+              <div class="notice-actions">
+                <button
+                  type="button"
+                  class="notice-btn"
+                  @click="store.reloadTabFromDisk(store.activeTab.relativePath)"
+                >
+                  Reload from Disk
+                </button>
+                <button
+                  type="button"
+                  class="notice-btn"
+                  @click="store.saveActiveTab(true)"
+                >
+                  Overwrite Disk
+                </button>
+              </div>
+            </div>
+            <div v-if="store.activeTab.recoveredFromBackup" class="notice-bar info">
+              <span>Recovered unsaved changes from local backup.</span>
+            </div>
+            <div v-if="store.diffMode && store.activeTab.diffLabel" class="notice-bar info">
+              <span>Comparing {{ store.activeTab.diffLabel }}</span>
+            </div>
+          </div>
+
+          <div class="editor-area">
+            <MonacoEditor
+              v-if="store.activeTab"
+              :tab="store.activeTab"
+              :diff-mode="store.diffMode"
+              :theme="store.settings.theme"
+              :font-size="store.settings.editorFontSize"
+              :diff-original-content="store.activeTab.diffOriginalContent"
+              :reveal-line="store.revealLine"
+              :reveal-seq="store.revealSeq"
+              @update:content="(val) => store.updateTabContent(store.activeTab!.relativePath, val)"
+              @save="store.saveActiveTab()"
+              @cursor="(line, col) => store.setCursorPosition(line, col)"
+            />
+            <div v-else class="empty-editor">
+              <NostdLogo :size="44" />
+              <h1>nostd.</h1>
+              <p class="tagline">Beyond the standard.</p>
+              <p>Local-First Engineering Control Plane + Monaco + Supervised PTY</p>
+              <button
+                v-if="!store.workspace"
+                type="button"
+                class="btn primary"
+                @click="store.openWorkspaceFolderDialog()"
+              >
+                Open Project Folder
+              </button>
+              <p v-else class="hint">Select a file from the explorer to edit or inspect diffs.</p>
+
+              <div
+                v-if="!store.workspace && store.recentWorkspaces.length > 0"
+                class="recent-welcome"
+              >
+                <div class="recent-title">Recent Projects</div>
+                <button
+                  v-for="ws in store.recentWorkspaces"
+                  :key="ws.id"
+                  type="button"
+                  class="recent-item"
+                  @click="store.openWorkspacePath(ws.canonicalPath)"
+                >
+                  <span class="recent-name">{{ ws.pinned ? '★ ' : '' }}{{ ws.name }}</span>
+                  <span class="recent-path">{{ ws.canonicalPath }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </template>
 
         <TerminalPanel
           :workspace-path="store.workspace?.canonicalPath ?? null"
           :visible="store.settings.showTerminal"
           :theme="store.settings.theme"
           :font-size="store.settings.terminalFontSize"
+          :ssh-launch-request="serversStore.pendingSshTerminal"
           @close="store.updateSettings({ showTerminal: false })"
           @state-change="(label) => (terminalState = label)"
         />
