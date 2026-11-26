@@ -504,6 +504,8 @@ function onPanelDrop(ev: DragEvent): void {
   font-size: 11px;
   color: var(--text-muted);
   line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .warn-text {
@@ -552,6 +554,8 @@ function onPanelDrop(ev: DragEvent): void {
   max-height: 120px;
   overflow-y: auto;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .drop-overlay {
