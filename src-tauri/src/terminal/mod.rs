@@ -195,6 +195,10 @@ impl PtyManager {
             .and_then(|m| m.get(session_id).and_then(|s| s.pid))
     }
 
+    pub fn active_session_count(&self) -> usize {
+        self.sessions.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
     pub fn close(&self, session_id: &str) -> Result<(), AppError> {
         let session = {
             let mut map = self
@@ -375,6 +379,85 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
             let alive = unsafe { libc::kill(pid as libc::pid_t, 0) };
             assert_ne!(alive, 0, "PTY child PID {pid} survived cleanup!");
+        }
+    }
+
+    #[test]
+    fn spawns_multiple_sessions_and_shuts_down_all_cleanly() {
+        let dir = tempdir().expect("tempdir");
+        let mgr = PtyManager::new();
+        let (tx_data, rx_data) = mpsc::channel::<(String, String)>();
+
+        let tx1 = tx_data.clone();
+        let sid1 = mgr
+            .spawn_session(
+                dir.path().to_path_buf(),
+                80,
+                24,
+                move |sid, chunk| {
+                    let _ = tx1.send((sid, chunk));
+                },
+                |_, _| {},
+            )
+            .expect("spawn PTY 1");
+
+        let tx2 = tx_data;
+        let sid2 = mgr
+            .spawn_session(
+                dir.path().to_path_buf(),
+                80,
+                24,
+                move |sid, chunk| {
+                    let _ = tx2.send((sid, chunk));
+                },
+                |_, _| {},
+            )
+            .expect("spawn PTY 2");
+
+        assert_ne!(sid1, sid2);
+        assert_eq!(mgr.active_session_count(), 2);
+
+        let pid1 = mgr.session_pid(&sid1).expect("pid1");
+        let pid2 = mgr.session_pid(&sid2).expect("pid2");
+
+        mgr.write(&sid1, "echo NOSTD_MULTI_ONE\n").expect("write 1");
+        mgr.write(&sid2, "echo NOSTD_MULTI_TWO\n").expect("write 2");
+
+        let mut out1 = String::new();
+        let mut out2 = String::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok((sid, chunk)) = rx_data.recv_timeout(Duration::from_millis(100)) {
+                if sid == sid1 {
+                    out1.push_str(&chunk);
+                } else if sid == sid2 {
+                    out2.push_str(&chunk);
+                }
+                if out1.contains("NOSTD_MULTI_ONE") && out2.contains("NOSTD_MULTI_TWO") {
+                    break;
+                }
+            }
+        }
+
+        assert!(out1.contains("NOSTD_MULTI_ONE"), "out1={out1:?}");
+        assert!(out2.contains("NOSTD_MULTI_TWO"), "out2={out2:?}");
+
+        mgr.shutdown_all();
+        assert_eq!(mgr.active_session_count(), 0);
+
+        #[cfg(unix)]
+        {
+            thread::sleep(Duration::from_millis(80));
+            assert_ne!(
+                unsafe { libc::kill(pid1 as libc::pid_t, 0) },
+                0,
+                "PTY child PID1 {pid1} survived shutdown_all!"
+            );
+            assert_ne!(
+                unsafe { libc::kill(pid2 as libc::pid_t, 0) },
+                0,
+                "PTY child PID2 {pid2} survived shutdown_all!"
+            );
         }
     }
 }

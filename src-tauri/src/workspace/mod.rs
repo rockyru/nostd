@@ -1,3 +1,6 @@
+pub mod search;
+pub mod watcher;
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -246,6 +249,16 @@ impl WorkspaceService {
     }
 
     pub fn write_file(&self, relative_path: &str, content: &str) -> Result<SaveResult, AppError> {
+        self.write_file_checked(relative_path, content, None, true)
+    }
+
+    pub fn write_file_checked(
+        &self,
+        relative_path: &str,
+        content: &str,
+        expected_modified_ms: Option<u64>,
+        force: bool,
+    ) -> Result<SaveResult, AppError> {
         let content_len = content.len() as u64;
         if content_len > MAX_FILE_BYTES {
             return Err(AppError::FileTooLarge {
@@ -257,6 +270,21 @@ impl WorkspaceService {
         let root = self.current_root()?;
         let norm = normalize_relative(relative_path)?;
         let final_target = resolve_write_path(&root, &norm)?;
+
+        if !force {
+            if let Some(expected) = expected_modified_ms {
+                if let Ok(existing_meta) = fs::metadata(&final_target) {
+                    let current = modified_ms(&existing_meta);
+                    if current != Some(expected) {
+                        return Err(AppError::FileConflict {
+                            relative_path: path_to_slash(&norm),
+                            disk_modified_ms: current,
+                            expected_modified_ms: Some(expected),
+                        });
+                    }
+                }
+            }
+        }
 
         let parent = final_target
             .parent()
@@ -289,7 +317,7 @@ impl WorkspaceService {
     }
 }
 
-fn normalize_relative(relative_path: &str) -> Result<PathBuf, AppError> {
+pub(crate) fn normalize_relative(relative_path: &str) -> Result<PathBuf, AppError> {
     if relative_path.is_empty() || relative_path.contains('\0') {
         return Err(AppError::InvalidPath(
             "Relative path cannot be empty or contain NUL bytes".into(),
@@ -395,7 +423,7 @@ fn resolve_write_path(root: &Path, clean_rel: &Path) -> Result<PathBuf, AppError
     Ok(canonical_parent.join(file_name))
 }
 
-fn path_to_slash(path: &Path) -> String {
+pub(crate) fn path_to_slash(path: &Path) -> String {
     path.components()
         .map(|c| c.as_os_str().to_string_lossy().to_string())
         .collect::<Vec<_>>()
@@ -515,5 +543,27 @@ mod tests {
             .write_file("big.txt", &big)
             .expect_err("oversized write rejected");
         assert_eq!(big_write_err.code(), "FILE_TOO_LARGE");
+
+        // Conflict guard when disk mtime differs from expected
+        let initial = svc.read_file("hello.txt").expect("read hello");
+        let conflict_err = svc
+            .write_file_checked(
+                "hello.txt",
+                "stale overwrite",
+                initial.modified_ms.map(|m| m.saturating_sub(5000)),
+                false,
+            )
+            .expect_err("stale write must detect conflict");
+        assert_eq!(conflict_err.code(), "FILE_CONFLICT");
+
+        let forced = svc
+            .write_file_checked(
+                "hello.txt",
+                "forced overwrite",
+                initial.modified_ms.map(|m| m.saturating_sub(5000)),
+                true,
+            )
+            .expect("forced write succeeds");
+        assert_eq!(forced.relative_path, "hello.txt");
     }
 }

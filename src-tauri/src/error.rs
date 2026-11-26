@@ -45,6 +45,25 @@ pub enum AppError {
         message: String,
     },
 
+    #[error("Storage error: {0}")]
+    StorageError(String),
+
+    #[error("Git error: {0}")]
+    GitError(String),
+
+    #[error("Refusing to remove dirty git worktree: {0}")]
+    GitDirtyWorktree(String),
+
+    #[error("Search error: {0}")]
+    SearchError(String),
+
+    #[error("File modified externally on disk: {relative_path}")]
+    FileConflict {
+        relative_path: String,
+        disk_modified_ms: Option<u64>,
+        expected_modified_ms: Option<u64>,
+    },
+
     #[error("I/O error: {0}")]
     Io(String),
 }
@@ -65,6 +84,11 @@ impl AppError {
             Self::SshError(_) => "SSH_ERROR",
             Self::HostKeyChanged(_) => "HOST_KEY_CHANGED",
             Self::GitHubError { .. } => "GITHUB_ERROR",
+            Self::StorageError(_) => "STORAGE_ERROR",
+            Self::GitError(_) => "GIT_ERROR",
+            Self::GitDirtyWorktree(_) => "GIT_DIRTY_WORKTREE",
+            Self::SearchError(_) => "SEARCH_ERROR",
+            Self::FileConflict { .. } => "FILE_CONFLICT",
             Self::Io(_) => "IO_ERROR",
         }
     }

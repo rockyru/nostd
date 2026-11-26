@@ -1,0 +1,718 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use serde::Serialize;
+
+use crate::error::AppError;
+use crate::workspace::{normalize_relative, path_to_slash, MAX_FILE_BYTES};
+
+const GIT_BIN: &str = "/usr/bin/git";
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileChange {
+    pub relative_path: String,
+    pub index_status: String,
+    pub worktree_status: String,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub untracked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatusSummary {
+    pub is_repo: bool,
+    pub branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub dirty: bool,
+    pub ahead: u32,
+    pub behind: u32,
+    pub entries: Vec<GitFileChange>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchInfo {
+    pub name: String,
+    pub head_sha: String,
+    pub upstream: Option<String>,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileDiff {
+    pub relative_path: String,
+    pub staged: bool,
+    pub original_content: String,
+    pub modified_content: String,
+    pub is_new_file: bool,
+    pub is_deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorktreeInfo {
+    pub path: String,
+    pub head_sha: Option<String>,
+    pub branch: Option<String>,
+    pub is_main: bool,
+    pub is_detached: bool,
+    pub is_dirty: bool,
+}
+
+pub fn validate_branch_name(name: &str) -> Result<(), AppError> {
+    if name.is_empty()
+        || name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.ends_with(".lock")
+        || name.contains("..")
+        || name.contains("@{")
+        || name.contains("//")
+        || name.contains('\0')
+    {
+        return Err(AppError::GitError(format!(
+            "Invalid git branch name: {name}"
+        )));
+    }
+
+    for ch in name.chars() {
+        if ch.is_control()
+            || ch.is_whitespace()
+            || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        {
+            return Err(AppError::GitError(format!(
+                "Invalid character in git branch name: {name}"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+pub fn sanitize_worktree_slug(branch: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in branch.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+
+    let trimmed = slug.trim_matches('-');
+    let capped: String = trimmed.chars().take(48).collect();
+    let final_slug = capped.trim_matches('-');
+    if final_slug.is_empty() {
+        "worktree".to_string()
+    } else {
+        final_slug.to_string()
+    }
+}
+
+pub fn git_status(root: &Path) -> Result<GitStatusSummary, AppError> {
+    if !is_inside_work_tree(root)? {
+        return Ok(GitStatusSummary {
+            is_repo: false,
+            branch: None,
+            head_sha: None,
+            dirty: false,
+            ahead: 0,
+            behind: 0,
+            entries: Vec::new(),
+        });
+    }
+
+    let out = run_git(root, &["status", "--porcelain=v2", "--branch", "-z"])?;
+    parse_porcelain_v2(&out.stdout)
+}
+
+pub fn git_branches(root: &Path) -> Result<Vec<GitBranchInfo>, AppError> {
+    if !is_inside_work_tree(root)? {
+        return Ok(Vec::new());
+    }
+
+    let out = run_git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(HEAD)%09%(refname:short)%09%(objectname:short)%09%(upstream:short)",
+            "refs/heads",
+        ],
+    )?;
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut branches = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let upstream = parts
+            .get(3)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        branches.push(GitBranchInfo {
+            is_current: parts[0].trim() == "*",
+            name: parts[1].to_string(),
+            head_sha: parts[2].to_string(),
+            upstream,
+        });
+    }
+
+    Ok(branches)
+}
+
+pub fn git_file_diff(
+    root: &Path,
+    relative_path: &str,
+    staged: bool,
+) -> Result<GitFileDiff, AppError> {
+    if !is_inside_work_tree(root)? {
+        return Err(AppError::GitError(
+            "Current workspace is not a git repository".into(),
+        ));
+    }
+
+    let canonical_root = fs::canonicalize(root)?;
+    let norm = normalize_relative(relative_path)?;
+    let slash_path = path_to_slash(&norm);
+
+    let (original_opt, modified_opt) = if staged {
+        let head_spec = format!("HEAD:{slash_path}");
+        let index_spec = format!(":0:{slash_path}");
+        let orig = read_git_object_text(&canonical_root, &head_spec, &slash_path)?;
+        let modi = read_git_object_text(&canonical_root, &index_spec, &slash_path)?;
+        (orig, modi)
+    } else {
+        let index_spec = format!(":0:{slash_path}");
+        let index_content = read_git_object_text(&canonical_root, &index_spec, &slash_path)?;
+        let orig = match index_content {
+            Some(c) => Some(c),
+            None => {
+                read_git_object_text(&canonical_root, &format!("HEAD:{slash_path}"), &slash_path)?
+            }
+        };
+        let worktree_content = read_worktree_text(&canonical_root, &norm, &slash_path)?;
+        (orig, worktree_content)
+    };
+
+    let is_new_file = original_opt.is_none() && modified_opt.is_some();
+    let is_deleted = original_opt.is_some() && modified_opt.is_none();
+
+    Ok(GitFileDiff {
+        relative_path: slash_path,
+        staged,
+        original_content: original_opt.unwrap_or_default(),
+        modified_content: modified_opt.unwrap_or_default(),
+        is_new_file,
+        is_deleted,
+    })
+}
+
+pub fn git_worktrees(root: &Path) -> Result<Vec<GitWorktreeInfo>, AppError> {
+    if !is_inside_work_tree(root)? {
+        return Ok(Vec::new());
+    }
+
+    let out = run_git(root, &["worktree", "list", "--porcelain"])?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut worktrees = Vec::new();
+    let mut current: Option<GitWorktreeInfo> = None;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end();
+        if line.is_empty() {
+            if let Some(wt) = current.take() {
+                worktrees.push(wt);
+            }
+            continue;
+        }
+        if let Some(path_str) = line.strip_prefix("worktree ") {
+            if let Some(wt) = current.take() {
+                worktrees.push(wt);
+            }
+            let canon = fs::canonicalize(path_str)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| path_str.to_string());
+            current = Some(GitWorktreeInfo {
+                path: canon,
+                head_sha: None,
+                branch: None,
+                is_main: worktrees.is_empty(),
+                is_detached: false,
+                is_dirty: false,
+            });
+        } else if let Some(wt) = current.as_mut() {
+            if let Some(sha) = line.strip_prefix("HEAD ") {
+                wt.head_sha = Some(sha.chars().take(8).collect());
+            } else if let Some(branch_ref) = line.strip_prefix("branch ") {
+                let short = branch_ref
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(branch_ref)
+                    .to_string();
+                wt.branch = Some(short);
+            } else if line == "detached" {
+                wt.is_detached = true;
+            }
+        }
+    }
+
+    if let Some(wt) = current.take() {
+        worktrees.push(wt);
+    }
+
+    for wt in &mut worktrees {
+        wt.is_dirty = check_worktree_dirty(Path::new(&wt.path))?;
+    }
+
+    Ok(worktrees)
+}
+
+pub fn git_worktree_create(
+    root: &Path,
+    branch_name: &str,
+    create_branch: bool,
+    base_ref: Option<&str>,
+) -> Result<GitWorktreeInfo, AppError> {
+    if !is_inside_work_tree(root)? {
+        return Err(AppError::GitError(
+            "Current workspace is not a git repository".into(),
+        ));
+    }
+
+    validate_branch_name(branch_name)?;
+    let check_ref = Command::new(GIT_BIN)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["check-ref-format", "--branch", branch_name])
+        .output()
+        .map_err(|e| AppError::GitError(format!("Failed running git check-ref-format: {e}")))?;
+    if !check_ref.status.success() {
+        return Err(AppError::GitError(format!(
+            "Invalid git branch name '{branch_name}'"
+        )));
+    }
+
+    if let Some(base) = base_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        validate_branch_name(base)?;
+    }
+
+    let canonical_root = fs::canonicalize(root)?;
+    let parent = canonical_root.parent().ok_or_else(|| {
+        AppError::GitError("Repository has no parent directory for worktree".into())
+    })?;
+    let repo_name = canonical_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("repo");
+
+    let slug = sanitize_worktree_slug(branch_name);
+    let target = parent.join(format!("{repo_name}-wt-{slug}"));
+    if target.exists() {
+        return Err(AppError::GitError(format!(
+            "Target worktree directory already exists: {}",
+            target.display()
+        )));
+    }
+
+    let target_str = target.to_string_lossy().to_string();
+    let mut args = vec!["worktree", "add"];
+    if create_branch {
+        args.push("-b");
+        args.push(branch_name);
+        args.push("--");
+        args.push(&target_str);
+        if let Some(base) = base_ref.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push(base);
+        }
+    } else {
+        args.push("--");
+        args.push(&target_str);
+        args.push(branch_name);
+    }
+
+    run_git(&canonical_root, &args)?;
+    let target_canon = fs::canonicalize(&target).unwrap_or(target);
+    let target_canon_str = target_canon.to_string_lossy().to_string();
+
+    let all = git_worktrees(&canonical_root)?;
+    all.into_iter()
+        .find(|w| w.path == target_canon_str)
+        .ok_or_else(|| AppError::GitError("Created worktree not found in git worktree list".into()))
+}
+
+pub fn git_worktree_remove(root: &Path, worktree_path: &str) -> Result<(), AppError> {
+    if !is_inside_work_tree(root)? {
+        return Err(AppError::GitError(
+            "Current workspace is not a git repository".into(),
+        ));
+    }
+
+    let candidate_canon = fs::canonicalize(worktree_path)
+        .map_err(|_| AppError::NotFound(format!("Worktree path not found: {worktree_path}")))?;
+    let candidate_str = candidate_canon.to_string_lossy().to_string();
+
+    let worktrees = git_worktrees(root)?;
+    let target = worktrees
+        .iter()
+        .find(|w| w.path == candidate_str)
+        .ok_or_else(|| {
+            AppError::GitError(format!(
+                "Path is not a registered worktree of this repository: {candidate_str}"
+            ))
+        })?;
+
+    if target.is_main {
+        return Err(AppError::GitError(
+            "Refusing to remove the main repository worktree".into(),
+        ));
+    }
+
+    if check_worktree_dirty(&candidate_canon)? {
+        return Err(AppError::GitDirtyWorktree(candidate_str));
+    }
+
+    run_git(root, &["worktree", "remove", "--", &candidate_str])?;
+    Ok(())
+}
+
+fn is_inside_work_tree(root: &Path) -> Result<bool, AppError> {
+    let out = Command::new(GIT_BIN)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .map_err(|e| AppError::GitError(format!("Failed running {GIT_BIN}: {e}")))?;
+
+    Ok(out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true")
+}
+
+fn check_worktree_dirty(wt_path: &Path) -> Result<bool, AppError> {
+    let out = Command::new(GIT_BIN)
+        .current_dir(wt_path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["status", "--porcelain=v1"])
+        .output()
+        .map_err(|e| AppError::GitError(format!("Failed checking worktree status: {e}")))?;
+
+    if !out.status.success() {
+        return Err(AppError::GitError(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
+    }
+    Ok(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
+}
+
+fn run_git(root: &Path, args: &[&str]) -> Result<std::process::Output, AppError> {
+    let out = Command::new(GIT_BIN)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .output()
+        .map_err(|e| AppError::GitError(format!("Failed executing git: {e}")))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(AppError::GitError(if stderr.is_empty() {
+            format!("git {:?} exited with {:?}", args, out.status.code())
+        } else {
+            stderr
+        }));
+    }
+
+    Ok(out)
+}
+
+fn read_git_object_text(
+    root: &Path,
+    rev_spec: &str,
+    display_path: &str,
+) -> Result<Option<String>, AppError> {
+    let out = Command::new(GIT_BIN)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["show", rev_spec])
+        .output()
+        .map_err(|e| AppError::GitError(format!("Failed running git show: {e}")))?;
+
+    if !out.status.success() {
+        return Ok(None);
+    }
+
+    if out.stdout.len() as u64 > MAX_FILE_BYTES {
+        return Err(AppError::FileTooLarge {
+            max_bytes: MAX_FILE_BYTES,
+            actual_bytes: out.stdout.len() as u64,
+        });
+    }
+
+    if out.stdout.contains(&0) {
+        return Err(AppError::BinaryOrInvalidUtf8(display_path.to_string()));
+    }
+
+    let text = String::from_utf8(out.stdout)
+        .map_err(|_| AppError::BinaryOrInvalidUtf8(display_path.to_string()))?;
+    Ok(Some(text))
+}
+
+fn read_worktree_text(
+    canonical_root: &Path,
+    clean_rel: &Path,
+    display_path: &str,
+) -> Result<Option<String>, AppError> {
+    let candidate = canonical_root.join(clean_rel);
+    match fs::symlink_metadata(&candidate) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(AppError::Io(err.to_string())),
+    }
+
+    let canon = fs::canonicalize(&candidate)?;
+    if !canon.starts_with(canonical_root) {
+        return Err(AppError::PathEscape(display_path.to_string()));
+    }
+
+    let meta = fs::metadata(&canon)?;
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(AppError::FileTooLarge {
+            max_bytes: MAX_FILE_BYTES,
+            actual_bytes: meta.len(),
+        });
+    }
+
+    let bytes = fs::read(&canon)?;
+    if bytes.contains(&0) {
+        return Err(AppError::BinaryOrInvalidUtf8(display_path.to_string()));
+    }
+
+    let text = String::from_utf8(bytes)
+        .map_err(|_| AppError::BinaryOrInvalidUtf8(display_path.to_string()))?;
+    Ok(Some(text))
+}
+
+fn parse_porcelain_v2(raw: &[u8]) -> Result<GitStatusSummary, AppError> {
+    let mut branch: Option<String> = None;
+    let mut head_sha: Option<String> = None;
+    let mut ahead = 0u32;
+    let mut behind = 0u32;
+    let mut entries = Vec::new();
+    let mut seen_paths = HashSet::new();
+
+    let records: Vec<&[u8]> = raw.split(|b| *b == 0).filter(|r| !r.is_empty()).collect();
+    let mut idx = 0usize;
+
+    while idx < records.len() {
+        let rec = String::from_utf8_lossy(records[idx]);
+        if let Some(rest) = rec.strip_prefix("# ") {
+            if let Some(head) = rest.strip_prefix("branch.head ") {
+                if head != "(detached)" {
+                    branch = Some(head.to_string());
+                }
+            } else if let Some(oid) = rest.strip_prefix("branch.oid ") {
+                if oid != "(initial)" {
+                    head_sha = Some(oid.chars().take(8).collect());
+                }
+            } else if let Some(ab) = rest.strip_prefix("branch.ab ") {
+                for part in ab.split_whitespace() {
+                    if let Some(a) = part.strip_prefix('+') {
+                        ahead = a.parse::<u32>().unwrap_or(0);
+                    } else if let Some(b) = part.strip_prefix('-') {
+                        behind = b.parse::<u32>().unwrap_or(0);
+                    }
+                }
+            }
+            idx += 1;
+            continue;
+        }
+
+        if rec.starts_with("1 ") || rec.starts_with("u ") {
+            let fields: Vec<&str> = rec.splitn(9, ' ').collect();
+            if fields.len() >= 9 {
+                let xy = fields[1];
+                let path = fields[8].to_string();
+                push_entry(&mut entries, &mut seen_paths, path, xy);
+            }
+            idx += 1;
+        } else if rec.starts_with("2 ") {
+            let fields: Vec<&str> = rec.splitn(10, ' ').collect();
+            if fields.len() >= 10 {
+                let xy = fields[1];
+                let path = fields[9].to_string();
+                push_entry(&mut entries, &mut seen_paths, path, xy);
+            }
+            // Rename/copy records carry an extra NUL-separated origPath record.
+            idx += 2;
+        } else if let Some(path) = rec.strip_prefix("? ") {
+            push_entry(&mut entries, &mut seen_paths, path.to_string(), "??");
+            idx += 1;
+        } else {
+            idx += 1;
+        }
+    }
+
+    let dirty = !entries.is_empty();
+    Ok(GitStatusSummary {
+        is_repo: true,
+        branch,
+        head_sha,
+        dirty,
+        ahead,
+        behind,
+        entries,
+    })
+}
+
+fn push_entry(
+    entries: &mut Vec<GitFileChange>,
+    seen: &mut HashSet<String>,
+    path: String,
+    xy: &str,
+) {
+    if !seen.insert(path.clone()) {
+        return;
+    }
+    let mut chars = xy.chars();
+    let x = chars.next().unwrap_or('.');
+    let y = chars.next().unwrap_or('.');
+    let untracked = x == '?' && y == '?';
+    let staged = !untracked && x != '.';
+    let unstaged = !untracked && y != '.';
+
+    entries.push(GitFileChange {
+        relative_path: path,
+        index_status: x.to_string(),
+        worktree_status: y.to_string(),
+        staged,
+        unstaged,
+        untracked,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn git_cmd(dir: &Path, args: &[&str]) {
+        let out = Command::new(GIT_BIN)
+            .current_dir(dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "-c",
+                "user.name=nostd-test",
+                "-c",
+                "user.email=test@nostd.local",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn non_git_dir_returns_is_repo_false() {
+        let dir = tempdir().expect("tempdir");
+        let summary = git_status(dir.path()).expect("status");
+        assert!(!summary.is_repo);
+        assert!(git_branches(dir.path()).expect("branches").is_empty());
+        assert!(git_worktrees(dir.path()).expect("worktrees").is_empty());
+    }
+
+    #[test]
+    fn status_branches_diff_and_worktree_lifecycle() {
+        let container = tempdir().expect("container");
+        let repo = container.path().join("demo-repo");
+        fs::create_dir_all(&repo).expect("create repo dir");
+
+        git_cmd(&repo, &["init", "-b", "main"]);
+        fs::write(repo.join("README.md"), "line 1\n").expect("write README");
+        git_cmd(&repo, &["add", "README.md"]);
+        git_cmd(&repo, &["commit", "-m", "initial commit"]);
+
+        let clean = git_status(&repo).expect("clean status");
+        assert!(clean.is_repo);
+        assert_eq!(clean.branch.as_deref(), Some("main"));
+        assert!(!clean.dirty);
+
+        // Staged + unstaged + untracked states
+        fs::write(repo.join("README.md"), "line 1\nline 2 staged\n").expect("stage edit");
+        git_cmd(&repo, &["add", "README.md"]);
+        fs::write(
+            repo.join("README.md"),
+            "line 1\nline 2 staged\nline 3 unstaged\n",
+        )
+        .expect("unstaged edit");
+        fs::write(repo.join("notes.txt"), "untracked\n").expect("untracked file");
+
+        let dirty = git_status(&repo).expect("dirty status");
+        assert!(dirty.dirty);
+        assert_eq!(dirty.entries.len(), 2);
+
+        let staged_diff = git_file_diff(&repo, "README.md", true).expect("staged diff");
+        assert_eq!(staged_diff.original_content, "line 1\n");
+        assert_eq!(staged_diff.modified_content, "line 1\nline 2 staged\n");
+
+        let unstaged_diff = git_file_diff(&repo, "README.md", false).expect("unstaged diff");
+        assert_eq!(unstaged_diff.original_content, "line 1\nline 2 staged\n");
+        assert_eq!(
+            unstaged_diff.modified_content,
+            "line 1\nline 2 staged\nline 3 unstaged\n"
+        );
+
+        let branches = git_branches(&repo).expect("branches");
+        assert_eq!(branches.len(), 1);
+        assert!(branches[0].is_current);
+        assert_eq!(branches[0].name, "main");
+
+        // Reject option injection in branch names
+        let bad_branch = git_worktree_create(&repo, "--orphan=evil", true, None)
+            .expect_err("option injection rejected");
+        assert_eq!(bad_branch.code(), "GIT_ERROR");
+
+        // Create worktree on new branch
+        let wt =
+            git_worktree_create(&repo, "feat/sidebar-git", true, None).expect("create worktree");
+        assert_eq!(wt.branch.as_deref(), Some("feat/sidebar-git"));
+        assert!(!wt.is_main);
+        assert!(!wt.is_dirty);
+
+        let all_wt = git_worktrees(&repo).expect("list worktrees");
+        assert_eq!(all_wt.len(), 2);
+
+        // Make created worktree dirty and verify removal is refused
+        let wt_path = std::path::PathBuf::from(&wt.path);
+        fs::write(wt_path.join("uncommitted.txt"), "unsaved\n").expect("dirty wt");
+        let rm_err = git_worktree_remove(&repo, &wt.path)
+            .expect_err("dirty worktree removal must be refused");
+        assert_eq!(rm_err.code(), "GIT_DIRTY_WORKTREE");
+
+        // Clean up uncommitted file and verify removal succeeds
+        fs::remove_file(wt_path.join("uncommitted.txt")).expect("clean wt");
+        git_worktree_remove(&repo, &wt.path).expect("remove clean worktree");
+        assert_eq!(git_worktrees(&repo).expect("after remove").len(), 1);
+    }
+}
