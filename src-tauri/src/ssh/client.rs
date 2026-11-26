@@ -72,6 +72,11 @@ pub fn append_hardened_ssh_transport_args(
         .known_hosts_file
         .to_str()
         .ok_or_else(|| AppError::InvalidPath("Invalid known_hosts path".into()))?;
+    if known_hosts.contains('"') || known_hosts.contains('\n') || known_hosts.contains('\r') {
+        return Err(AppError::InvalidPath(
+            "Invalid character in known_hosts path".into(),
+        ));
+    }
     let timeout = target.timeout_secs.clamp(2, 60);
 
     args.extend([
@@ -82,7 +87,7 @@ pub fn append_hardened_ssh_transport_args(
         "-o".to_string(),
         "StrictHostKeyChecking=yes".to_string(),
         "-o".to_string(),
-        format!("UserKnownHostsFile={known_hosts}"),
+        format!("UserKnownHostsFile=\"{known_hosts}\""),
         "-o".to_string(),
         "ForwardAgent=no".to_string(),
         "-o".to_string(),
@@ -226,6 +231,7 @@ mod tests {
         };
         let args = build_ssh_metrics_args(&target).expect("valid args");
         assert!(args.contains(&"StrictHostKeyChecking=yes".to_string()));
+        assert!(args.contains(&"UserKnownHostsFile=\"/tmp/known_hosts\"".to_string()));
         assert!(args.contains(&"ForwardAgent=no".to_string()));
         assert!(args.contains(&"ClearAllForwardings=yes".to_string()));
         assert!(args.contains(&"IdentitiesOnly=yes".to_string()));
