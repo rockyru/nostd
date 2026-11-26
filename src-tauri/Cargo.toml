@@ -1,0 +1,27 @@
+[package]
+name = "nostd-desktop"
+version = "0.1.0"
+description = "nostd local-first engineering workspace prototype"
+authors = ["rmbergonia <rmbergonia1@up.edu.ph>"]
+edition = "2021"
+
+[lib]
+name = "nostd_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+portable-pty = "0.9"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
