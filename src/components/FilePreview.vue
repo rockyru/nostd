@@ -343,7 +343,8 @@ const csvTable = computed(() => {
 }
 
 .md-body {
-  max-width: 780px;
+  width: 100%;
+  max-width: 1200px;
   margin: 0 auto;
   line-height: 1.6;
   font-size: 13px;

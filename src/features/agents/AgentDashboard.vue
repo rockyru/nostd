@@ -679,7 +679,7 @@ async function openChangeDiffInSplit(
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: 780px;
+  max-width: 1080px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -805,7 +805,7 @@ async function openChangeDiffInSplit(
 .composer-wrap {
   position: relative;
   width: 100%;
-  max-width: 680px;
+  max-width: 980px;
   margin: 0 auto 8px;
   padding: 0 16px;
   box-sizing: border-box;
