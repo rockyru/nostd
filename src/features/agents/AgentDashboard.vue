@@ -196,19 +196,29 @@ async function onSendPrompt(preset?: string): Promise<void> {
       <form class="composer-box" @submit.prevent="onSendPrompt()">
         <textarea
           v-model="promptText"
-          rows="3"
+          rows="2"
           class="composer-textarea"
-          placeholder="Ask anything about this repo (Cmd/Ctrl+Enter to send)..."
+          placeholder="Ask about this project (Cmd/Ctrl+Enter to send)..."
           :disabled="!canSendPrompt"
           @keydown.meta.enter="onSendPrompt()"
           @keydown.ctrl.enter="onSendPrompt()"
         />
         <div class="composer-footer">
-          <span class="mono-muted">
-            {{ agents.activeSession ? 'ACP session active' : acpProvider ? 'Auto-starts ACP on send' : 'ACP unavailable' }}
-          </span>
-          <button type="submit" class="btn primary-send" :disabled="!canSendPrompt || !promptText.trim()">
-            {{ agents.loading ? 'Running...' : 'Send' }}
+          <div class="composer-meta">
+            <span v-if="workspace.activeTab" class="file-chip" :title="workspace.activeTab.relativePath">
+              {{ workspace.activeTab.name }}
+            </span>
+            <span class="mono-muted">
+              {{ agents.activeSession ? 'ACP active' : acpProvider ? 'Auto-starts ACP' : 'ACP unavailable' }}
+            </span>
+          </div>
+          <button
+            type="submit"
+            class="btn primary-send"
+            :disabled="!canSendPrompt || !promptText.trim()"
+            title="Send prompt"
+          >
+            {{ agents.loading ? '...' : '↑' }}
           </button>
         </div>
       </form>
@@ -272,20 +282,27 @@ async function onSendPrompt(preset?: string): Promise<void> {
 }
 
 .composer-box {
-  margin: 0 16px;
-  padding: 10px;
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto 12px;
+  padding: 10px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--bg-surface);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.composer-box:focus-within {
+  border-color: var(--accent);
 }
 
 .composer-textarea {
   width: 100%;
   box-sizing: border-box;
-  resize: vertical;
+  resize: none;
   border: none;
   outline: none;
   background: transparent;
@@ -299,12 +316,38 @@ async function onSendPrompt(preset?: string): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.composer-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.file-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .primary-send {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
   background: var(--accent-muted);
   border-color: transparent;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .dash-header {

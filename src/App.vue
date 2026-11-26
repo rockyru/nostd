@@ -227,6 +227,16 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="btn"
+        :class="{ toggled: agentsStore.showDashboard }"
+        title="Toggle Centered AI Chat (keeps project files on left)"
+        @click="agentsStore.showDashboard = !agentsStore.showDashboard"
+      >
+        AI Chat
+      </button>
+
+      <button
+        type="button"
+        class="btn"
         :class="{ toggled: showPreview }"
         title="Toggle Localhost Preview"
         @click="showPreview = !showPreview"
