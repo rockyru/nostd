@@ -27,6 +27,24 @@ pub enum AppError {
     #[error("External editor not available: {0}")]
     EditorNotFound(String),
 
+    #[error("Agent error: {0}")]
+    AgentError(String),
+
+    #[error("Operation timed out: {0}")]
+    Timeout(String),
+
+    #[error("SSH error: {0}")]
+    SshError(String),
+
+    #[error("SSH host key changed (possible MITM): {0}")]
+    HostKeyChanged(String),
+
+    #[error("GitHub API error (status {status:?}): {message}")]
+    GitHubError {
+        status: Option<u16>,
+        message: String,
+    },
+
     #[error("I/O error: {0}")]
     Io(String),
 }
@@ -42,6 +60,11 @@ impl AppError {
             Self::NotFound(_) => "NOT_FOUND",
             Self::PtyError(_) => "PTY_ERROR",
             Self::EditorNotFound(_) => "EDITOR_NOT_FOUND",
+            Self::AgentError(_) => "AGENT_ERROR",
+            Self::Timeout(_) => "TIMEOUT",
+            Self::SshError(_) => "SSH_ERROR",
+            Self::HostKeyChanged(_) => "HOST_KEY_CHANGED",
+            Self::GitHubError { .. } => "GITHUB_ERROR",
             Self::Io(_) => "IO_ERROR",
         }
     }

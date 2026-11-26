@@ -1,6 +1,9 @@
+pub mod agents;
 pub mod commands;
 pub mod error;
+pub mod github;
 pub mod handoff;
+pub mod ssh;
 pub mod terminal;
 pub mod workspace;
 
