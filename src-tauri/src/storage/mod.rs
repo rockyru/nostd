@@ -206,7 +206,9 @@ impl AppSettings {
         };
 
         let sidebar_panel = match self.sidebar_panel.as_str() {
-            "explorer" | "search" | "git" | "servers" | "settings" => self.sidebar_panel.clone(),
+            "explorer" | "search" | "git" | "github" | "agents" | "servers" | "settings" => {
+                self.sidebar_panel.clone()
+            }
             _ => "explorer".to_string(),
         };
 
@@ -290,6 +292,7 @@ impl StorageService {
             ));
         }
 
+        let normalized_path = normalize_workspace_path(canonical_path);
         let now = now_ms();
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(map_sqlite_err)?;
@@ -297,7 +300,7 @@ impl StorageService {
         let existing: Option<(String, bool)> = tx
             .query_row(
                 "SELECT id, pinned FROM workspaces WHERE canonical_path = ?1",
-                params![canonical_path],
+                params![normalized_path],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0)),
             )
             .optional()
@@ -312,7 +315,7 @@ impl StorageService {
                 .map_err(map_sqlite_err)?;
                 WorkspaceRecord {
                     id,
-                    canonical_path: canonical_path.to_string(),
+                    canonical_path: normalized_path.clone(),
                     name: name.to_string(),
                     pinned,
                     last_opened_ms: now,
@@ -323,12 +326,12 @@ impl StorageService {
                 tx.execute(
                     "INSERT INTO workspaces (id, canonical_path, name, pinned, last_opened_ms)
                      VALUES (?1, ?2, ?3, 0, ?4)",
-                    params![id, canonical_path, name, now as i64],
+                    params![id, normalized_path, name, now as i64],
                 )
                 .map_err(map_sqlite_err)?;
                 WorkspaceRecord {
                     id,
-                    canonical_path: canonical_path.to_string(),
+                    canonical_path: normalized_path,
                     name: name.to_string(),
                     pinned: false,
                     last_opened_ms: now,
@@ -355,8 +358,14 @@ impl StorageService {
             .map_err(map_sqlite_err)?;
 
         let mut list = Vec::new();
+        let mut seen_paths = std::collections::HashSet::new();
         for row in rows {
-            list.push(row.map_err(map_sqlite_err)?);
+            let mut ws = row.map_err(map_sqlite_err)?;
+            let norm = normalize_workspace_path(&ws.canonical_path);
+            if seen_paths.insert(norm.clone()) {
+                ws.canonical_path = norm;
+                list.push(ws);
+            }
         }
         Ok(list)
     }
@@ -1438,6 +1447,28 @@ fn row_to_server_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<ServerProf
     })
 }
 
+fn normalize_workspace_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push(ch);
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    if out.len() > 1 {
+        while out.ends_with('/') {
+            out.pop();
+        }
+    }
+    out
+}
+
 fn row_to_workspace(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
     Ok(WorkspaceRecord {
         id: row.get(0)?,
@@ -1628,6 +1659,35 @@ mod tests {
             .load_workspace_session("/tmp/project-a")
             .expect("load deleted")
             .is_none());
+    }
+
+    #[test]
+    fn workspace_list_deduplicates_double_slashes() {
+        let svc = StorageService::open_in_memory().expect("in-memory db");
+        {
+            let conn = svc.lock_conn().expect("lock");
+            conn.execute(
+                "INSERT INTO workspaces (id, canonical_path, name, pinned, last_opened_ms)
+                 VALUES ('id-1', '/Users/demo/dev/app', 'app', 0, 100)",
+                [],
+            )
+            .expect("insert 1");
+            conn.execute(
+                "INSERT INTO workspaces (id, canonical_path, name, pinned, last_opened_ms)
+                 VALUES ('id-2', '//Users/demo/dev/app', 'app', 0, 200)",
+                [],
+            )
+            .expect("insert 2");
+        }
+
+        let list = svc.list_workspaces().expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].canonical_path, "/Users/demo/dev/app");
+
+        let upserted = svc
+            .upsert_workspace("//Users/demo/dev/other/", "other")
+            .expect("upsert normalized");
+        assert_eq!(upserted.canonical_path, "/Users/demo/dev/other");
     }
 
     #[test]

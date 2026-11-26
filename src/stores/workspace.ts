@@ -133,7 +133,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   async function refreshRecentWorkspaces(): Promise<void> {
     try {
-      recentWorkspaces.value = await listRecentWorkspaces();
+      const list = await listRecentWorkspaces();
+      const seenPaths = new Set<string>();
+      const deduped: WorkspaceRecord[] = [];
+      for (const ws of list) {
+        const normPath = ws.canonicalPath.replace(/\/+/g, '/').replace(/\/+$/, '').toLowerCase();
+        if (seenPaths.has(normPath)) continue;
+        seenPaths.add(normPath);
+        deduped.push(ws);
+      }
+      recentWorkspaces.value = deduped;
     } catch {
       // Non-fatal in test/headless contexts
     }

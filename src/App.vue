@@ -98,6 +98,17 @@ watch(
   },
 );
 
+function recentWorkspaceLabel(ws: { name: string; canonicalPath: string; pinned: boolean }): string {
+  const prefix = ws.pinned ? '★ ' : '';
+  const hasDuplicateName = store.recentWorkspaces.filter((w) => w.name === ws.name).length > 1;
+  if (!hasDuplicateName) {
+    return `${prefix}${ws.name}`;
+  }
+  const parts = ws.canonicalPath.split('/').filter(Boolean);
+  const parent = parts.length >= 2 ? parts[parts.length - 2] : ws.canonicalPath;
+  return `${prefix}${ws.name} (${parent})`;
+}
+
 watch(
   () => githubStore.showDashboard,
   (open) => {
@@ -162,7 +173,7 @@ onBeforeUnmount(() => {
           :key="ws.id"
           :value="ws.canonicalPath"
         >
-          {{ ws.pinned ? '★ ' : '' }}{{ ws.name }}
+          {{ recentWorkspaceLabel(ws) }}
         </option>
       </select>
 

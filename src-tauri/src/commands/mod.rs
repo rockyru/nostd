@@ -25,6 +25,8 @@ use crate::github::{
     GitHubWorkflowDef, GitHubWorkflowJob, GitHubWorkflowRun, DEFAULT_MAX_JOB_LOG_BYTES,
 };
 use crate::handoff::{self, ExternalEditorId, ExternalEditorInfo};
+use crate::runtime::lsp::{discover_lsp_servers, validate_local_preview_url, LspServerStatus};
+use crate::runtime::{collect_runtime_budget, RuntimeBudgetSnapshot};
 use crate::ssh::client::{collect_remote_metrics, run_ssh_command, ssh_target_from_profile};
 use crate::ssh::infra::{
     build_guarded_infra_command, build_readonly_logs_command, parse_infra_snapshot,
@@ -34,6 +36,7 @@ use crate::ssh::known_hosts::{
     forget_host_key, probe_host_key, trust_host_key, HostVerificationResult,
 };
 use crate::ssh::metrics::LinuxMetricsSnapshot;
+use crate::ssh::remote_edit::{check_remote_reconnect_conflict, RemoteReconnectCheck};
 use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
     AppSettings, DeploymentActionInput, DeploymentRecord, InfraAuditInput, InfraAuditRecord,
@@ -1072,4 +1075,39 @@ pub fn agent_build_diagnostic_prompt(
 #[tauri::command]
 pub fn agent_extract_proposed_fixes(agent_output: String) -> ProposedFixPlan {
     parse_proposed_fixes(&agent_output)
+}
+
+#[tauri::command]
+pub fn runtime_get_budget_snapshot(state: State<'_, AppState>) -> RuntimeBudgetSnapshot {
+    collect_runtime_budget(
+        state.pty.active_session_count(),
+        state.agents.active_session_count(),
+    )
+}
+
+#[tauri::command]
+pub fn runtime_list_lsp_servers() -> Vec<LspServerStatus> {
+    discover_lsp_servers()
+}
+
+#[tauri::command]
+pub fn runtime_validate_preview_url(url: String) -> Result<String, AppError> {
+    validate_local_preview_url(&url)
+}
+
+#[tauri::command]
+pub fn remote_check_reconnect_conflict(
+    server_id: String,
+    remote_path: String,
+    base_hash: String,
+    latest_remote_content: String,
+    local_draft_dirty: bool,
+) -> RemoteReconnectCheck {
+    check_remote_reconnect_conflict(
+        &server_id,
+        &remote_path,
+        &base_hash,
+        &latest_remote_content,
+        local_draft_dirty,
+    )
 }

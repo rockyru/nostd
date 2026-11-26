@@ -418,6 +418,10 @@ impl AgentManager {
         Ok(())
     }
 
+    pub fn active_session_count(&self) -> usize {
+        self.sessions.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
     pub fn shutdown_all(&self) {
         let sessions: Vec<Arc<ManagedAcpSession>> = if let Ok(mut map) = self.sessions.lock() {
             map.drain().map(|(_, s)| s).collect()
