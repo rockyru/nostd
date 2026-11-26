@@ -120,6 +120,9 @@ pub fn run() {
             commands::infra_get_logs,
             commands::infra_execute_action,
             commands::infra_list_audit_logs,
+            commands::agent_sanitize_attachment,
+            commands::agent_build_diagnostic_prompt,
+            commands::agent_extract_proposed_fixes,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

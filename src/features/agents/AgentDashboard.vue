@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useAgentsStore } from '../../stores/agents';
+import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
 
 const agents = useAgentsStore();
 const promptText = ref('');
@@ -126,6 +127,8 @@ async function onSendPrompt(): Promise<void> {
         {{ agents.loading ? 'Running...' : 'Send' }}
       </button>
     </form>
+
+    <AgentDiagnosticsBox />
   </div>
 </template>
 

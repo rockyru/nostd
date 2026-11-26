@@ -9,6 +9,8 @@ import type {
   AppErrorPayload,
   AppSettings,
   DeploymentRecord,
+  DiagnosticAttachment,
+  DiagnosticSourceKind,
   DirEntry,
   ExternalEditorId,
   ExternalEditorInfo,
@@ -37,6 +39,7 @@ import type {
   PendingPermissionItem,
   PermissionDecision,
   PersistedTab,
+  ProposedFixPlan,
   ProviderDescriptor,
   PtyDataPayload,
   PtyExitPayload,
@@ -603,6 +606,33 @@ export async function infraListAuditLogs(
   limit = 40,
 ): Promise<InfraAuditRecord[]> {
   return invoke<InfraAuditRecord[]>('infra_list_audit_logs', { serverId, limit });
+}
+
+export async function agentSanitizeAttachment(
+  label: string,
+  sourceKind: DiagnosticSourceKind,
+  rawContent: string,
+  maxBytes?: number,
+): Promise<DiagnosticAttachment> {
+  return invoke<DiagnosticAttachment>('agent_sanitize_attachment', {
+    label,
+    sourceKind,
+    rawContent,
+    maxBytes: maxBytes ?? null,
+  });
+}
+
+export async function agentBuildDiagnosticPrompt(
+  userQuestion: string,
+  attachments: DiagnosticAttachment[],
+): Promise<string> {
+  return invoke<string>('agent_build_diagnostic_prompt', { userQuestion, attachments });
+}
+
+export async function agentExtractProposedFixes(
+  agentOutput: string,
+): Promise<ProposedFixPlan> {
+  return invoke<ProposedFixPlan>('agent_extract_proposed_fixes', { agentOutput });
 }
 
 export async function onPtyData(
