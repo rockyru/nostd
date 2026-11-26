@@ -1,0 +1,24 @@
+# Dependencies & builds
+node_modules/
+dist/
+dist-ssr/
+coverage/
+.vite/
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
