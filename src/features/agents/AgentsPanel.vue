@@ -68,6 +68,17 @@ async function onSendDirectPrompt(preset?: string): Promise<void> {
         {{ agents.error }}
       </div>
 
+      <div class="section-label">CENTERED AI VIEW</div>
+      <div class="card">
+        <button
+          type="button"
+          class="primary-btn"
+          @click="agents.showDashboard = true"
+        >
+          {{ agents.showDashboard ? 'AI Chat Open in Center' : 'Open Centered AI Chat' }}
+        </button>
+      </div>
+
       <div class="section-label">PROMPT BOX (NO TERMINAL NEEDED)</div>
       <div class="card">
         <textarea

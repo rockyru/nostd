@@ -121,6 +121,15 @@ watch(
 );
 
 watch(
+  () => store.settings.sidebarPanel,
+  (panel) => {
+    if (panel === 'agents') {
+      agentsStore.showDashboard = true;
+    }
+  },
+);
+
+watch(
   () => serversStore.pendingSshTerminal?.seq,
   (seq) => {
     if (seq && !store.settings.showTerminal) {
@@ -272,7 +281,7 @@ onBeforeUnmount(() => {
       <section class="center-pane">
         <ServerDashboard v-if="serversStore.showDashboard && serversStore.selectedServer" />
         <GitHubDashboard v-else-if="githubStore.showDashboard" />
-        <AgentDashboard v-else-if="agentsStore.showDashboard && agentsStore.activeSession" />
+        <AgentDashboard v-else-if="agentsStore.showDashboard" />
 
         <template v-else>
           <div v-if="store.openTabs.length > 0" class="tabstrip">
