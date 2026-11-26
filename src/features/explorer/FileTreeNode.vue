@@ -1,21 +1,41 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import FileTypeIcon from '../../components/FileTypeIcon.vue';
 import type { DirEntry } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 
-defineProps<{
+const props = defineProps<{
   entry: DirEntry;
   depth: number;
 }>();
 
 const store = useWorkspaceStore();
 const agents = useAgentsStore();
+const menuPos = ref<{ x: number; y: number } | null>(null);
+
+const isPreviewable = computed(() =>
+  !props.entry.isDir && /\.(md|markdown|mdx|json|jsonc|csv|tsv)$/i.test(props.entry.name),
+);
+
+function closeMenu(): void {
+  menuPos.value = null;
+}
+
+onMounted(() => {
+  window.addEventListener('click', closeMenu);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('click', closeMenu);
+});
 
 async function onClick(entry: DirEntry): Promise<void> {
+  closeMenu();
   if (entry.isDir) {
     await store.toggleDirectory(entry.relativePath);
   } else {
+    store.filePreviewMode = false;
     await store.openFile(entry.relativePath);
     if (!agents.splitEditor) {
       agents.showDashboard = false;
@@ -23,7 +43,30 @@ async function onClick(entry: DirEntry): Promise<void> {
   }
 }
 
+function onContextMenu(event: MouseEvent): void {
+  menuPos.value = { x: event.clientX, y: event.clientY };
+}
+
+async function openAsPreview(): Promise<void> {
+  closeMenu();
+  await store.openFile(props.entry.relativePath);
+  store.filePreviewMode = true;
+  if (!agents.splitEditor) {
+    agents.showDashboard = false;
+  }
+}
+
+async function openAsSource(): Promise<void> {
+  closeMenu();
+  store.filePreviewMode = false;
+  await store.openFile(props.entry.relativePath);
+  if (!agents.splitEditor) {
+    agents.showDashboard = false;
+  }
+}
+
 async function onNewFileInDir(entry: DirEntry): Promise<void> {
+  closeMenu();
   if (!store.expandedDirs[entry.relativePath]) {
     await store.toggleDirectory(entry.relativePath);
   }
@@ -43,6 +86,7 @@ async function onNewFileInDir(entry: DirEntry): Promise<void> {
       tabindex="0"
       @click="onClick(entry)"
       @keydown.enter="onClick(entry)"
+      @contextmenu.prevent.stop="onContextMenu($event)"
     >
       <span class="chevron">
         <template v-if="entry.isDir">
@@ -67,6 +111,39 @@ async function onNewFileInDir(entry: DirEntry): Promise<void> {
       >
         +
       </button>
+    </div>
+
+    <div
+      v-if="menuPos"
+      class="ctx-menu"
+      :style="{ left: `${menuPos.x}px`, top: `${menuPos.y}px` }"
+      @click.stop
+    >
+      <button
+        v-if="entry.isDir"
+        type="button"
+        class="ctx-item"
+        @click="onNewFileInDir(entry)"
+      >
+        New File Here
+      </button>
+      <template v-else>
+        <button
+          v-if="isPreviewable"
+          type="button"
+          class="ctx-item"
+          @click="openAsPreview"
+        >
+          Open Preview
+        </button>
+        <button
+          type="button"
+          class="ctx-item"
+          @click="openAsSource"
+        >
+          Open in Editor
+        </button>
+      </template>
     </div>
 
     <div v-if="entry.isDir && store.expandedDirs[entry.relativePath]">
@@ -149,5 +226,34 @@ async function onNewFileInDir(entry: DirEntry): Promise<void> {
 
 .tree-row:hover .add-in-dir {
   opacity: 1;
+}
+
+.ctx-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 150px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-item {
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  padding: 6px 10px;
+  text-align: left;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ctx-item:hover {
+  background: var(--bg-hover);
 }
 </style>

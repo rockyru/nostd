@@ -6,6 +6,10 @@ const props = defineProps<{
   tab: EditorTab;
 }>();
 
+defineEmits<{
+  (e: 'open-source'): void;
+}>();
+
 const fileExt = computed(() => {
   const lower = props.tab.name.toLowerCase();
   const idx = lower.lastIndexOf('.');
@@ -238,6 +242,12 @@ const csvTable = computed(() => {
 
 <template>
   <div class="file-preview">
+    <div class="preview-bar">
+      <span class="preview-label">Preview · {{ tab.name }}</span>
+      <button type="button" class="source-btn" @click="$emit('open-source')">
+        Source
+      </button>
+    </div>
     <div v-if="previewKind === 'markdown'" class="md-body" v-html="markdownHtml" />
 
     <div v-else-if="previewKind === 'json' && jsonState" class="json-body">
@@ -285,9 +295,34 @@ const csvTable = computed(() => {
   width: 100%;
   box-sizing: border-box;
   overflow: auto;
-  padding: 20px 28px;
+  padding: 14px 28px 24px;
   background: var(--bg-canvas);
   color: var(--text-primary);
+}
+
+.preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.preview-label {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.source-btn {
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 11px;
+  padding: 3px 9px;
+  cursor: pointer;
 }
 
 .md-body :deep(.table-scroll) {

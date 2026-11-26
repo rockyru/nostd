@@ -77,6 +77,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const openTabs = ref<EditorTab[]>([]);
   const activeTabPath = ref<string | null>(null);
   const diffMode = ref(false);
+  const filePreviewMode = ref(false);
   const pendingNewFileDir = ref<string | null>(null);
   const externalEditors = ref<ExternalEditorInfo[]>([]);
   const errorBanner = ref<string | null>(null);
@@ -734,6 +735,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     activeTabPath,
     activeTab,
     diffMode,
+    filePreviewMode,
     pendingNewFileDir,
     externalEditors,
     errorBanner,

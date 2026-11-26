@@ -30,7 +30,6 @@ const githubStore = useGitHubStore();
 const agentsStore = useAgentsStore();
 const terminalState = ref('idle');
 const showPreview = ref(false);
-const filePreviewMode = ref(false);
 let unlistenFs: UnlistenFn | null = null;
 
 const isPreviewableFile = computed(() => {
@@ -223,17 +222,6 @@ onBeforeUnmount(() => {
       </button>
 
       <button
-        v-if="isPreviewableFile"
-        type="button"
-        class="btn"
-        :class="{ toggled: filePreviewMode }"
-        title="Toggle Markdown / JSON / CSV Preview"
-        @click="filePreviewMode = !filePreviewMode"
-      >
-        {{ filePreviewMode ? 'Source' : 'File Preview' }}
-      </button>
-
-      <button
         type="button"
         class="btn"
         :class="{ toggled: store.diffMode }"
@@ -402,8 +390,9 @@ onBeforeUnmount(() => {
 
           <div class="editor-area">
             <FilePreview
-              v-if="store.activeTab && isPreviewableFile && filePreviewMode && !store.diffMode"
+              v-if="store.activeTab && isPreviewableFile && store.filePreviewMode && !store.diffMode"
               :tab="store.activeTab"
+              @open-source="store.filePreviewMode = false"
             />
             <MonacoEditor
               v-else-if="store.activeTab"
