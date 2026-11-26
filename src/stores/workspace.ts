@@ -77,6 +77,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const openTabs = ref<EditorTab[]>([]);
   const activeTabPath = ref<string | null>(null);
   const diffMode = ref(false);
+  const pendingNewFileDir = ref<string | null>(null);
   const externalEditors = ref<ExternalEditorInfo[]>([]);
   const errorBanner = ref<string | null>(null);
   const statusMessage = ref('Ready');
@@ -378,6 +379,30 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     };
     if (next && !entriesByDir.value[relativePath]) {
       await loadDirectory(relativePath);
+    }
+  }
+
+  async function createFile(relativePath: string): Promise<boolean> {
+    const clean = relativePath.trim().replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!clean) return false;
+    try {
+      clearError();
+      await writeFile(clean, '');
+      const lastSlash = clean.lastIndexOf('/');
+      const parentDir = lastSlash > 0 ? clean.slice(0, lastSlash) : '';
+      if (parentDir) {
+        expandedDirs.value = {
+          ...expandedDirs.value,
+          [parentDir]: true,
+        };
+      }
+      await loadDirectory(parentDir);
+      await openFile(clean);
+      statusMessage.value = `Created ${clean}`;
+      return true;
+    } catch (err) {
+      setError(err);
+      return false;
     }
   }
 
@@ -709,6 +734,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     activeTabPath,
     activeTab,
     diffMode,
+    pendingNewFileDir,
     externalEditors,
     errorBanner,
     statusMessage,
@@ -737,6 +763,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     openWorkspacePath,
     loadDirectory,
     toggleDirectory,
+    createFile,
     openFile,
     updateTabContent,
     saveActiveTab,

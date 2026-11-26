@@ -42,6 +42,7 @@ export const useAgentsStore = defineStore('agents', () => {
   const pendingProviderTerminal = ref<ProviderTerminalLaunchRequest | null>(null);
 
   const showDashboard = ref(false);
+  const splitEditor = ref(false);
   const loading = ref(false);
   const error = ref<string | null>(null);
   const attachments = ref<DiagnosticAttachment[]>([]);
@@ -235,6 +236,12 @@ export const useAgentsStore = defineStore('agents', () => {
     showDashboard.value = false;
   }
 
+  function startNewChat(): void {
+    activeSessionId.value = null;
+    activeDetail.value = null;
+    showDashboard.value = true;
+  }
+
   async function attachDiagnosticLog(
     label: string,
     sourceKind: DiagnosticSourceKind,
@@ -286,6 +293,7 @@ export const useAgentsStore = defineStore('agents', () => {
     pendingPermissions,
     pendingProviderTerminal,
     showDashboard,
+    splitEditor,
     loading,
     error,
     attachments,
@@ -302,6 +310,7 @@ export const useAgentsStore = defineStore('agents', () => {
     closeSession,
     openSession,
     closeDashboard,
+    startNewChat,
     attachDiagnosticLog,
     removeDiagnosticAttachment,
     sendDiagnosticPrompt,

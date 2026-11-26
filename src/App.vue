@@ -14,6 +14,7 @@ import SettingsPanel from './features/settings/SettingsPanel.vue';
 import LocalPreviewPane from './features/preview/LocalPreviewPane.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
+import FilePreview from './components/FilePreview.vue';
 import NostdLogo from './components/NostdLogo.vue';
 import RailIcon from './components/RailIcon.vue';
 import { onWorkspaceFsChanged } from './ipc/client';
@@ -29,7 +30,25 @@ const githubStore = useGitHubStore();
 const agentsStore = useAgentsStore();
 const terminalState = ref('idle');
 const showPreview = ref(false);
+const filePreviewMode = ref(false);
 let unlistenFs: UnlistenFn | null = null;
+
+const isPreviewableFile = computed(() => {
+  const name = store.activeTab?.name.toLowerCase() ?? '';
+  return /\.(md|markdown|mdx|json|jsonc|csv|tsv)$/.test(name);
+});
+
+function selectAiChatTab(): void {
+  agentsStore.splitEditor = false;
+  agentsStore.showDashboard = true;
+}
+
+function selectEditorTab(relativePath: string): void {
+  if (!agentsStore.splitEditor) {
+    agentsStore.showDashboard = false;
+  }
+  store.setActiveTab(relativePath);
+}
 
 const availableEditors = computed(() =>
   store.externalEditors.filter((editor) => editor.available),
@@ -204,6 +223,17 @@ onBeforeUnmount(() => {
       </button>
 
       <button
+        v-if="isPreviewableFile"
+        type="button"
+        class="btn"
+        :class="{ toggled: filePreviewMode }"
+        title="Toggle Markdown / JSON / CSV Preview"
+        @click="filePreviewMode = !filePreviewMode"
+      >
+        {{ filePreviewMode ? 'Source' : 'File Preview' }}
+      </button>
+
+      <button
         type="button"
         class="btn"
         :class="{ toggled: store.diffMode }"
@@ -291,16 +321,32 @@ onBeforeUnmount(() => {
       <section class="center-pane">
         <ServerDashboard v-if="serversStore.showDashboard && serversStore.selectedServer" />
         <GitHubDashboard v-else-if="githubStore.showDashboard" />
-        <AgentDashboard v-else-if="agentsStore.showDashboard" />
-
         <template v-else>
-          <div v-if="store.openTabs.length > 0" class="tabstrip">
+          <div
+            v-if="store.workspace || store.openTabs.length > 0 || agentsStore.showDashboard"
+            class="tabstrip"
+          >
+            <div
+              class="tab ai-tab"
+              :class="{ active: agentsStore.showDashboard && !agentsStore.splitEditor }"
+              title="Project-aware AI Chat tab"
+              @click="selectAiChatTab()"
+            >
+              <span class="ai-spark">✦</span>
+              <span class="tab-name">
+                AI Chat{{ store.workspace ? ` · ${store.workspace.name}` : '' }}
+              </span>
+            </div>
             <div
               v-for="tab in store.openTabs"
               :key="tab.relativePath"
               class="tab"
-              :class="{ active: tab.relativePath === store.activeTabPath }"
-              @click="store.setActiveTab(tab.relativePath)"
+              :class="{
+                active:
+                  (!agentsStore.showDashboard || agentsStore.splitEditor) &&
+                  tab.relativePath === store.activeTabPath,
+              }"
+              @click="selectEditorTab(tab.relativePath)"
             >
               <span class="tab-name">{{ tab.name }}</span>
               <span v-if="tab.dirty" class="dirty-dot" title="Unsaved changes">●</span>
@@ -314,6 +360,14 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
+
+          <div class="center-split">
+            <AgentDashboard v-if="agentsStore.showDashboard" />
+
+            <div
+              v-if="!agentsStore.showDashboard || agentsStore.splitEditor"
+              class="editor-column"
+            >
 
           <div
             v-if="store.activeTab && (store.activeTab.externalChangeDetected || store.activeTab.recoveredFromBackup || (store.diffMode && store.activeTab.diffLabel))"
@@ -347,8 +401,12 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="editor-area">
+            <FilePreview
+              v-if="store.activeTab && isPreviewableFile && filePreviewMode && !store.diffMode"
+              :tab="store.activeTab"
+            />
             <MonacoEditor
-              v-if="store.activeTab"
+              v-else-if="store.activeTab"
               :tab="store.activeTab"
               :diff-mode="store.diffMode"
               :theme="store.settings.theme"
@@ -392,6 +450,8 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
+          </div>
+          </div>
           </div>
         </template>
 
@@ -621,6 +681,24 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+.center-split {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.editor-column {
+  flex: 1;
+  min-width: 320px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-left: 1px solid var(--border-subtle);
+}
+
 .tabstrip {
   display: flex;
   align-items: stretch;
@@ -645,6 +723,11 @@ onBeforeUnmount(() => {
   background: var(--bg-canvas);
   color: var(--text-primary);
   box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.ai-tab .ai-spark {
+  color: var(--accent);
+  font-size: 11px;
 }
 
 .dirty-dot {
