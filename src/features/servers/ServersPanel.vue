@@ -220,7 +220,8 @@ async function onCreateProfile(): Promise<void> {
 }
 
 .server-card.active {
-  border-color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
 }
 
 .card-top {

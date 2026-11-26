@@ -174,8 +174,10 @@ function onShowTerminalChange(ev: Event): void {
 }
 
 .seg-btn.active {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .field {

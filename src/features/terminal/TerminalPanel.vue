@@ -53,6 +53,34 @@ const emit = defineEmits<{
 
 const tabs = ref<TerminalTabMeta[]>([]);
 const activeTabId = ref<string | null>(null);
+const panelHeight = ref(240);
+let dragStartY = 0;
+let dragStartHeight = 240;
+
+function onResizeMouseDown(ev: MouseEvent): void {
+  ev.preventDefault();
+  dragStartY = ev.clientY;
+  dragStartHeight = panelHeight.value;
+  window.addEventListener('mousemove', onResizeMouseMove);
+  window.addEventListener('mouseup', onResizeMouseUp);
+}
+
+function onResizeMouseMove(ev: MouseEvent): void {
+  const delta = dragStartY - ev.clientY;
+  const maxH = Math.max(240, Math.floor(window.innerHeight * 0.7));
+  panelHeight.value = Math.min(maxH, Math.max(120, dragStartHeight + delta));
+  if (activeTabId.value) {
+    resizeTab(activeTabId.value);
+  }
+}
+
+function onResizeMouseUp(): void {
+  window.removeEventListener('mousemove', onResizeMouseMove);
+  window.removeEventListener('mouseup', onResizeMouseUp);
+  if (activeTabId.value) {
+    resizeTab(activeTabId.value);
+  }
+}
 
 // Keep xterm.js Terminal / FitAddon instances outside Vue's reactive proxy graph.
 const runtimes = new Map<string, TerminalRuntime>();
@@ -182,7 +210,8 @@ async function createTerminalTab(options?: {
       cursorBlink: true,
       scrollback: 2000,
       fontSize: props.fontSize,
-      fontFamily: 'var(--font-mono)',
+      fontFamily: "'SF Mono', Menlo, Monaco, 'Cascadia Mono', monospace",
+      letterSpacing: 0,
       theme: xtermTheme(props.theme),
     }),
   );
@@ -363,6 +392,8 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  window.removeEventListener('mousemove', onResizeMouseMove);
+  window.removeEventListener('mouseup', onResizeMouseUp);
   unlistenData?.();
   unlistenExit?.();
   void closeAllTabs();
@@ -370,7 +401,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-show="visible" class="terminal-panel">
+  <section v-show="visible" class="terminal-panel" :style="{ height: `${panelHeight}px` }">
+    <div
+      class="terminal-resizer"
+      title="Drag to resize terminal"
+      @mousedown="onResizeMouseDown"
+    />
     <div class="terminal-toolbar">
       <span class="title">TERMINAL</span>
 
@@ -449,12 +485,24 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .terminal-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
-  height: 230px;
-  min-height: 140px;
+  min-height: 120px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
+}
+
+.terminal-resizer {
+  height: 5px;
+  margin-top: -2px;
+  cursor: ns-resize;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.terminal-resizer:hover {
+  background: var(--accent);
 }
 
 .terminal-toolbar {
@@ -494,7 +542,8 @@ onBeforeUnmount(() => {
 }
 
 .term-tab.active {
-  border-color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
   color: var(--text-primary);
 }
 

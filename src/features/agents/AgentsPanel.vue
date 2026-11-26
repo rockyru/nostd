@@ -155,7 +155,8 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 }
 
 .session-card.active {
-  border-color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
 }
 
 .card-top,

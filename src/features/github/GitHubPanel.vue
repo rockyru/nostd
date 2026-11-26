@@ -293,7 +293,7 @@ async function onOpenDeployments(): Promise<void> {
 }
 
 .nav-btn:hover {
-  border-color: var(--accent);
+  background: var(--bg-hover);
 }
 
 .badge {

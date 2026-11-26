@@ -440,8 +440,10 @@ async function onRollback(): Promise<void> {
 }
 
 .tab-btn.active {
-  border-color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
   color: var(--text-primary);
+  font-weight: 600;
 }
 
 .rate-pill {
@@ -476,7 +478,9 @@ async function onRollback(): Promise<void> {
 }
 
 .btn.active {
-  border-color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
+  color: var(--text-primary);
 }
 
 .danger-btn {
@@ -511,7 +515,8 @@ async function onRollback(): Promise<void> {
 
 .run-row.selected,
 .job-row.selected {
-  border-color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
 }
 
 .job-row {

@@ -145,8 +145,9 @@ function toggleCase(): void {
 }
 
 .toggle-btn.active {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
+  color: var(--text-primary);
 }
 
 .action-btn {
