@@ -170,6 +170,22 @@ impl AgentManager {
         FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
         FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
     {
+        self.start_acp_session_with_profile(provider, cwd, None, on_permission, on_state)
+    }
+
+    pub fn start_acp_session_with_profile<FPerm, FState>(
+        &self,
+        provider: Provider,
+        cwd: &Path,
+        profile_id: Option<&str>,
+        on_permission: FPerm,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
+        let extra_env = super::profiles::profile_env(provider, profile_id)?;
         match provider {
             Provider::Antigravity => {
                 let binary = resolve_provider_binary(provider).ok_or_else(|| {
@@ -178,9 +194,19 @@ impl AgentManager {
                     )
                 })?;
                 let args = vec!["acp".to_string(), "--stdio".to_string()];
-                self.start_acp_with_program(provider, &binary, &args, cwd, on_permission, on_state)
+                self.start_acp_with_program_and_env(
+                    provider,
+                    &binary,
+                    &args,
+                    cwd,
+                    &extra_env,
+                    on_permission,
+                    on_state,
+                )
             }
-            Provider::ClaudeTerminal => self.start_claude_cli_session(cwd, on_state),
+            Provider::ClaudeTerminal => {
+                self.start_claude_cli_session_with_env(cwd, extra_env, on_state)
+            }
             _ => Err(AppError::AgentError(format!(
                 "Prompt session is only supported for Antigravity and Claude Code; use interactive PTY for {:?}",
                 provider
@@ -188,9 +214,10 @@ impl AgentManager {
         }
     }
 
-    fn start_claude_cli_session<FState>(
+    fn start_claude_cli_session_with_env<FState>(
         &self,
         cwd: &Path,
+        extra_env: Vec<(String, String)>,
         on_state: FState,
     ) -> Result<AgentSessionSummary, AppError>
     where
@@ -199,7 +226,7 @@ impl AgentManager {
         let binary = resolve_provider_binary(Provider::ClaudeTerminal).ok_or_else(|| {
             AppError::NotFound("Claude Code (`claude`) CLI not found in allowlisted paths".into())
         })?;
-        let client = Arc::new(ClaudeCliClient::new(&binary, cwd)?);
+        let client = Arc::new(ClaudeCliClient::new_with_env(&binary, cwd, extra_env)?);
         let session_id = Uuid::new_v4().to_string();
         let remote_id = client.claude_session_id().to_string();
         let session = Arc::new(ManagedAcpSession {
@@ -238,6 +265,32 @@ impl AgentManager {
         FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
         FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
     {
+        self.start_acp_with_program_and_env(
+            provider,
+            program,
+            args,
+            cwd,
+            &[],
+            on_permission,
+            on_state,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_acp_with_program_and_env<FPerm, FState>(
+        &self,
+        provider: Provider,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        extra_env: &[(String, String)],
+        on_permission: FPerm,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
         let session_id = Uuid::new_v4().to_string();
         let session = Arc::new(ManagedAcpSession {
             id: session_id.clone(),
@@ -260,10 +313,11 @@ impl AgentManager {
         let on_state = Arc::new(on_state);
         let on_state_perm = Arc::clone(&on_state);
 
-        let client = AcpClient::spawn(
+        let client = AcpClient::spawn_with_env(
             program,
             args,
             cwd,
+            extra_env,
             Box::new(move |req: &PermissionRequest| {
                 let (tx, rx) = mpsc::channel();
                 let item = PendingPermissionItem {

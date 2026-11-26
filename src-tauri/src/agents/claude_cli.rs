@@ -24,6 +24,7 @@ const MAX_EVENTS: usize = 1000;
 pub struct ClaudeCliClient {
     program: PathBuf,
     cwd: PathBuf,
+    extra_env: Vec<(String, String)>,
     claude_session_id: String,
     has_started_turn: Mutex<bool>,
     events: Arc<Mutex<Vec<AgentEvent>>>,
@@ -40,6 +41,14 @@ struct ActiveProcess {
 
 impl ClaudeCliClient {
     pub fn new(program: &Path, cwd: &Path) -> Result<Self, AppError> {
+        Self::new_with_env(program, cwd, Vec::new())
+    }
+
+    pub fn new_with_env(
+        program: &Path,
+        cwd: &Path,
+        extra_env: Vec<(String, String)>,
+    ) -> Result<Self, AppError> {
         if !cwd.is_dir() {
             return Err(AppError::InvalidPath(format!(
                 "Agent working directory is not a directory: {}",
@@ -49,6 +58,7 @@ impl ClaudeCliClient {
         Ok(Self {
             program: program.to_path_buf(),
             cwd: cwd.to_path_buf(),
+            extra_env,
             claude_session_id: Uuid::new_v4().to_string(),
             has_started_turn: Mutex::new(false),
             events: Arc::new(Mutex::new(Vec::new())),
@@ -133,6 +143,9 @@ impl ClaudeCliClient {
             if let Ok(val) = std::env::var(var) {
                 cmd.env(var, val);
             }
+        }
+        for (k, v) in &self.extra_env {
+            cmd.env(k, v);
         }
 
         #[cfg(unix)]

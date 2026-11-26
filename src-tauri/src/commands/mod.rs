@@ -467,10 +467,14 @@ pub fn pty_spawn_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: Provider,
+    profile_id: Option<String>,
     cols: u16,
     rows: u16,
 ) -> Result<String, AppError> {
-    if !matches!(provider, Provider::ClaudeTerminal | Provider::Codex) {
+    if !matches!(
+        provider,
+        Provider::ClaudeTerminal | Provider::Antigravity | Provider::Codex
+    ) {
         return Err(AppError::AgentError(format!(
             "Provider {:?} does not use interactive PTY mode",
             provider
@@ -482,11 +486,19 @@ pub fn pty_spawn_provider(
             provider
         ))
     })?;
+    let extra_env = crate::agents::profiles::profile_env(provider, profile_id.as_deref())?;
     let cwd = state.workspace.current_root()?;
     let (on_data, on_exit) = pty_emitters(app);
-    state
-        .pty
-        .spawn_program_session(&bin, &[], cwd, cols, rows, on_data, on_exit)
+    state.pty.spawn_program_session_with_env(
+        &bin,
+        &[],
+        cwd,
+        &extra_env,
+        cols,
+        rows,
+        on_data,
+        on_exit,
+    )
 }
 
 fn pty_emitters(
@@ -747,10 +759,31 @@ pub fn agent_list_providers() -> Vec<ProviderDescriptor> {
 }
 
 #[tauri::command]
+pub fn agent_list_profiles(
+    provider: Provider,
+) -> Result<Vec<crate::agents::profiles::AgentAccountProfile>, AppError> {
+    crate::agents::profiles::list_profiles(provider)
+}
+
+#[tauri::command]
+pub fn agent_create_profile(
+    provider: Provider,
+    label: String,
+) -> Result<crate::agents::profiles::AgentAccountProfile, AppError> {
+    crate::agents::profiles::create_profile(provider, &label)
+}
+
+#[tauri::command]
+pub fn agent_delete_profile(provider: Provider, profile_id: String) -> Result<(), AppError> {
+    crate::agents::profiles::delete_profile(provider, &profile_id)
+}
+
+#[tauri::command]
 pub async fn agent_start_acp_session(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: Provider,
+    profile_id: Option<String>,
 ) -> Result<AgentSessionSummary, AppError> {
     let cwd = state.workspace.current_root()?;
     let agents = Arc::clone(&state.agents);
@@ -758,9 +791,10 @@ pub async fn agent_start_acp_session(
     let app_state = app;
 
     tauri::async_runtime::spawn_blocking(move || {
-        agents.start_acp_session(
+        agents.start_acp_session_with_profile(
             provider,
             &cwd,
+            profile_id.as_deref(),
             move |item| {
                 let _ = app_perm.emit("agent:permission-request", item);
             },

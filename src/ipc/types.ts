@@ -235,6 +235,14 @@ export interface AppErrorPayload {
   message: string;
 }
 
+export interface AgentAccountProfile {
+  id: string;
+  provider: AgentProviderId;
+  label: string;
+  configDir: string | null;
+  isDefault: boolean;
+}
+
 export interface GitHubRepoSlug {
   owner: string;
   repo: string;

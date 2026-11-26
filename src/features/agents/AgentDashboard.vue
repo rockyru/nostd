@@ -4,6 +4,7 @@ import NostdLogo from '../../components/NostdLogo.vue';
 import type { AgentEvent, AgentProviderId } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { requestConfirm } from '../../utils/confirm';
 import { renderMarkdownHtml } from '../../utils/markdown';
 import TerminalPanel from '../terminal/TerminalPanel.vue';
 import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
@@ -531,11 +532,9 @@ const acpAvailableModels = computed(() => {
 });
 
 const aiOptionItems = computed<AiOptionItem[]>(() => {
-  const items: AiOptionItem[] = [];
-  const hasClaude = chatProviders.value.some((p) => p.provider === 'claude-terminal');
-  const hasAgy = chatProviders.value.some((p) => p.provider === 'antigravity');
-  if (hasClaude) {
-    items.push(
+  const active = activeChatProvider.value?.provider;
+  if (active === 'claude-terminal') {
+    return [
       {
         id: 'claude:default',
         provider: 'claude-terminal',
@@ -549,21 +548,114 @@ const aiOptionItems = computed<AiOptionItem[]>(() => {
       { id: 'claude:opus', provider: 'claude-terminal', model: 'opus', label: 'Claude · Opus', group: 'Claude Code' },
       { id: 'claude:haiku', provider: 'claude-terminal', model: 'haiku', label: 'Claude · Haiku', group: 'Claude Code' },
       { id: 'claude:fable', provider: 'claude-terminal', model: 'fable', label: 'Claude · Fable', group: 'Claude Code' },
-    );
+    ];
   }
-  if (hasAgy) {
-    for (const m of acpAvailableModels.value) {
-      items.push({
-        id: `antigravity:${m.modelId}`,
-        provider: 'antigravity',
-        model: m.modelId,
-        label: m.name,
-        group: 'Antigravity',
-      });
+  if (active === 'antigravity') {
+    return acpAvailableModels.value.map((m) => ({
+      id: `antigravity:${m.modelId}`,
+      provider: 'antigravity',
+      model: m.modelId,
+      label: m.name,
+      group: 'Antigravity',
+    }));
+  }
+  return [];
+});
+
+const accountMenuOpen = ref(false);
+const newAccountLabel = ref('');
+
+const currentProviderProfiles = computed(() => {
+  const provider = activeChatProvider.value?.provider;
+  if (!provider) return [];
+  return (
+    agents.profilesByProvider[provider] ?? [
+      { id: 'default', provider, label: 'Default', configDir: null, isDefault: true },
+    ]
+  );
+});
+
+const currentProfileId = computed(() => {
+  const provider = activeChatProvider.value?.provider;
+  return provider ? agents.getActiveProfileId(provider) : 'default';
+});
+
+const currentProfileLabel = computed(() => {
+  const found = currentProviderProfiles.value.find((p) => p.id === currentProfileId.value);
+  return found ? found.label : 'Default';
+});
+
+watch(
+  () => activeChatProvider.value?.provider,
+  (provider) => {
+    accountMenuOpen.value = false;
+    aiMenuOpen.value = false;
+    if (provider) {
+      void agents.loadProfiles(provider);
+    }
+  },
+  { immediate: true },
+);
+
+function toggleAccountMenu(): void {
+  accountMenuOpen.value = !accountMenuOpen.value;
+  if (accountMenuOpen.value) {
+    aiMenuOpen.value = false;
+    const provider = activeChatProvider.value?.provider;
+    if (provider) void agents.loadProfiles(provider);
+  }
+}
+
+async function chooseAccountProfile(profileId: string): Promise<void> {
+  const provider = activeChatProvider.value?.provider;
+  if (!provider) return;
+  await agents.selectProfile(provider, profileId);
+  accountMenuOpen.value = false;
+}
+
+async function onAddAccount(): Promise<void> {
+  const provider = activeChatProvider.value?.provider;
+  const label = newAccountLabel.value.trim();
+  if (!provider || !label) return;
+  newAccountLabel.value = '';
+  const created = await agents.createProfile(provider, label, true);
+  if (created) {
+    accountMenuOpen.value = false;
+    if (!props.compact) {
+      showInspector.value = true;
+      inspectorTab.value = 'terminal';
+    } else {
+      void workspace.updateSettings({ showTerminal: true });
     }
   }
-  return items;
-});
+}
+
+function onSignInProfile(profileId: string, label: string): void {
+  const provider = activeChatProvider.value?.provider;
+  if (!provider) return;
+  if (agents.signInProfile(provider, profileId, label)) {
+    accountMenuOpen.value = false;
+    if (!props.compact) {
+      showInspector.value = true;
+      inspectorTab.value = 'terminal';
+    } else {
+      void workspace.updateSettings({ showTerminal: true });
+    }
+  }
+}
+
+async function onDeleteProfile(profileId: string, label: string): Promise<void> {
+  const provider = activeChatProvider.value?.provider;
+  if (!provider) return;
+  const ok = await requestConfirm({
+    title: 'Remove Subscription Account',
+    message: `Remove account profile "${label}" and its isolated CLI config directory?`,
+    confirmLabel: 'Remove',
+    danger: true,
+  });
+  if (!ok) return;
+  await agents.deleteProfile(provider, profileId);
+}
 
 const filteredAiOptions = computed(() => {
   const q = aiSearchQuery.value.trim().toLowerCase();
@@ -1205,6 +1297,76 @@ async function openChangeDiffInSplit(
                   </span>
                 </div>
                 <div class="composer-actions">
+                  <div v-if="activeChatProvider" class="ai-picker-wrap">
+                    <button
+                      type="button"
+                      class="composer-select ai-picker-trigger"
+                      title="Switch subscription account or add another for this AI"
+                      @click="toggleAccountMenu"
+                    >
+                      <span>Sub: {{ currentProfileLabel }}</span>
+                      <span class="caret">▾</span>
+                    </button>
+                    <div
+                      v-if="accountMenuOpen"
+                      class="ai-picker-menu account-picker-menu"
+                      @keydown.escape.stop="accountMenuOpen = false"
+                    >
+                      <div class="account-menu-head">
+                        {{ activeChatProvider.displayName }} Accounts
+                      </div>
+                      <div class="ai-picker-list">
+                        <div
+                          v-for="prof in currentProviderProfiles"
+                          :key="prof.id"
+                          class="account-picker-row"
+                        >
+                          <button
+                            type="button"
+                            class="ai-picker-item account-select-btn"
+                            :class="{ active: currentProfileId === prof.id }"
+                            @click="chooseAccountProfile(prof.id)"
+                          >
+                            <span>{{ prof.label }}</span>
+                            <span v-if="currentProfileId === prof.id" class="ai-picker-group">Active</span>
+                          </button>
+                          <button
+                            v-if="!prof.isDefault"
+                            type="button"
+                            class="account-mini-btn"
+                            title="Open terminal to sign in to this subscription"
+                            @click.stop="onSignInProfile(prof.id, prof.label)"
+                          >
+                            Sign in
+                          </button>
+                          <button
+                            v-if="!prof.isDefault"
+                            type="button"
+                            class="account-mini-btn danger"
+                            title="Remove account profile"
+                            @click.stop="onDeleteProfile(prof.id, prof.label)"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                      <form class="account-add-form" @submit.prevent="onAddAccount">
+                        <input
+                          v-model="newAccountLabel"
+                          type="text"
+                          class="ai-picker-search"
+                          placeholder="Add sub (e.g. Work Pro)..."
+                        />
+                        <button
+                          type="submit"
+                          class="btn"
+                          :disabled="!newAccountLabel.trim()"
+                        >
+                          + Add
+                        </button>
+                      </form>
+                    </div>
+                  </div>
                   <div v-if="aiOptionItems.length > 0" class="ai-picker-wrap">
                     <button
                       type="button"
@@ -2351,6 +2513,64 @@ async function openChangeDiffInSplit(
   font-size: 11px;
   color: var(--text-muted);
   text-align: center;
+}
+
+.account-picker-menu {
+  width: min(290px, 88vw);
+}
+
+.account-menu-head {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 4px;
+}
+
+.account-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.account-select-btn {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-mini-btn {
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.account-mini-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.account-mini-btn.danger:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.account-add-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.account-add-form .ai-picker-search {
+  flex: 1;
+  min-width: 0;
 }
 
 .plus-btn {

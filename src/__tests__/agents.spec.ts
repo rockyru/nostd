@@ -8,6 +8,9 @@ vi.mock('../ipc/client', async (importOriginal) => {
   return {
     ...actual,
     agentListProviders: vi.fn(),
+    agentListProfiles: vi.fn(async () => []),
+    agentCreateProfile: vi.fn(),
+    agentDeleteProfile: vi.fn(),
     agentStartAcpSession: vi.fn(),
     agentSendPrompt: vi.fn(),
     agentRespondPermission: vi.fn(),
@@ -303,5 +306,82 @@ describe('agents store', () => {
       null,
       null,
     );
+  });
+
+  it('creates, switches, and passes per-provider subscription profileId on session start', async () => {
+    const store = useAgentsStore();
+    store.providers = [
+      {
+        provider: 'claude-terminal',
+        displayName: 'Claude Code',
+        transport: 'interactive-pty',
+        billingMode: 'subscription',
+        installed: true,
+        enabled: true,
+        binaryPath: '/Users/test/.local/bin/claude',
+        disabledReason: null,
+        complianceNote: 'CLI',
+      },
+    ];
+
+    vi.mocked(ipcClient.agentCreateProfile).mockResolvedValueOnce({
+      id: 'work-max-1234',
+      provider: 'claude-terminal',
+      label: 'Work Max',
+      configDir: '/tmp/profiles/claude-terminal/work-max-1234',
+      isDefault: false,
+    });
+    vi.mocked(ipcClient.agentListProfiles).mockResolvedValueOnce([
+      {
+        id: 'default',
+        provider: 'claude-terminal',
+        label: 'Default',
+        configDir: null,
+        isDefault: true,
+      },
+      {
+        id: 'work-max-1234',
+        provider: 'claude-terminal',
+        label: 'Work Max',
+        configDir: '/tmp/profiles/claude-terminal/work-max-1234',
+        isDefault: false,
+      },
+    ]);
+
+    const created = await store.createProfile('claude-terminal', 'Work Max', true);
+    expect(created?.id).toBe('work-max-1234');
+    expect(store.getActiveProfileId('claude-terminal')).toBe('work-max-1234');
+    expect(store.pendingProviderTerminal?.profileId).toBe('work-max-1234');
+
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce({
+      id: 'sess-prof-1',
+      provider: 'claude-terminal',
+      billingMode: 'subscription',
+      state: 'ready',
+      remoteSessionId: 'r-prof-1',
+      authMethods: ['claude-cli'],
+      agentName: 'Claude Code',
+      agentVersion: null,
+      lastError: null,
+    });
+    vi.mocked(ipcClient.agentGetSession).mockResolvedValueOnce({
+      summary: {
+        id: 'sess-prof-1',
+        provider: 'claude-terminal',
+        billingMode: 'subscription',
+        state: 'ready',
+        remoteSessionId: 'r-prof-1',
+        authMethods: ['claude-cli'],
+        agentName: 'Claude Code',
+        agentVersion: null,
+        lastError: null,
+      },
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    });
+
+    await store.startAcpSession('claude-terminal');
+    expect(ipcClient.agentStartAcpSession).toHaveBeenCalledWith('claude-terminal', 'work-max-1234');
   });
 });

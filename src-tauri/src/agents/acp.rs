@@ -41,6 +41,16 @@ impl AcpClient {
         cwd: &Path,
         permission_handler: PermissionCallback,
     ) -> Result<Self, AppError> {
+        Self::spawn_with_env(program, args, cwd, &[], permission_handler)
+    }
+
+    pub fn spawn_with_env(
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        extra_env: &[(String, String)],
+        permission_handler: PermissionCallback,
+    ) -> Result<Self, AppError> {
         if !cwd.is_dir() {
             return Err(AppError::InvalidPath(format!(
                 "Agent working directory is not a directory: {}",
@@ -60,6 +70,9 @@ impl AcpClient {
             if let Ok(val) = std::env::var(var) {
                 cmd.env(var, val);
             }
+        }
+        for (k, v) in extra_env {
+            cmd.env(k, v);
         }
 
         let mut child = cmd.spawn().map_err(|e| {

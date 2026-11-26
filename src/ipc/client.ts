@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  AgentAccountProfile,
   AgentPromptResult,
   AgentProviderId,
   AgentSessionDetail,
@@ -449,18 +450,48 @@ export async function ptySpawnProvider(
   provider: AgentProviderId,
   cols: number,
   rows: number,
+  profileId?: string | null,
 ): Promise<string> {
-  return invoke<string>('pty_spawn_provider', { provider, cols, rows });
+  return invoke<string>('pty_spawn_provider', {
+    provider,
+    profileId: profileId ?? null,
+    cols,
+    rows,
+  });
 }
 
 export async function agentListProviders(): Promise<ProviderDescriptor[]> {
   return invoke<ProviderDescriptor[]>('agent_list_providers');
 }
 
+export async function agentListProfiles(
+  provider: AgentProviderId,
+): Promise<AgentAccountProfile[]> {
+  return invoke<AgentAccountProfile[]>('agent_list_profiles', { provider });
+}
+
+export async function agentCreateProfile(
+  provider: AgentProviderId,
+  label: string,
+): Promise<AgentAccountProfile> {
+  return invoke<AgentAccountProfile>('agent_create_profile', { provider, label });
+}
+
+export async function agentDeleteProfile(
+  provider: AgentProviderId,
+  profileId: string,
+): Promise<void> {
+  return invoke<void>('agent_delete_profile', { provider, profileId });
+}
+
 export async function agentStartAcpSession(
   provider: AgentProviderId,
+  profileId?: string | null,
 ): Promise<AgentSessionSummary> {
-  return invoke<AgentSessionSummary>('agent_start_acp_session', { provider });
+  return invoke<AgentSessionSummary>('agent_start_acp_session', {
+    provider,
+    profileId: profileId ?? null,
+  });
 }
 
 export async function agentSendPrompt(

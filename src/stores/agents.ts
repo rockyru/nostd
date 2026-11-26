@@ -4,8 +4,11 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import {
   agentBuildDiagnosticPrompt,
   agentCloseSession,
+  agentCreateProfile,
+  agentDeleteProfile,
   agentExtractProposedFixes,
   agentGetSession,
+  agentListProfiles,
   agentListProviders,
   agentRespondPermission,
   agentSanitizeAttachment,
@@ -17,6 +20,7 @@ import {
   onAgentStateChanged,
 } from '../ipc/client';
 import type {
+  AgentAccountProfile,
   AgentProviderId,
   AgentSessionDetail,
   AgentSessionSummary,
@@ -30,8 +34,33 @@ import type {
 
 export interface ProviderTerminalLaunchRequest {
   provider: AgentProviderId;
+  profileId?: string | null;
   title: string;
   seq: number;
+}
+
+const ACTIVE_PROFILE_STORAGE_KEY = 'nostd:activeAgentProfiles:v1';
+
+function loadStoredActiveProfiles(): Partial<Record<AgentProviderId, string>> {
+  try {
+    const raw = localStorage.getItem(ACTIVE_PROFILE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Partial<Record<AgentProviderId, string>>;
+    }
+  } catch {
+    // Non-fatal in headless tests
+  }
+  return {};
+}
+
+function saveStoredActiveProfiles(map: Partial<Record<AgentProviderId, string>>): void {
+  try {
+    localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Non-fatal in headless tests
+  }
 }
 
 export interface ChatUserPrompt {
@@ -66,6 +95,103 @@ export const useAgentsStore = defineStore('agents', () => {
   const claudeModel = ref<string>('default');
   const claudeEffort = ref<string>('default');
   const antigravityModel = ref<string>('default');
+  const profilesByProvider = ref<Partial<Record<AgentProviderId, AgentAccountProfile[]>>>({});
+  const activeProfileByProvider = ref<Partial<Record<AgentProviderId, string>>>(
+    loadStoredActiveProfiles(),
+  );
+
+  function getActiveProfileId(provider: AgentProviderId): string {
+    return activeProfileByProvider.value[provider] ?? 'default';
+  }
+
+  async function loadProfiles(provider: AgentProviderId): Promise<void> {
+    try {
+      const list = await agentListProfiles(provider);
+      profilesByProvider.value = {
+        ...profilesByProvider.value,
+        [provider]: list,
+      };
+      const currentId = getActiveProfileId(provider);
+      if (!list.some((p) => p.id === currentId)) {
+        activeProfileByProvider.value = {
+          ...activeProfileByProvider.value,
+          [provider]: 'default',
+        };
+        saveStoredActiveProfiles(activeProfileByProvider.value);
+      }
+    } catch {
+      // Non-fatal in headless tests
+    }
+  }
+
+  async function closeProviderSessions(provider: AgentProviderId): Promise<void> {
+    const matching = sessions.value.filter((s) => s.provider === provider).map((s) => s.id);
+    for (const sid of matching) {
+      await closeSession(sid);
+    }
+  }
+
+  async function selectProfile(provider: AgentProviderId, profileId: string): Promise<void> {
+    if (getActiveProfileId(provider) === profileId) return;
+    activeProfileByProvider.value = {
+      ...activeProfileByProvider.value,
+      [provider]: profileId,
+    };
+    saveStoredActiveProfiles(activeProfileByProvider.value);
+    await closeProviderSessions(provider);
+  }
+
+  function signInProfile(provider: AgentProviderId, profileId: string, label?: string): boolean {
+    const desc = providers.value.find((p) => p.provider === provider);
+    if (!desc || !desc.enabled) {
+      error.value = desc?.disabledReason ?? `Provider ${provider} is not enabled.`;
+      return false;
+    }
+    clearError();
+    termSeq += 1;
+    const suffix = label ? ` · ${label}` : '';
+    pendingProviderTerminal.value = {
+      provider,
+      profileId,
+      title: `${desc.displayName}${suffix} (Sign In)`,
+      seq: termSeq,
+    };
+    return true;
+  }
+
+  async function createProfile(
+    provider: AgentProviderId,
+    label: string,
+    launchSignIn = true,
+  ): Promise<AgentAccountProfile | null> {
+    try {
+      clearError();
+      const created = await agentCreateProfile(provider, label);
+      await loadProfiles(provider);
+      await selectProfile(provider, created.id);
+      if (launchSignIn) {
+        signInProfile(provider, created.id, created.label);
+      }
+      return created;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return null;
+    }
+  }
+
+  async function deleteProfile(provider: AgentProviderId, profileId: string): Promise<void> {
+    try {
+      clearError();
+      const wasActive = getActiveProfileId(provider) === profileId;
+      await agentDeleteProfile(provider, profileId);
+      await loadProfiles(provider);
+      if (wasActive) {
+        await selectProfile(provider, 'default');
+      }
+    } catch (err) {
+      error.value = formatIpcError(err);
+    }
+  }
 
   let termSeq = 0;
   let unlistenPerm: UnlistenFn | null = null;
@@ -144,7 +270,11 @@ export const useAgentsStore = defineStore('agents', () => {
       clearError();
       loading.value = true;
       await initListeners();
-      const summary = await agentStartAcpSession(provider);
+      const profileId = getActiveProfileId(provider);
+      const summary = await agentStartAcpSession(
+        provider,
+        profileId !== 'default' ? profileId : null,
+      );
       if (provider === 'antigravity' && antigravityModel.value !== 'default') {
         try {
           await agentSetModel(summary.id, antigravityModel.value);
@@ -415,6 +545,14 @@ export const useAgentsStore = defineStore('agents', () => {
     claudeModel,
     claudeEffort,
     antigravityModel,
+    profilesByProvider,
+    activeProfileByProvider,
+    getActiveProfileId,
+    loadProfiles,
+    selectProfile,
+    createProfile,
+    deleteProfile,
+    signInProfile,
     setSessionModel,
     clearError,
     initListeners,

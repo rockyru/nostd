@@ -27,6 +27,7 @@ interface TerminalTabMeta {
   status: string;
   sshServerId: string | null;
   providerId: AgentProviderId | null;
+  profileId: string | null;
 }
 
 interface TerminalRuntime {
@@ -148,7 +149,7 @@ async function startSessionForTab(tabId: string): Promise<void> {
     const sid = tab.sshServerId
       ? await ptySpawnSsh(tab.sshServerId, cols, rows)
       : tab.providerId
-        ? await ptySpawnProvider(tab.providerId, cols, rows)
+        ? await ptySpawnProvider(tab.providerId, cols, rows, tab.profileId)
         : await ptySpawn(cols, rows);
     tab.sessionId = sid;
     tab.status = 'running';
@@ -201,6 +202,7 @@ function bindHostEl(tabId: string, el: HTMLElement | null): void {
 async function createTerminalTab(options?: {
   serverId?: string;
   providerId?: AgentProviderId;
+  profileId?: string | null;
   title: string;
 }): Promise<void> {
   if (!options?.serverId && !props.workspacePath) return;
@@ -244,6 +246,7 @@ async function createTerminalTab(options?: {
       status: 'starting',
       sshServerId: options?.serverId ?? null,
       providerId: options?.providerId ?? null,
+      profileId: options?.profileId ?? null,
     },
   ];
   activeTabId.value = tabId;
@@ -387,6 +390,7 @@ watch(
     if (props.providerLaunchRequest) {
       await createTerminalTab({
         providerId: props.providerLaunchRequest.provider,
+        profileId: props.providerLaunchRequest.profileId ?? null,
         title: props.providerLaunchRequest.title,
       });
     }
