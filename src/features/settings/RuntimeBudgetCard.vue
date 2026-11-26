@@ -2,14 +2,18 @@
 import { onMounted, ref } from 'vue';
 import {
   formatIpcError,
+  lspListActive,
+  lspStartServer,
+  lspStopServer,
   runtimeGetBudgetSnapshot,
   runtimeListLspServers,
   runtimeValidatePreviewUrl,
 } from '../../ipc/client';
-import type { LspServerStatus, RuntimeBudgetSnapshot } from '../../ipc/types';
+import type { LspServerStatus, LspSessionInfo, RuntimeBudgetSnapshot } from '../../ipc/types';
 
 const budget = ref<RuntimeBudgetSnapshot | null>(null);
 const lspServers = ref<LspServerStatus[]>([]);
+const activeLspIds = ref<Set<string>>(new Set());
 const previewUrl = ref('http://localhost:5173');
 const previewStatus = ref<string | null>(null);
 const error = ref<string | null>(null);
@@ -17,12 +21,28 @@ const error = ref<string | null>(null);
 async function refreshRuntime(): Promise<void> {
   try {
     error.value = null;
-    const [b, lsp] = await Promise.all([
+    const [b, lsp, active] = await Promise.all([
       runtimeGetBudgetSnapshot(),
       runtimeListLspServers(),
+      lspListActive(),
     ]);
     budget.value = b;
     lspServers.value = lsp;
+    activeLspIds.value = new Set(active.map((a: LspSessionInfo) => a.serverId));
+  } catch (err) {
+    error.value = formatIpcError(err);
+  }
+}
+
+async function toggleLsp(serverId: string): Promise<void> {
+  try {
+    error.value = null;
+    if (activeLspIds.value.has(serverId)) {
+      await lspStopServer(serverId);
+    } else {
+      await lspStartServer(serverId);
+    }
+    await refreshRuntime();
   } catch (err) {
     error.value = formatIpcError(err);
   }
@@ -67,9 +87,19 @@ onMounted(() => {
     <div class="lsp-list">
       <div v-for="s in lspServers" :key="s.id" class="lsp-row">
         <span>{{ s.language }}</span>
-        <span class="badge" :class="{ ok: s.installed }">
-          {{ s.installed ? s.binary : 'missing' }}
-        </span>
+        <div class="lsp-actions">
+          <span class="badge" :class="{ ok: s.installed }">
+            {{ s.installed ? s.binary : 'missing' }}
+          </span>
+          <button
+            v-if="s.installed"
+            type="button"
+            class="mini-btn"
+            @click="toggleLsp(s.id)"
+          >
+            {{ activeLspIds.has(s.id) ? 'Stop' : 'Start' }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -115,7 +145,14 @@ onMounted(() => {
 .lsp-row {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   font-size: 11px;
+}
+
+.lsp-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .badge {

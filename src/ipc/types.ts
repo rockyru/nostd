@@ -592,3 +592,49 @@ export interface RemoteReconnectCheck {
   conflict: boolean;
   resolution: 'clean_reload' | 'preserve_dirty_draft' | 'manual_diff_required';
 }
+
+export interface LspDiagnostic {
+  fileUri: string;
+  severity: number;
+  line: number;
+  character: number;
+  endLine: number;
+  endCharacter: number;
+  message: string;
+  source: string | null;
+}
+
+export interface LspSessionInfo {
+  serverId: string;
+  language: string;
+  workspaceRoot: string;
+  initialized: boolean;
+  diagnosticCount: number;
+}
+
+export interface ExtensionCapabilities {
+  workspaceRead: string[];
+  workspaceWrite: string[];
+  commandsAllowlist: string[];
+  networkHosts: string[];
+  uiPanels: string[];
+}
+
+export interface ExtensionLimits {
+  maxMemoryMb: number;
+  maxExecutionMs: number;
+}
+
+export interface ExtensionRecord {
+  id: string;
+  name: string;
+  version: string;
+  runtime: string;
+  entrypoint: string | null;
+  manifestPath: string;
+  capabilities: ExtensionCapabilities;
+  limits: ExtensionLimits;
+  valid: boolean;
+  validationError: string | null;
+  enabled: boolean;
+}

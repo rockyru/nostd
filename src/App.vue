@@ -11,6 +11,7 @@ import AgentDashboard from './features/agents/AgentDashboard.vue';
 import ServersPanel from './features/servers/ServersPanel.vue';
 import ServerDashboard from './features/servers/ServerDashboard.vue';
 import SettingsPanel from './features/settings/SettingsPanel.vue';
+import LocalPreviewPane from './features/preview/LocalPreviewPane.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
 import NostdLogo from './components/NostdLogo.vue';
@@ -27,6 +28,7 @@ const serversStore = useServersStore();
 const githubStore = useGitHubStore();
 const agentsStore = useAgentsStore();
 const terminalState = ref('idle');
+const showPreview = ref(false);
 let unlistenFs: UnlistenFn | null = null;
 
 const availableEditors = computed(() =>
@@ -215,6 +217,16 @@ onBeforeUnmount(() => {
 
       <button
         type="button"
+        class="btn"
+        :class="{ toggled: showPreview }"
+        title="Toggle Localhost Preview"
+        @click="showPreview = !showPreview"
+      >
+        Preview
+      </button>
+
+      <button
+        type="button"
         class="btn icon-btn"
         :class="{ toggled: store.settings.showTerminal }"
         title="Toggle Terminal"
@@ -375,6 +387,8 @@ onBeforeUnmount(() => {
           @state-change="(label) => (terminalState = label)"
         />
       </section>
+
+      <LocalPreviewPane v-if="showPreview" @close="showPreview = false" />
     </main>
 
     <footer class="statusbar">

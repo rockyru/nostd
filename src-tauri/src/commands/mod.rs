@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -16,6 +16,7 @@ use crate::agents::providers::{
     list_provider_descriptors, resolve_provider_binary, ProviderDescriptor,
 };
 use crate::error::AppError;
+use crate::extensions::{discover_extensions, ExtensionRecord};
 use crate::git::{
     self, GitBranchInfo, GitFileDiff, GitHubRepoSlug, GitStatusSummary, GitWorktreeInfo,
 };
@@ -25,7 +26,10 @@ use crate::github::{
     GitHubWorkflowDef, GitHubWorkflowJob, GitHubWorkflowRun, DEFAULT_MAX_JOB_LOG_BYTES,
 };
 use crate::handoff::{self, ExternalEditorId, ExternalEditorInfo};
-use crate::runtime::lsp::{discover_lsp_servers, validate_local_preview_url, LspServerStatus};
+use crate::runtime::lsp::{
+    discover_lsp_servers, validate_local_preview_url, LspDiagnostic, LspManager, LspServerStatus,
+    LspSessionInfo,
+};
 use crate::runtime::{collect_runtime_budget, RuntimeBudgetSnapshot};
 use crate::ssh::client::{collect_remote_metrics, run_ssh_command, ssh_target_from_profile};
 use crate::ssh::infra::{
@@ -58,6 +62,8 @@ pub struct AppState {
     pub pty: Arc<PtyManager>,
     pub github_tracker: Arc<GitHubRequestTracker>,
     pub agents: Arc<AgentManager>,
+    pub lsp: Arc<LspManager>,
+    pub enabled_extensions: Mutex<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1110,4 +1116,91 @@ pub fn remote_check_reconnect_conflict(
         &latest_remote_content,
         local_draft_dirty,
     )
+}
+
+#[tauri::command]
+pub fn lsp_start_server(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<LspSessionInfo, AppError> {
+    let root = state.workspace.current_root()?;
+    state.lsp.start_server(&server_id, &root)
+}
+
+#[tauri::command]
+pub fn lsp_stop_server(state: State<'_, AppState>, server_id: String) -> Result<(), AppError> {
+    state.lsp.stop_server(&server_id)
+}
+
+#[tauri::command]
+pub fn lsp_notify_document(
+    state: State<'_, AppState>,
+    server_id: String,
+    relative_path: String,
+    language_id: String,
+    version: i64,
+    text: String,
+    is_open: bool,
+) -> Result<(), AppError> {
+    state.lsp.notify_document(
+        &server_id,
+        &relative_path,
+        &language_id,
+        version,
+        &text,
+        is_open,
+    )
+}
+
+#[tauri::command]
+pub fn lsp_get_diagnostics(
+    state: State<'_, AppState>,
+    server_id: String,
+    relative_path: String,
+) -> Result<Vec<LspDiagnostic>, AppError> {
+    state.lsp.get_diagnostics(&server_id, &relative_path)
+}
+
+#[tauri::command]
+pub fn lsp_list_active(state: State<'_, AppState>) -> Vec<LspSessionInfo> {
+    state.lsp.list_active()
+}
+
+#[tauri::command]
+pub fn extensions_list(state: State<'_, AppState>) -> Result<Vec<ExtensionRecord>, AppError> {
+    let root = state.workspace.current_root()?;
+    let enabled = state
+        .enabled_extensions
+        .lock()
+        .map_err(|_| AppError::Io("Extensions lock poisoned".into()))?
+        .clone();
+    discover_extensions(&root, &enabled)
+}
+
+#[tauri::command]
+pub fn extensions_set_enabled(
+    state: State<'_, AppState>,
+    extension_id: String,
+    enabled: bool,
+) -> Result<Vec<ExtensionRecord>, AppError> {
+    let root = state.workspace.current_root()?;
+    {
+        let mut guard = state
+            .enabled_extensions
+            .lock()
+            .map_err(|_| AppError::Io("Extensions lock poisoned".into()))?;
+        if enabled {
+            if !guard.iter().any(|id| id == &extension_id) {
+                guard.push(extension_id);
+            }
+        } else {
+            guard.retain(|id| id != &extension_id);
+        }
+    }
+    let current = state
+        .enabled_extensions
+        .lock()
+        .map_err(|_| AppError::Io("Extensions lock poisoned".into()))?
+        .clone();
+    discover_extensions(&root, &current)
 }

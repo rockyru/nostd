@@ -12,6 +12,7 @@ import type {
   DiagnosticAttachment,
   DiagnosticSourceKind,
   DirEntry,
+  ExtensionRecord,
   ExternalEditorId,
   ExternalEditorInfo,
   FileContent,
@@ -36,7 +37,9 @@ import type {
   InfraAuditRecord,
   InfraSnapshot,
   LinuxMetricsSnapshot,
+  LspDiagnostic,
   LspServerStatus,
+  LspSessionInfo,
   PendingPermissionItem,
   PermissionDecision,
   PersistedTab,
@@ -658,6 +661,47 @@ export async function remoteCheckReconnectConflict(params: {
   localDraftDirty: boolean;
 }): Promise<RemoteReconnectCheck> {
   return invoke<RemoteReconnectCheck>('remote_check_reconnect_conflict', params);
+}
+
+export async function lspStartServer(serverId: string): Promise<LspSessionInfo> {
+  return invoke<LspSessionInfo>('lsp_start_server', { serverId });
+}
+
+export async function lspStopServer(serverId: string): Promise<void> {
+  return invoke<void>('lsp_stop_server', { serverId });
+}
+
+export async function lspNotifyDocument(params: {
+  serverId: string;
+  relativePath: string;
+  languageId: string;
+  version: number;
+  text: string;
+  isOpen: boolean;
+}): Promise<void> {
+  return invoke<void>('lsp_notify_document', params);
+}
+
+export async function lspGetDiagnostics(
+  serverId: string,
+  relativePath: string,
+): Promise<LspDiagnostic[]> {
+  return invoke<LspDiagnostic[]>('lsp_get_diagnostics', { serverId, relativePath });
+}
+
+export async function lspListActive(): Promise<LspSessionInfo[]> {
+  return invoke<LspSessionInfo[]>('lsp_list_active');
+}
+
+export async function extensionsList(): Promise<ExtensionRecord[]> {
+  return invoke<ExtensionRecord[]>('extensions_list');
+}
+
+export async function extensionsSetEnabled(
+  extensionId: string,
+  enabled: boolean,
+): Promise<ExtensionRecord[]> {
+  return invoke<ExtensionRecord[]>('extensions_set_enabled', { extensionId, enabled });
 }
 
 export async function onPtyData(

@@ -2,6 +2,7 @@
 import { markRaw, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import * as monaco from 'monaco-editor';
 import { ensureMonacoWorkers } from './monacoWorkers';
+import { lspGetDiagnostics, lspListActive, lspNotifyDocument } from '../../ipc/client';
 import type { EditorTab } from '../../stores/workspace';
 import type { ThemeMode } from '../../ipc/types';
 
@@ -31,6 +32,68 @@ const modifiedModel = shallowRef<monaco.editor.ITextModel | null>(null);
 let disposables: monaco.IDisposable[] = [];
 let applyingExternal = false;
 let themesRegistered = false;
+let lspDocVersion = 1;
+let lspSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+function lspServerForLanguage(lang: string): string | null {
+  switch (lang) {
+    case 'rust':
+      return 'rust-analyzer';
+    case 'typescript':
+    case 'javascript':
+      return 'typescript-language-server';
+    case 'html':
+      return 'vue-language-server';
+    case 'php':
+      return 'intelephense';
+    case 'python':
+      return 'pyright';
+    case 'go':
+      return 'gopls';
+    default:
+      return null;
+  }
+}
+
+async function syncLspDiagnostics(isOpen: boolean): Promise<void> {
+  const model = codeModel.value;
+  if (!model || props.diffMode) return;
+  const serverId = lspServerForLanguage(props.tab.language);
+  if (!serverId) return;
+  try {
+    const active = await lspListActive();
+    if (!active.some((s) => s.serverId === serverId)) return;
+    lspDocVersion += 1;
+    await lspNotifyDocument({
+      serverId,
+      relativePath: props.tab.relativePath,
+      languageId: props.tab.language,
+      version: lspDocVersion,
+      text: model.getValue(),
+      isOpen,
+    });
+    const diags = await lspGetDiagnostics(serverId, props.tab.relativePath);
+    monaco.editor.setModelMarkers(
+      model,
+      'nostd-lsp',
+      diags.map((d) => ({
+        startLineNumber: d.line + 1,
+        startColumn: d.character + 1,
+        endLineNumber: d.endLine + 1,
+        endColumn: d.endCharacter + 1,
+        message: d.source ? `[${d.source}] ${d.message}` : d.message,
+        severity:
+          d.severity === 1
+            ? monaco.MarkerSeverity.Error
+            : d.severity === 2
+              ? monaco.MarkerSeverity.Warning
+              : monaco.MarkerSeverity.Info,
+      })),
+    );
+  } catch {
+    // Non-fatal in headless / inactive LSP contexts
+  }
+}
 
 function ensureMonacoThemes(): void {
   if (themesRegistered) return;
@@ -177,6 +240,10 @@ function mountEditor(): void {
     model.onDidChangeContent(() => {
       if (!applyingExternal) {
         emit('update:content', model.getValue());
+        if (lspSyncTimer) clearTimeout(lspSyncTimer);
+        lspSyncTimer = setTimeout(() => {
+          void syncLspDiagnostics(false);
+        }, 350);
       }
     }),
     editor.onDidChangeCursorPosition((ev) => {
@@ -187,6 +254,7 @@ function mountEditor(): void {
   codeModel.value = model;
   codeEditor.value = editor;
   applyReveal(props.revealLine);
+  void syncLspDiagnostics(true);
 }
 
 onMounted(() => {

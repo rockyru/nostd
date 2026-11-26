@@ -2,6 +2,7 @@
 import { useWorkspaceStore } from '../../stores/workspace';
 import type { ThemeMode } from '../../ipc/types';
 import RuntimeBudgetCard from './RuntimeBudgetCard.vue';
+import ExtensionsCard from './ExtensionsCard.vue';
 
 const store = useWorkspaceStore();
 
@@ -115,6 +116,7 @@ function onShowTerminalChange(ev: Event): void {
       </section>
 
       <RuntimeBudgetCard />
+      <ExtensionsCard />
     </div>
   </aside>
 </template>
