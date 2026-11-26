@@ -3,6 +3,10 @@ import { defineStore } from 'pinia';
 import {
   deleteServerProfile,
   formatIpcError,
+  infraExecuteAction,
+  infraGetLogs,
+  infraGetSnapshot,
+  infraListAuditLogs,
   listServerProfiles,
   sftpDownloadToWorkspace,
   sftpListDir,
@@ -18,6 +22,10 @@ import {
 } from '../ipc/client';
 import type {
   HostVerificationResult,
+  InfraActionOutcome,
+  InfraActionRequest,
+  InfraAuditRecord,
+  InfraSnapshot,
   LinuxMetricsSnapshot,
   ServerProfile,
   ServerProfileInput,
@@ -51,6 +59,9 @@ export const useServersStore = defineStore('servers', () => {
 
   const sftpPathByServer = ref<Record<string, string | undefined>>({});
   const sftpEntriesByServer = ref<Record<string, SftpEntry[] | undefined>>({});
+  const infraByServer = ref<Record<string, InfraSnapshot | undefined>>({});
+  const infraAuditByServer = ref<Record<string, InfraAuditRecord[] | undefined>>({});
+  const infraLogsOutput = ref<string>('');
   const pendingUploadConflict = ref<UploadConflictPrompt | null>(null);
   const pendingSshTerminal = ref<SshLaunchRequest | null>(null);
 
@@ -432,6 +443,69 @@ export const useServersStore = defineStore('servers', () => {
     };
   }
 
+  async function refreshInfra(serverId: string): Promise<InfraSnapshot | null> {
+    try {
+      clearError();
+      loading.value = true;
+      const [snap, audit] = await Promise.all([
+        infraGetSnapshot(serverId),
+        infraListAuditLogs(serverId, 40),
+      ]);
+      infraByServer.value = { ...infraByServer.value, [serverId]: snap };
+      infraAuditByServer.value = { ...infraAuditByServer.value, [serverId]: audit };
+      return snap;
+    } catch (err) {
+      setError(err);
+      return null;
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function fetchInfraLogs(
+    serverId: string,
+    kind: 'systemd' | 'docker',
+    targetName: string,
+    lines = 100,
+  ): Promise<string> {
+    try {
+      clearError();
+      loading.value = true;
+      const out = await infraGetLogs(serverId, kind, targetName, lines);
+      infraLogsOutput.value = out;
+      return out;
+    } catch (err) {
+      setError(err);
+      return '';
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function runInfraAction(
+    request: InfraActionRequest,
+  ): Promise<InfraActionOutcome | null> {
+    try {
+      clearError();
+      loading.value = true;
+      const outcome = await infraExecuteAction(request);
+      statusNote.value = `${request.category}:${request.action} (${request.target}) -> ${outcome.status}`;
+      await refreshInfra(request.serverId);
+      return outcome;
+    } catch (err) {
+      setError(err);
+      try {
+        const audit = await infraListAuditLogs(request.serverId, 40);
+        infraAuditByServer.value = { ...infraAuditByServer.value, [request.serverId]: audit };
+      } catch {
+        // ignore secondary audit refresh failure
+      }
+      return null;
+    } finally {
+      loading.value = false;
+    }
+  }
+
   return {
     profiles,
     selectedServerId,
@@ -443,6 +517,9 @@ export const useServersStore = defineStore('servers', () => {
     pollingByServer,
     sftpPathByServer,
     sftpEntriesByServer,
+    infraByServer,
+    infraAuditByServer,
+    infraLogsOutput,
     pendingUploadConflict,
     pendingSshTerminal,
     loading,
@@ -470,5 +547,8 @@ export const useServersStore = defineStore('servers', () => {
     downloadRemoteFile,
     uploadWorkspaceFile,
     launchSshTerminal,
+    refreshInfra,
+    fetchInfraLogs,
+    runInfraAction,
   };
 });

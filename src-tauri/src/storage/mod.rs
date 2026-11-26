@@ -143,6 +143,34 @@ pub struct ServerProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct InfraAuditRecord {
+    pub id: String,
+    pub server_id: String,
+    pub category: String,
+    pub action: String,
+    pub target: String,
+    pub environment: String,
+    pub backup_path: Option<String>,
+    pub approved_by_user: bool,
+    pub status: String,
+    pub output_summary: String,
+    pub created_at_ms: u64,
+}
+
+pub struct InfraAuditInput<'a> {
+    pub server_id: &'a str,
+    pub category: &'a str,
+    pub action: &'a str,
+    pub target: &'a str,
+    pub environment: &'a str,
+    pub backup_path: Option<&'a str>,
+    pub approved_by_user: bool,
+    pub status: &'a str,
+    pub output_summary: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ServerProfileInput {
     pub id: Option<String>,
     pub workspace_id: Option<String>,
@@ -1084,6 +1112,92 @@ impl StorageService {
         .map_err(map_sqlite_err)?;
         Ok(())
     }
+
+    pub fn record_infra_audit(
+        &self,
+        input: &InfraAuditInput<'_>,
+    ) -> Result<InfraAuditRecord, AppError> {
+        let id = Uuid::new_v4().to_string();
+        let created_at_ms = now_ms();
+        let summary_clean: String = input.output_summary.chars().take(1000).collect();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO infra_audit_logs (
+                    id, server_id, category, action, target, environment,
+                    backup_path, approved_by_user, status, output_summary, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    input.server_id,
+                    input.category,
+                    input.action,
+                    input.target,
+                    input.environment,
+                    input.backup_path,
+                    if input.approved_by_user { 1 } else { 0 },
+                    input.status,
+                    summary_clean,
+                    created_at_ms as i64,
+                ],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        Ok(InfraAuditRecord {
+            id,
+            server_id: input.server_id.to_string(),
+            category: input.category.to_string(),
+            action: input.action.to_string(),
+            target: input.target.to_string(),
+            environment: input.environment.to_string(),
+            backup_path: input.backup_path.map(ToString::to_string),
+            approved_by_user: input.approved_by_user,
+            status: input.status.to_string(),
+            output_summary: summary_clean,
+            created_at_ms,
+        })
+    }
+
+    pub fn list_infra_audit(
+        &self,
+        server_id: &str,
+        limit: usize,
+    ) -> Result<Vec<InfraAuditRecord>, AppError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, server_id, category, action, target, environment,
+                        backup_path, approved_by_user, status, output_summary, created_at_ms
+                 FROM infra_audit_logs
+                 WHERE server_id = ?1
+                 ORDER BY created_at_ms DESC, rowid DESC
+                 LIMIT ?2",
+            )
+            .map_err(map_sqlite_err)?;
+        let rows = stmt
+            .query_map(params![server_id, limit.clamp(1, 200) as i64], |row| {
+                Ok(InfraAuditRecord {
+                    id: row.get(0)?,
+                    server_id: row.get(1)?,
+                    category: row.get(2)?,
+                    action: row.get(3)?,
+                    target: row.get(4)?,
+                    environment: row.get(5)?,
+                    backup_path: row.get(6)?,
+                    approved_by_user: row.get::<_, i64>(7)? != 0,
+                    status: row.get(8)?,
+                    output_summary: row.get(9)?,
+                    created_at_ms: row.get::<_, i64>(10)?.max(0) as u64,
+                })
+            })
+            .map_err(map_sqlite_err)?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_sqlite_err)?);
+        }
+        Ok(out)
+    }
 }
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
@@ -1261,6 +1375,43 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v5: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 5",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v5.is_none() {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS infra_audit_logs (
+                id TEXT PRIMARY KEY,
+                server_id TEXT NOT NULL,
+                category TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                backup_path TEXT,
+                approved_by_user INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                output_summary TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                FOREIGN KEY (server_id) REFERENCES server_profiles(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_infra_audit_server_time
+                ON infra_audit_logs(server_id, created_at_ms DESC);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

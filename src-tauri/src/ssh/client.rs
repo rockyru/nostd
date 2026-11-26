@@ -107,13 +107,17 @@ pub fn append_hardened_ssh_transport_args(
     Ok(())
 }
 
-pub fn build_ssh_metrics_args(target: &SshTarget) -> Result<Vec<String>, AppError> {
+pub fn build_ssh_exec_args(target: &SshTarget, remote_cmd: &str) -> Result<Vec<String>, AppError> {
     let mut args = Vec::new();
     append_hardened_ssh_transport_args(&mut args, target, "-p")?;
     args.push("--".to_string());
     args.push(format!("{}@{}", target.username, target.host));
-    args.push(LINUX_READONLY_METRICS_CMD.to_string());
+    args.push(remote_cmd.to_string());
     Ok(args)
+}
+
+pub fn build_ssh_metrics_args(target: &SshTarget) -> Result<Vec<String>, AppError> {
+    build_ssh_exec_args(target, LINUX_READONLY_METRICS_CMD)
 }
 
 pub fn build_interactive_ssh_args(target: &SshTarget) -> Result<Vec<String>, AppError> {
@@ -125,8 +129,8 @@ pub fn build_interactive_ssh_args(target: &SshTarget) -> Result<Vec<String>, App
     Ok(args)
 }
 
-pub fn collect_remote_metrics(target: &SshTarget) -> Result<LinuxMetricsSnapshot, AppError> {
-    let args = build_ssh_metrics_args(target)?;
+pub fn run_ssh_command(target: &SshTarget, remote_cmd: &str) -> Result<String, AppError> {
+    let args = build_ssh_exec_args(target, remote_cmd)?;
     let mut child = Command::new("/usr/bin/ssh")
         .args(&args)
         .stdin(Stdio::null())
@@ -155,7 +159,7 @@ pub fn collect_remote_metrics(target: &SshTarget) -> Result<LinuxMetricsSnapshot
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(AppError::Timeout("SSH metrics collection timed out".into()));
+                    return Err(AppError::Timeout("SSH command execution timed out".into()));
                 }
                 thread::sleep(Duration::from_millis(25));
             }
@@ -175,6 +179,11 @@ pub fn collect_remote_metrics(target: &SshTarget) -> Result<LinuxMetricsSnapshot
         )));
     }
 
+    Ok(redact_secrets(&stdout_raw))
+}
+
+pub fn collect_remote_metrics(target: &SshTarget) -> Result<LinuxMetricsSnapshot, AppError> {
+    let stdout_raw = run_ssh_command(target, LINUX_READONLY_METRICS_CMD)?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
