@@ -41,7 +41,7 @@ function parseQuestion(v: unknown): AgentQuestion | null {
   return {
     question: q.question,
     header: typeof q.header === 'string' && q.header.trim() ? q.header : undefined,
-    multiSelect: q.multiSelect === true,
+    multiSelect: q.multiSelect === true || q.is_multi_select === true,
     options,
   };
 }
@@ -75,4 +75,167 @@ export function formatAnswers(questions: AgentQuestion[], answers: QuestionAnswe
     return `- ${q.question}\n  → ${parts.length > 0 ? parts.join(', ') : '(no answer)'}`;
   });
   return `Here are my answers to your questions:\n${lines.join('\n')}`;
+}
+
+export interface QuickReplyOption {
+  label: string;
+  description?: string;
+  reply: string;
+  primary?: boolean;
+}
+
+export interface QuickReplyPanel {
+  question: string;
+  options: QuickReplyOption[];
+}
+
+/**
+ * Detects when an assistant message ends by asking the user a question and
+ * returns a structured question panel (matching the inline radio-list UI).
+ */
+export function extractQuickReplyPanel(assistantText: string): QuickReplyPanel | null {
+  const trimmed = assistantText.trim();
+  if (!trimmed) return null;
+
+  const paragraphs = trimmed
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const lastPara = paragraphs[paragraphs.length - 1] ?? '';
+  if (!lastPara || lastPara.startsWith('```') || !lastPara.includes('?')) {
+    return null;
+  }
+
+  const question = lastPara.replace(/`/g, '').replace(/\*\*/g, '').trim();
+  const options = extractQuickReplies(assistantText);
+  if (options.length === 0) return null;
+  return { question, options };
+}
+
+/**
+ * Detects when an assistant message ends by asking the user a question and
+ * returns contextual quick-answer options.
+ */
+export function extractQuickReplies(assistantText: string): QuickReplyOption[] {
+  const trimmed = assistantText.trim();
+  if (!trimmed) return [];
+
+  // Look at the last non-empty paragraph (ignoring trailing code fences)
+  const paragraphs = trimmed
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const lastPara = paragraphs[paragraphs.length - 1] ?? '';
+  if (!lastPara || lastPara.startsWith('```') || !lastPara.includes('?')) {
+    return [];
+  }
+
+  const lower = lastPara.toLowerCase();
+  const options: QuickReplyOption[] = [];
+  const pushUnique = (opt: QuickReplyOption) => {
+    if (!options.some((o) => o.label.toLowerCase() === opt.label.toLowerCase())) {
+      options.push(opt);
+    }
+  };
+
+  // Workflow-specific quick answers (commit / PR / merge / rebuild)
+  const mentionsMerge =
+    /\bcommit\b/.test(lower) && (/\bpr\b/.test(lower) || /\bmerge\b/.test(lower));
+  const mentionsRebuild = /\brebuild\b/.test(lower);
+
+  if (mentionsMerge && mentionsRebuild) {
+    pushUnique({
+      label: 'Commit, PR, merge & rebuild',
+      description: 'Commit changes, open and merge a PR into main, and rebuild nostd.app.',
+      reply: 'Yes, commit, open a PR, merge to main, and rebuild nostd.app.',
+      primary: true,
+    });
+    pushUnique({
+      label: 'Commit, PR & merge only',
+      description: 'Land the changes on main without rebuilding the desktop app bundle.',
+      reply: 'Commit, open a PR, and merge to main.',
+    });
+    pushUnique({
+      label: 'Rebuild app only',
+      description: 'Build a fresh nostd.app bundle locally before committing.',
+      reply: 'Just rebuild nostd.app for now.',
+    });
+    pushUnique({
+      label: 'Hold off for now',
+      description: 'Keep changes local so we can make more adjustments first.',
+      reply: 'Hold off for now, I want to make more changes.',
+    });
+    return options;
+  }
+
+  if (mentionsMerge) {
+    pushUnique({
+      label: 'Commit, PR & merge',
+      description: 'Create a branch, open a PR, wait for CI, and squash-merge into main.',
+      reply: 'Yes, commit, open a PR, and merge to main.',
+      primary: true,
+    });
+    pushUnique({
+      label: 'Hold off for now',
+      description: 'Keep working locally without committing yet.',
+      reply: 'Looks good, hold off on committing for now.',
+    });
+    return options;
+  }
+
+  if (mentionsRebuild) {
+    pushUnique({
+      label: 'Rebuild nostd.app',
+      description: 'Compile a fresh release bundle with the latest edits.',
+      reply: 'Yes, rebuild nostd.app.',
+      primary: true,
+    });
+    pushUnique({
+      label: 'Not yet',
+      description: 'Skip rebuilding for now.',
+      reply: 'Not yet, hold off on rebuilding.',
+    });
+    return options;
+  }
+
+  // Visual / feel feedback questions ("How does it look?", "How did it feel?")
+  if (/\bhow (does|did)\b.*\b(look|feel|hold up)\b/.test(lower)) {
+    pushUnique({
+      label: 'Looks great',
+      description: 'Happy with how it looks and behaves.',
+      reply: 'Looks great!',
+      primary: true,
+    });
+    pushUnique({
+      label: 'Needs tweaks',
+      description: 'Focus the prompt box to describe what to adjust.',
+      reply: 'Needs a few tweaks:',
+    });
+    return options;
+  }
+
+  // Yes / No confirmation questions
+  if (
+    /\b(want me to|should i|would you like|ready to|shall i|do you want|proceed|continue|confirm)\b/.test(
+      lower,
+    )
+  ) {
+    pushUnique({
+      label: 'Yes, go ahead',
+      description: 'Proceed with the proposed action.',
+      reply: 'Yes, go ahead.',
+      primary: true,
+    });
+    pushUnique({
+      label: 'No, hold off',
+      description: 'Do not proceed yet.',
+      reply: 'No, hold off for now.',
+    });
+    return options;
+  }
+
+  // Generic question fallback
+  pushUnique({ label: 'Yes', reply: 'Yes.', primary: true });
+  pushUnique({ label: 'No', reply: 'No.' });
+  return options;
 }

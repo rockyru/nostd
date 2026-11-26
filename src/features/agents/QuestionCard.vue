@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   answerIsComplete,
   formatAnswers,
@@ -7,33 +7,35 @@ import {
   type QuestionAnswer,
 } from '../../utils/agentQuestions';
 
-/**
- * Claude-style "the agent is asking you" card: one tab per question, options
- * as numbered rows (radio or checkbox), an "Other" free-text answer, and a
- * submit that sends the picks back as the next prompt.
- */
-
 const props = defineProps<{
   questions: AgentQuestion[];
   /** A later user message exists, so the question was already answered. */
   answered: boolean;
   disabled?: boolean;
+  /** Optional reply map when used for plain-text quick replies (sends concise reply text). */
+  replyMap?: Record<string, string>;
+  /** Show Skip button in footer. */
+  allowSkip?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'submit', text: string): void;
+  (e: 'skip'): void;
 }>();
 
 const answers = ref<QuestionAnswer[]>([]);
 const activeIdx = ref(0);
 const submitted = ref(false);
+const otherInputRef = ref<HTMLInputElement | null>(null);
 
-// The timeline is recomputed on every agent event, producing a new (but equal)
-// array; key on content so in-progress picks aren't wiped.
 watch(
   () => JSON.stringify(props.questions),
   () => {
-    answers.value = props.questions.map(() => ({ selected: [], other: '' }));
+    answers.value = props.questions.map((q) => ({
+      // Pre-select the first option on single-select questions for instant ⌘↵ submission
+      selected: !q.multiSelect && q.options.length > 0 ? [q.options[0].label] : [],
+      other: '',
+    }));
     activeIdx.value = 0;
   },
   { immediate: true },
@@ -54,33 +56,78 @@ function toggle(label: string): void {
       : [...a.selected, label];
     return;
   }
-  a.selected = a.selected[0] === label ? [] : [label];
+  a.selected = [label];
   a.other = '';
-  // Single choice: advance to the next unanswered question.
   const next = answers.value.findIndex((x, i) => i > activeIdx.value && !answerIsComplete(x));
   if (next !== -1) activeIdx.value = next;
 }
 
+function selectOther(): void {
+  if (locked.value) return;
+  const a = activeAnswer.value;
+  if (a && !active.value?.multiSelect) {
+    a.selected = [];
+  }
+  otherInputRef.value?.focus();
+}
+
 function onOtherInput(): void {
   const a = activeAnswer.value;
-  if (a && !active.value?.multiSelect && a.other.trim()) a.selected = [];
+  if (a && !active.value?.multiSelect && a.other.trim()) {
+    a.selected = [];
+  }
 }
 
 function submit(): void {
   if (locked.value || !allAnswered.value) return;
   submitted.value = true;
+  if (props.replyMap && props.questions.length === 1) {
+    const a = answers.value[0];
+    if (a?.other.trim()) {
+      emit('submit', a.other.trim());
+      return;
+    }
+    const picked = a?.selected[0];
+    if (picked && props.replyMap[picked]) {
+      emit('submit', props.replyMap[picked]);
+      return;
+    }
+  }
   emit('submit', formatAnswers(props.questions, answers.value));
+}
+
+function onSkip(): void {
+  if (locked.value) return;
+  submitted.value = true;
+  emit('skip');
 }
 
 function tabLabel(q: AgentQuestion, idx: number): string {
   return q.header ?? `Question ${idx + 1}`;
 }
+
+function onKeydown(ev: KeyboardEvent): void {
+  if (locked.value || !allAnswered.value) return;
+  if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+    const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+    if (activeTag === 'TEXTAREA') return;
+    ev.preventDefault();
+    submit();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown);
+});
 </script>
 
 <template>
-  <div class="q-card" :class="{ locked }">
-    <div class="q-top">
-      <span class="q-badge">{{ answered || submitted ? 'Answered' : 'Needs your input' }}</span>
+  <div class="q-panel" :class="{ locked }" role="region" aria-label="Question panel">
+    <div class="q-header-band">
       <div v-if="questions.length > 1" class="q-tabs" role="tablist">
         <button
           v-for="(q, idx) in questions"
@@ -96,105 +143,111 @@ function tabLabel(q: AgentQuestion, idx: number): string {
           {{ tabLabel(q, idx) }}
         </button>
       </div>
-      <span v-else-if="active?.header" class="q-header">{{ active.header }}</span>
+      <div v-if="active" class="q-title">{{ active.question }}</div>
+      <div v-if="active?.multiSelect" class="q-subtitle">Select all that apply</div>
     </div>
 
-    <template v-if="active && activeAnswer">
-      <div class="q-text">{{ active.question }}</div>
-      <div v-if="active.multiSelect" class="q-hint">Select all that apply</div>
+    <div
+      v-if="active && activeAnswer"
+      class="q-list"
+      :role="active.multiSelect ? 'group' : 'radiogroup'"
+    >
+      <button
+        v-for="opt in active.options"
+        :key="opt.label"
+        type="button"
+        class="q-row"
+        :class="{ selected: activeAnswer.selected.includes(opt.label) }"
+        :role="active.multiSelect ? 'checkbox' : 'radio'"
+        :aria-checked="activeAnswer.selected.includes(opt.label)"
+        :disabled="locked"
+        @click="toggle(opt.label)"
+      >
+        <span class="q-radio" :class="{ checkbox: active.multiSelect, checked: activeAnswer.selected.includes(opt.label) }" />
+        <span class="q-row-body">
+          <span class="q-row-label">{{ opt.label }}</span>
+          <span v-if="opt.description" class="q-row-desc">{{ opt.description }}</span>
+        </span>
+      </button>
 
-      <div class="q-options" :role="active.multiSelect ? 'group' : 'radiogroup'">
-        <button
-          v-for="(opt, oIdx) in active.options"
-          :key="opt.label"
-          type="button"
-          class="q-option"
-          :class="{ selected: activeAnswer.selected.includes(opt.label) }"
-          :role="active.multiSelect ? 'checkbox' : 'radio'"
-          :aria-checked="activeAnswer.selected.includes(opt.label)"
+      <div
+        class="q-row q-row-other"
+        :class="{ selected: activeAnswer.other.trim().length > 0 }"
+        @click="selectOther"
+      >
+        <span
+          class="q-radio"
+          :class="{
+            checkbox: active.multiSelect,
+            checked: activeAnswer.other.trim().length > 0,
+          }"
+        />
+        <input
+          ref="otherInputRef"
+          v-model="activeAnswer.other"
+          type="text"
+          class="q-other-input"
+          placeholder="Other"
           :disabled="locked"
-          @click="toggle(opt.label)"
-        >
-          <span class="q-num">{{ oIdx + 1 }}</span>
-          <span class="q-mark" :class="active.multiSelect ? 'box' : 'dot'" />
-          <span class="q-opt-body">
-            <span class="q-opt-label">{{ opt.label }}</span>
-            <span v-if="opt.description" class="q-opt-desc">{{ opt.description }}</span>
-          </span>
-        </button>
-        <label class="q-other" :class="{ filled: activeAnswer.other.trim() }">
-          <span class="q-num">{{ active.options.length + 1 }}</span>
-          <input
-            v-model="activeAnswer.other"
-            type="text"
-            class="q-other-input"
-            placeholder="Other — type your own answer"
-            :disabled="locked"
-            @input="onOtherInput"
-            @keydown.enter.prevent="submit"
-          />
-        </label>
+          @input="onOtherInput"
+          @keydown.enter.prevent="submit"
+        />
       </div>
-    </template>
+    </div>
 
-    <div v-if="!locked" class="q-actions">
-      <span class="q-progress">
-        {{ answers.filter((a) => answerIsComplete(a)).length }} / {{ questions.length }} answered
+    <div v-if="!locked" class="q-footer">
+      <span v-if="questions.length > 1" class="q-progress">
+        {{ answers.filter((a) => answerIsComplete(a)).length }} / {{ questions.length }}
       </span>
-      <button type="button" class="q-submit" :disabled="!allAnswered" @click="submit">
-        Submit answers
+      <div class="q-footer-spacer" />
+      <button v-if="allowSkip !== false" type="button" class="q-skip-btn" @click="onSkip">
+        Skip
+      </button>
+      <button
+        type="button"
+        class="q-submit-btn"
+        :disabled="!allAnswered"
+        title="Submit (⌘↵)"
+        @click="submit"
+      >
+        <span>Submit</span>
+        <span class="q-keys" aria-hidden="true">
+          <kbd>⌘</kbd><kbd>↵</kbd>
+        </span>
       </button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.q-card {
-  border: 1px solid var(--accent);
-  border-radius: 10px;
-  background: var(--bg-elevated);
-  padding: 12px;
+.q-panel {
+  width: 100%;
+  flex: 0 0 auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  font-size: 13px;
 }
 
-.q-card.locked {
+.q-panel.locked {
   border-color: var(--border-subtle);
+  opacity: 0.78;
 }
 
-.q-top {
+.q-header-band {
+  padding: 12px 16px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
   display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.q-badge {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--accent-muted);
-  color: var(--text-primary);
-}
-
-.q-card.locked .q-badge {
-  background: var(--bg-canvas);
-  color: var(--text-muted);
-}
-
-.q-header {
-  font-size: 11px;
-  color: var(--text-muted);
+  flex-direction: column;
+  gap: 6px;
 }
 
 .q-tabs {
   display: flex;
-  gap: 4px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -209,7 +262,7 @@ function tabLabel(q: AgentQuestion, idx: number): string {
 }
 
 .q-tab.active {
-  border-color: var(--accent);
+  border-color: var(--text-primary);
   color: var(--text-primary);
 }
 
@@ -217,107 +270,114 @@ function tabLabel(q: AgentQuestion, idx: number): string {
   color: var(--ok);
 }
 
-.q-text {
-  font-weight: 600;
+.q-title {
+  font-size: 13.5px;
+  font-weight: 500;
   color: var(--text-primary);
   line-height: 1.45;
 }
 
-.q-hint {
-  margin-top: -6px;
-  font-size: 11px;
+.q-subtitle {
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
-.q-options {
+.q-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 
-.q-option,
-.q-other {
+.q-row {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 12px;
   width: 100%;
   text-align: left;
-  border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  background: var(--bg-canvas);
-  color: var(--text-secondary);
-  padding: 7px 10px;
+  padding: 13px 16px;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
   font: inherit;
   cursor: pointer;
+  transition: background-color 100ms ease;
 }
 
-.q-option:hover:not(:disabled),
-.q-other:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+.q-row:last-child {
+  border-bottom: none;
 }
 
-.q-option.selected,
-.q-other.filled {
-  border-color: var(--accent);
-  background: var(--accent-muted);
-  color: var(--text-primary);
+.q-row:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.03);
 }
 
-.q-option:disabled {
+.q-row:disabled {
   cursor: default;
 }
 
-.q-num {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-muted);
-  min-width: 12px;
-  padding-top: 2px;
-}
-
-.q-mark {
+.q-radio {
   flex-shrink: 0;
-  width: 12px;
-  height: 12px;
-  margin-top: 3px;
-  border: 1.5px solid var(--border-strong);
-}
-
-.q-mark.dot {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
   border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background: transparent;
+  position: relative;
+  transition: border-color 100ms ease, background-color 100ms ease;
 }
 
-.q-mark.box {
-  border-radius: 3px;
+.q-radio.checkbox {
+  border-radius: 4px;
 }
 
-.q-option.selected .q-mark {
-  border-color: var(--accent);
-  background: var(--accent);
-  box-shadow: inset 0 0 0 2px var(--bg-canvas);
+.q-radio.checked {
+  border-color: #3b82f6;
+  background: #3b82f6;
 }
 
-.q-opt-body {
+.q-radio.checked::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.q-radio.checkbox.checked::after {
+  border-radius: 1px;
+}
+
+.q-row-body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
+  flex: 1;
 }
 
-.q-opt-label {
+.q-row-label {
+  font-size: 13.5px;
   font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.35;
 }
 
-.q-opt-desc {
-  font-size: 12px;
-  color: var(--text-muted);
-  line-height: 1.4;
+.q-row-desc {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.q-other {
+.q-row-other {
   align-items: center;
   cursor: text;
+}
+
+.q-row-other .q-radio {
+  margin-top: 0;
 }
 
 .q-other-input {
@@ -326,35 +386,86 @@ function tabLabel(q: AgentQuestion, idx: number): string {
   border: none;
   background: transparent;
   color: var(--text-primary);
-  font: inherit;
+  font-size: 13.5px;
   outline: none;
 }
 
-.q-actions {
+.q-other-input::placeholder {
+  color: var(--text-secondary);
+}
+
+.q-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  padding: 10px 16px 14px;
+}
+
+.q-footer-spacer {
+  flex: 1;
 }
 
 .q-progress {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
-.q-submit {
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  background: var(--accent);
-  color: var(--on-accent);
-  padding: 5px 12px;
-  font-size: 12px;
+.q-skip-btn {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.q-skip-btn:hover {
+  filter: brightness(1.1);
+}
+
+.q-submit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--text-primary);
+  color: var(--bg-canvas);
+  padding: 6px 12px 6px 14px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
 }
 
-.q-submit:disabled {
+.q-submit-btn:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.q-submit-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.q-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.q-keys kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
 }
 </style>

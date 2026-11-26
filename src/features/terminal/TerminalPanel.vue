@@ -167,8 +167,10 @@ function resizeTab(tabId: string): void {
   const rt = runtimes.get(tabId);
   if (!tab || !rt || !rt.hostEl) return;
 
+  const prevCols = rt.term.cols;
+  const prevRows = rt.term.rows;
   rt.fit.fit();
-  if (tab.sessionId) {
+  if (tab.sessionId && (rt.term.cols !== prevCols || rt.term.rows !== prevRows)) {
     void ptyResize(
       tab.sessionId,
       Math.max(20, rt.term.cols),
@@ -327,7 +329,7 @@ onMounted(async () => {
     }
   });
 
-  if (props.workspacePath) {
+  if (props.visible && props.workspacePath) {
     await createTerminalTab();
   }
 });
@@ -336,7 +338,7 @@ watch(
   () => props.workspacePath,
   async (nextPath) => {
     await closeAllTabs();
-    if (nextPath) {
+    if (nextPath && props.visible) {
       await createTerminalTab();
     }
   },
@@ -345,9 +347,14 @@ watch(
 watch(
   () => props.visible,
   (isVisible) => {
-    if (isVisible && activeTabId.value) {
+    if (!isVisible) return;
+    if (tabs.value.length === 0 && props.workspacePath) {
+      void createTerminalTab();
+      return;
+    }
+    if (activeTabId.value) {
       const id = activeTabId.value;
-      window.setTimeout(() => resizeTab(id), 20);
+      requestAnimationFrame(() => resizeTab(id));
     }
   },
 );
