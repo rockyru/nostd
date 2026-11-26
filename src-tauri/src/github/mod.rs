@@ -1,16 +1,25 @@
-use std::process::Command;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::agents::redaction::redact_secrets;
 use crate::error::AppError;
+
+pub const DEFAULT_MAX_JOB_LOG_BYTES: usize = 512 * 1024;
+
+const GH_ALLOWED_PATHS: &[&str] = &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitHubMethod {
     Get,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitInfo {
     pub limit: Option<u32>,
@@ -29,21 +38,346 @@ pub struct GitHubResponse {
     pub not_modified: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubAuthStatus {
+    pub authenticated: bool,
+    pub username: Option<String>,
+    pub host: String,
+    pub scopes: Vec<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubRepoSummary {
+    pub full_name: String,
+    pub description: Option<String>,
+    pub private: bool,
+    pub default_branch: String,
+    pub html_url: String,
+    pub open_issues_count: u32,
+    pub stargazers_count: u32,
+    pub forks_count: u32,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubPullRequest {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub draft: bool,
+    pub author: String,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub html_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubWorkflowRun {
+    pub id: u64,
+    pub name: String,
+    pub display_title: Option<String>,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub event: String,
+    pub head_branch: Option<String>,
+    pub head_sha: String,
+    pub run_number: u64,
+    pub html_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubJobStep {
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub number: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubWorkflowJob {
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub html_url: String,
+    pub steps: Vec<GitHubJobStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubJobLogs {
+    pub job_id: u64,
+    pub content: String,
+    pub truncated: bool,
+    pub byte_len: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubApiResult<T> {
+    pub data: Option<T>,
+    pub etag: Option<String>,
+    pub next_page: Option<u32>,
+    pub rate_limit: RateLimitInfo,
+    pub not_modified: bool,
+}
+
+#[derive(Default)]
+struct TrackerState {
+    active_pids: HashMap<String, u32>,
+    canceled_ids: HashSet<String>,
+}
+
+/// Tracks in-flight `gh` subprocesses by request ID so the UI can cancel them.
+#[derive(Default)]
+pub struct GitHubRequestTracker {
+    inner: Mutex<TrackerState>,
+}
+
+impl GitHubRequestTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_canceled(&self, request_id: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|s| s.canceled_ids.contains(request_id))
+            .unwrap_or(false)
+    }
+
+    /// Registers a spawned child PID. Returns `false` if `request_id` was already canceled.
+    pub fn register(&self, request_id: &str, pid: u32) -> bool {
+        if let Ok(mut state) = self.inner.lock() {
+            if state.canceled_ids.contains(request_id) {
+                return false;
+            }
+            state.active_pids.insert(request_id.to_string(), pid);
+            true
+        } else {
+            true
+        }
+    }
+
+    pub fn unregister(&self, request_id: &str) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.active_pids.remove(request_id);
+            state.canceled_ids.remove(request_id);
+        }
+    }
+
+    /// Marks `request_id` canceled and terminates any active child process.
+    pub fn cancel(&self, request_id: &str) -> bool {
+        let pid = if let Ok(mut state) = self.inner.lock() {
+            state.canceled_ids.insert(request_id.to_string());
+            state.active_pids.remove(request_id)
+        } else {
+            None
+        };
+        if let Some(pid) = pid {
+            terminate_pid(pid);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Terminates all active GitHub CLI child processes (called on app exit).
+    pub fn cancel_all(&self) {
+        let pids: Vec<u32> = if let Ok(mut state) = self.inner.lock() {
+            let ids: Vec<String> = state.active_pids.keys().cloned().collect();
+            for id in ids {
+                state.canceled_ids.insert(id);
+            }
+            state.active_pids.drain().map(|(_, pid)| pid).collect()
+        } else {
+            Vec::new()
+        };
+        for pid in pids {
+            terminate_pid(pid);
+        }
+    }
+}
+
+fn terminate_pid(pid: u32) {
+    #[cfg(unix)]
+    {
+        // SAFETY: Sending SIGKILL to a child PID owned by this process.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+    }
+}
+
 pub trait GitHubTransport {
     fn get_with_headers(
         &self,
         endpoint: &str,
         if_none_match: Option<&str>,
+        request_id: Option<&str>,
     ) -> Result<String, AppError>;
+
+    fn get_raw_bounded(
+        &self,
+        endpoint: &str,
+        max_bytes: usize,
+        request_id: Option<&str>,
+    ) -> Result<(String, bool), AppError> {
+        let raw = self.get_with_headers(endpoint, None, request_id)?;
+        let mut truncated = false;
+        let mut text = raw;
+        if text.len() > max_bytes {
+            let mut end = max_bytes;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            truncated = true;
+        }
+        Ok((text, truncated))
+    }
+
+    fn auth_status(&self, request_id: Option<&str>) -> Result<GitHubAuthStatus, AppError> {
+        let _ = request_id;
+        Ok(GitHubAuthStatus {
+            authenticated: false,
+            username: None,
+            host: "github.com".to_string(),
+            scopes: Vec::new(),
+            message: Some("Auth check not supported by transport".to_string()),
+        })
+    }
 }
 
-pub struct GhCliReadOnlyTransport;
+#[derive(Default)]
+pub struct GhCliReadOnlyTransport {
+    tracker: Option<Arc<GitHubRequestTracker>>,
+}
+
+impl GhCliReadOnlyTransport {
+    pub fn new(tracker: Arc<GitHubRequestTracker>) -> Self {
+        Self {
+            tracker: Some(tracker),
+        }
+    }
+
+    fn resolve_gh_binary() -> Result<&'static Path, AppError> {
+        for candidate in GH_ALLOWED_PATHS {
+            let path = Path::new(candidate);
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+        Err(AppError::GitHubError {
+            status: None,
+            message: "GitHub CLI (`gh`) was not found in allowlisted system paths".to_string(),
+        })
+    }
+
+    fn run_gh_command(
+        &self,
+        args: &[String],
+        max_stdout_bytes: Option<usize>,
+        request_id: Option<&str>,
+    ) -> Result<(Vec<u8>, bool, String, bool), AppError> {
+        if let (Some(tracker), Some(id)) = (&self.tracker, request_id) {
+            if tracker.is_canceled(id) {
+                return Err(AppError::Canceled);
+            }
+        }
+
+        let gh_bin = Self::resolve_gh_binary()?;
+        let mut child = Command::new(gh_bin)
+            .args(args)
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| AppError::GitHubError {
+                status: None,
+                message: format!("Failed to invoke gh CLI: {e}"),
+            })?;
+
+        let pid = child.id();
+        if let (Some(tracker), Some(id)) = (&self.tracker, request_id) {
+            if !tracker.register(id, pid) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(AppError::Canceled);
+            }
+        }
+
+        let mut stdout_buf = Vec::new();
+        let mut truncated = false;
+        if let Some(mut stdout) = child.stdout.take() {
+            if let Some(limit) = max_stdout_bytes {
+                let mut limited = stdout.take((limit + 1) as u64);
+                let _ = limited.read_to_end(&mut stdout_buf);
+                if stdout_buf.len() > limit {
+                    stdout_buf.truncate(limit);
+                    truncated = true;
+                    let _ = child.kill();
+                }
+            } else {
+                let _ = stdout.read_to_end(&mut stdout_buf);
+            }
+        }
+
+        let mut stderr_buf = Vec::new();
+        if let Some(stderr) = child.stderr.take() {
+            let _ = stderr.take(64 * 1024).read_to_end(&mut stderr_buf);
+        }
+
+        let status = child.wait().map_err(|e| AppError::GitHubError {
+            status: None,
+            message: format!("Failed waiting for gh CLI: {e}"),
+        })?;
+
+        let was_canceled = self
+            .tracker
+            .as_ref()
+            .zip(request_id)
+            .map(|(t, id)| {
+                let canceled = t.is_canceled(id);
+                t.unregister(id);
+                canceled
+            })
+            .unwrap_or(false);
+
+        if was_canceled {
+            return Err(AppError::Canceled);
+        }
+
+        let stderr_text = redact_secrets(&String::from_utf8_lossy(&stderr_buf));
+        Ok((stdout_buf, truncated, stderr_text, status.success()))
+    }
+}
 
 impl GitHubTransport for GhCliReadOnlyTransport {
     fn get_with_headers(
         &self,
         endpoint: &str,
         if_none_match: Option<&str>,
+        request_id: Option<&str>,
     ) -> Result<String, AppError> {
         validate_endpoint_path(endpoint)?;
         let mut args = vec![
@@ -60,24 +394,125 @@ impl GitHubTransport for GhCliReadOnlyTransport {
         }
         args.push(endpoint.to_string());
 
-        let output =
-            Command::new("gh")
-                .args(&args)
-                .output()
-                .map_err(|e| AppError::GitHubError {
-                    status: None,
-                    message: format!("Failed to invoke gh CLI: {e}"),
-                })?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let (stdout_buf, _, stderr, ok) = self.run_gh_command(&args, None, request_id)?;
+        let stdout = String::from_utf8_lossy(&stdout_buf).to_string();
         if !stdout.is_empty() {
             return Ok(stdout);
         }
-        let stderr = redact_secrets(&String::from_utf8_lossy(&output.stderr));
+        if !ok && is_auth_error_text(&stderr) {
+            return Err(AppError::GitHubAuthRequired);
+        }
         Err(AppError::GitHubError {
             status: None,
-            message: stderr,
+            message: if stderr.is_empty() {
+                "Empty response from gh CLI".to_string()
+            } else {
+                stderr
+            },
         })
+    }
+
+    fn get_raw_bounded(
+        &self,
+        endpoint: &str,
+        max_bytes: usize,
+        request_id: Option<&str>,
+    ) -> Result<(String, bool), AppError> {
+        validate_endpoint_path(endpoint)?;
+        let args = vec![
+            "api".to_string(),
+            "--method".to_string(),
+            "GET".to_string(),
+            endpoint.to_string(),
+        ];
+
+        let (stdout_buf, truncated, stderr, ok) =
+            self.run_gh_command(&args, Some(max_bytes), request_id)?;
+
+        if !ok && !truncated {
+            if is_auth_error_text(&stderr) {
+                return Err(AppError::GitHubAuthRequired);
+            }
+            let msg = if stderr.is_empty() {
+                String::from_utf8_lossy(&stdout_buf).trim().to_string()
+            } else {
+                stderr
+            };
+            return Err(AppError::GitHubError {
+                status: None,
+                message: redact_secrets(&msg),
+            });
+        }
+
+        let text = String::from_utf8_lossy(&stdout_buf).to_string();
+        Ok((redact_secrets(&text), truncated))
+    }
+
+    fn auth_status(&self, request_id: Option<&str>) -> Result<GitHubAuthStatus, AppError> {
+        let args = vec![
+            "auth".to_string(),
+            "status".to_string(),
+            "--hostname".to_string(),
+            "github.com".to_string(),
+        ];
+        let (stdout_buf, _, stderr, ok) = self.run_gh_command(&args, None, request_id)?;
+        let combined = redact_secrets(&format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&stdout_buf),
+            stderr
+        ));
+        Ok(parse_gh_auth_status(&combined, ok))
+    }
+}
+
+fn is_auth_error_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("gh auth login")
+        || lower.contains("not logged into any github hosts")
+        || lower.contains("authentication required")
+        || lower.contains("bad credentials")
+}
+
+pub fn parse_gh_auth_status(output: &str, success: bool) -> GitHubAuthStatus {
+    let mut username = None;
+    let mut scopes = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(idx) = trimmed.find("account ") {
+            let after = &trimmed[idx + "account ".len()..];
+            let user = after.split_whitespace().next().unwrap_or_default();
+            if !user.is_empty() {
+                username = Some(user.to_string());
+            }
+        }
+        if let Some(idx) = trimmed.find("Token scopes:") {
+            let raw_scopes = &trimmed[idx + "Token scopes:".len()..];
+            for part in raw_scopes.split(',') {
+                let s = part.trim().trim_matches('\'').trim_matches('"');
+                if !s.is_empty() {
+                    scopes.push(s.to_string());
+                }
+            }
+        }
+    }
+    let authenticated = success && username.is_some();
+    let message = if authenticated {
+        None
+    } else {
+        let first_non_empty = output
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(ToString::to_string);
+        first_non_empty.or_else(|| Some("Not authenticated with GitHub CLI".to_string()))
+    };
+
+    GitHubAuthStatus {
+        authenticated,
+        username,
+        host: "github.com".to_string(),
+        scopes,
+        message,
     }
 }
 
@@ -90,16 +525,65 @@ impl<T: GitHubTransport> GitHubClient<T> {
         Self { transport }
     }
 
+    pub fn auth_status(&self, request_id: Option<&str>) -> Result<GitHubAuthStatus, AppError> {
+        self.transport.auth_status(request_id)
+    }
+
     pub fn get_repo(
         &self,
         slug: &str,
         if_none_match: Option<&str>,
     ) -> Result<GitHubResponse, AppError> {
+        self.get_repo_with_id(slug, if_none_match, None)
+    }
+
+    pub fn get_repo_with_id(
+        &self,
+        slug: &str,
+        if_none_match: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<GitHubResponse, AppError> {
         validate_repo_slug(slug)?;
-        let raw = self
-            .transport
-            .get_with_headers(&format!("/repos/{slug}"), if_none_match)?;
+        let raw = self.transport.get_with_headers(
+            &format!("/repos/{slug}"),
+            if_none_match,
+            request_id,
+        )?;
         parse_http_response(&raw)
+    }
+
+    pub fn get_repo_summary(
+        &self,
+        slug: &str,
+        if_none_match: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<GitHubApiResult<GitHubRepoSummary>, AppError> {
+        let resp = self.get_repo_with_id(slug, if_none_match, request_id)?;
+        if resp.not_modified {
+            return Ok(not_modified_result(resp));
+        }
+        let raw: RawRepoJson =
+            serde_json::from_str(&resp.body).map_err(|e| AppError::GitHubError {
+                status: Some(resp.status),
+                message: format!("Failed to parse GitHub repository payload: {e}"),
+            })?;
+        Ok(GitHubApiResult {
+            data: Some(GitHubRepoSummary {
+                full_name: raw.full_name,
+                description: raw.description,
+                private: raw.private,
+                default_branch: raw.default_branch,
+                html_url: raw.html_url,
+                open_issues_count: raw.open_issues_count,
+                stargazers_count: raw.stargazers_count,
+                forks_count: raw.forks_count,
+                updated_at: raw.updated_at,
+            }),
+            etag: resp.etag,
+            next_page: None,
+            rate_limit: resp.rate_limit,
+            not_modified: false,
+        })
     }
 
     pub fn list_pulls_page(
@@ -109,13 +593,76 @@ impl<T: GitHubTransport> GitHubClient<T> {
         per_page: u8,
         if_none_match: Option<&str>,
     ) -> Result<GitHubResponse, AppError> {
+        self.list_pulls_page_with_id(slug, "all", page, per_page, if_none_match, None)
+    }
+
+    pub fn list_pulls_page_with_id(
+        &self,
+        slug: &str,
+        state: &str,
+        page: u32,
+        per_page: u8,
+        if_none_match: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<GitHubResponse, AppError> {
         validate_repo_slug(slug)?;
+        let safe_state = match state {
+            "open" | "closed" | "all" => state,
+            _ => "all",
+        };
         let safe_page = page.max(1);
         let safe_per_page = per_page.clamp(1, 100);
-        let endpoint =
-            format!("/repos/{slug}/pulls?state=all&per_page={safe_per_page}&page={safe_page}");
-        let raw = self.transport.get_with_headers(&endpoint, if_none_match)?;
+        let endpoint = format!(
+            "/repos/{slug}/pulls?state={safe_state}&per_page={safe_per_page}&page={safe_page}"
+        );
+        let raw = self
+            .transport
+            .get_with_headers(&endpoint, if_none_match, request_id)?;
         parse_http_response(&raw)
+    }
+
+    pub fn list_pulls(
+        &self,
+        slug: &str,
+        state: &str,
+        page: u32,
+        per_page: u8,
+        if_none_match: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<GitHubApiResult<Vec<GitHubPullRequest>>, AppError> {
+        let resp =
+            self.list_pulls_page_with_id(slug, state, page, per_page, if_none_match, request_id)?;
+        if resp.not_modified {
+            return Ok(not_modified_result(resp));
+        }
+        let raw: Vec<RawPullJson> =
+            serde_json::from_str(&resp.body).map_err(|e| AppError::GitHubError {
+                status: Some(resp.status),
+                message: format!("Failed to parse GitHub pull requests payload: {e}"),
+            })?;
+        let pulls = raw
+            .into_iter()
+            .map(|p| GitHubPullRequest {
+                number: p.number,
+                title: p.title,
+                state: p.state,
+                draft: p.draft.unwrap_or(false),
+                author: p.user.map(|u| u.login).unwrap_or_else(|| "unknown".into()),
+                head_ref: p.head.ref_name,
+                base_ref: p.base.ref_name,
+                html_url: p.html_url,
+                created_at: p.created_at,
+                updated_at: p.updated_at,
+            })
+            .collect();
+        let next_page = resp.next_link.as_deref().and_then(extract_page_param);
+        Ok(GitHubApiResult {
+            data: Some(pulls),
+            etag: resp.etag,
+            next_page,
+            rate_limit: resp.rate_limit,
+            not_modified: false,
+        })
     }
 
     pub fn list_workflow_runs_page(
@@ -125,14 +672,243 @@ impl<T: GitHubTransport> GitHubClient<T> {
         per_page: u8,
         if_none_match: Option<&str>,
     ) -> Result<GitHubResponse, AppError> {
+        self.list_workflow_runs_page_with_id(slug, page, per_page, if_none_match, None)
+    }
+
+    pub fn list_workflow_runs_page_with_id(
+        &self,
+        slug: &str,
+        page: u32,
+        per_page: u8,
+        if_none_match: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<GitHubResponse, AppError> {
         validate_repo_slug(slug)?;
         let safe_page = page.max(1);
         let safe_per_page = per_page.clamp(1, 100);
         let endpoint =
             format!("/repos/{slug}/actions/runs?per_page={safe_per_page}&page={safe_page}");
-        let raw = self.transport.get_with_headers(&endpoint, if_none_match)?;
+        let raw = self
+            .transport
+            .get_with_headers(&endpoint, if_none_match, request_id)?;
         parse_http_response(&raw)
     }
+
+    pub fn list_workflow_runs(
+        &self,
+        slug: &str,
+        page: u32,
+        per_page: u8,
+        if_none_match: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<GitHubApiResult<Vec<GitHubWorkflowRun>>, AppError> {
+        let resp =
+            self.list_workflow_runs_page_with_id(slug, page, per_page, if_none_match, request_id)?;
+        if resp.not_modified {
+            return Ok(not_modified_result(resp));
+        }
+        let raw: RawWorkflowRunsJson =
+            serde_json::from_str(&resp.body).map_err(|e| AppError::GitHubError {
+                status: Some(resp.status),
+                message: format!("Failed to parse GitHub workflow runs payload: {e}"),
+            })?;
+        let runs = raw
+            .workflow_runs
+            .into_iter()
+            .map(|r| GitHubWorkflowRun {
+                id: r.id,
+                name: r.name.unwrap_or_else(|| "Workflow".to_string()),
+                display_title: r.display_title,
+                status: r.status.unwrap_or_else(|| "unknown".to_string()),
+                conclusion: r.conclusion,
+                event: r.event,
+                head_branch: r.head_branch,
+                head_sha: r.head_sha,
+                run_number: r.run_number,
+                html_url: r.html_url,
+                created_at: r.created_at,
+                updated_at: r.updated_at,
+            })
+            .collect();
+        let next_page = resp.next_link.as_deref().and_then(extract_page_param);
+        Ok(GitHubApiResult {
+            data: Some(runs),
+            etag: resp.etag,
+            next_page,
+            rate_limit: resp.rate_limit,
+            not_modified: false,
+        })
+    }
+
+    pub fn list_run_jobs(
+        &self,
+        slug: &str,
+        run_id: u64,
+        if_none_match: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<GitHubApiResult<Vec<GitHubWorkflowJob>>, AppError> {
+        validate_repo_slug(slug)?;
+        let endpoint = format!("/repos/{slug}/actions/runs/{run_id}/jobs?per_page=100");
+        let raw = self
+            .transport
+            .get_with_headers(&endpoint, if_none_match, request_id)?;
+        let resp = parse_http_response(&raw)?;
+        if resp.not_modified {
+            return Ok(not_modified_result(resp));
+        }
+        let parsed: RawRunJobsJson =
+            serde_json::from_str(&resp.body).map_err(|e| AppError::GitHubError {
+                status: Some(resp.status),
+                message: format!("Failed to parse GitHub run jobs payload: {e}"),
+            })?;
+        let jobs = parsed
+            .jobs
+            .into_iter()
+            .map(|j| GitHubWorkflowJob {
+                id: j.id,
+                name: j.name,
+                status: j.status,
+                conclusion: j.conclusion,
+                started_at: j.started_at,
+                completed_at: j.completed_at,
+                html_url: j.html_url,
+                steps: j
+                    .steps
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|s| GitHubJobStep {
+                        name: s.name,
+                        status: s.status,
+                        conclusion: s.conclusion,
+                        number: s.number,
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(GitHubApiResult {
+            data: Some(jobs),
+            etag: resp.etag,
+            next_page: None,
+            rate_limit: resp.rate_limit,
+            not_modified: false,
+        })
+    }
+
+    pub fn get_job_logs(
+        &self,
+        slug: &str,
+        job_id: u64,
+        max_bytes: usize,
+        request_id: Option<&str>,
+    ) -> Result<GitHubJobLogs, AppError> {
+        validate_repo_slug(slug)?;
+        let safe_max = max_bytes.clamp(4096, 2 * 1024 * 1024);
+        let endpoint = format!("/repos/{slug}/actions/jobs/{job_id}/logs");
+        let (content, truncated) = self
+            .transport
+            .get_raw_bounded(&endpoint, safe_max, request_id)?;
+        let byte_len = content.len();
+        Ok(GitHubJobLogs {
+            job_id,
+            content,
+            truncated,
+            byte_len,
+        })
+    }
+}
+
+fn not_modified_result<T>(resp: GitHubResponse) -> GitHubApiResult<T> {
+    GitHubApiResult {
+        data: None,
+        etag: resp.etag,
+        next_page: None,
+        rate_limit: resp.rate_limit,
+        not_modified: true,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawRepoJson {
+    full_name: String,
+    description: Option<String>,
+    private: bool,
+    default_branch: String,
+    html_url: String,
+    open_issues_count: u32,
+    stargazers_count: u32,
+    forks_count: u32,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct RawUserJson {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct RawBranchRefJson {
+    #[serde(rename = "ref")]
+    ref_name: String,
+}
+
+#[derive(Deserialize)]
+struct RawPullJson {
+    number: u64,
+    title: String,
+    state: String,
+    draft: Option<bool>,
+    user: Option<RawUserJson>,
+    head: RawBranchRefJson,
+    base: RawBranchRefJson,
+    html_url: String,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct RawWorkflowRunsJson {
+    workflow_runs: Vec<RawWorkflowRunItemJson>,
+}
+
+#[derive(Deserialize)]
+struct RawWorkflowRunItemJson {
+    id: u64,
+    name: Option<String>,
+    display_title: Option<String>,
+    status: Option<String>,
+    conclusion: Option<String>,
+    event: String,
+    head_branch: Option<String>,
+    head_sha: String,
+    run_number: u64,
+    html_url: String,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct RawRunJobsJson {
+    jobs: Vec<RawRunJobItemJson>,
+}
+
+#[derive(Deserialize)]
+struct RawRunJobItemJson {
+    id: u64,
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+    html_url: String,
+    steps: Option<Vec<RawJobStepJson>>,
+}
+
+#[derive(Deserialize)]
+struct RawJobStepJson {
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    number: u64,
 }
 
 pub fn validate_repo_slug(slug: &str) -> Result<(), AppError> {
@@ -194,6 +970,7 @@ pub fn parse_http_response(raw_with_headers: &str) -> Result<GitHubResponse, App
     let mut limit = None;
     let mut remaining = None;
     let mut reset_epoch = None;
+    let mut retry_after_hdr = None;
 
     for line in lines {
         if let Some((name, val)) = line.split_once(':') {
@@ -205,6 +982,7 @@ pub fn parse_http_response(raw_with_headers: &str) -> Result<GitHubResponse, App
                 "x-ratelimit-limit" => limit = v.parse::<u32>().ok(),
                 "x-ratelimit-remaining" => remaining = v.parse::<u32>().ok(),
                 "x-ratelimit-reset" => reset_epoch = v.parse::<u64>().ok(),
+                "retry-after" => retry_after_hdr = v.parse::<u64>().ok(),
                 _ => {}
             }
         }
@@ -229,14 +1007,21 @@ pub fn parse_http_response(raw_with_headers: &str) -> Result<GitHubResponse, App
 
     if status >= 400 {
         let safe_body = redact_secrets(&body);
-        let msg = if status == 401 {
-            format!("GitHub authentication failed or token revoked: {safe_body}")
-        } else if status == 429 || (status == 403 && remaining == Some(0)) {
-            format!(
-                "GitHub rate limit exhausted (reset {:?}): {safe_body}",
-                reset_epoch
-            )
-        } else if status == 403 {
+        if status == 401 {
+            return Err(AppError::GitHubAuthRequired);
+        }
+        if status == 429 || (status == 403 && remaining == Some(0)) {
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let retry_after_secs = retry_after_hdr
+                .or_else(|| reset_epoch.map(|r| r.saturating_sub(now_secs)))
+                .unwrap_or(60)
+                .max(1);
+            return Err(AppError::GitHubRateLimited { retry_after_secs });
+        }
+        let msg = if status == 403 {
             format!("GitHub permission denied: {safe_body}")
         } else {
             safe_body
@@ -270,6 +1055,18 @@ fn extract_next_link(link_header: &str) -> Option<String> {
     None
 }
 
+fn extract_page_param(url: &str) -> Option<u32> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "page" {
+                return v.parse::<u32>().ok();
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +1080,7 @@ mod tests {
             &self,
             _endpoint: &str,
             _if_none_match: Option<&str>,
+            _request_id: Option<&str>,
         ) -> Result<String, AppError> {
             Ok(self.response.clone())
         }
@@ -302,6 +1100,10 @@ mod tests {
         assert_eq!(
             resp.next_link.as_deref(),
             Some("https://api.github.com/repos/rockyru/nostd/pulls?page=2")
+        );
+        assert_eq!(
+            extract_page_param(resp.next_link.as_deref().unwrap()),
+            Some(2)
         );
         assert_eq!(resp.rate_limit.remaining, Some(4998));
         assert!(!resp.not_modified);
@@ -326,8 +1128,7 @@ mod tests {
         })
         .get_repo("rockyru/nostd", None)
         .unwrap_err();
-        assert_eq!(err.code(), "GITHUB_ERROR");
-        assert!(err.to_string().contains("rate limit exhausted"));
+        assert_eq!(err.code(), "GITHUB_RATE_LIMITED");
 
         let auth_401 = "HTTP/2.0 401 Unauthorized\r\n\r\n{\"message\":\"Bad credentials\"}";
         let err_401 = GitHubClient::new(MockTransport {
@@ -335,7 +1136,7 @@ mod tests {
         })
         .get_repo("rockyru/nostd", None)
         .unwrap_err();
-        assert!(err_401.to_string().contains("token revoked"));
+        assert_eq!(err_401.code(), "GITHUB_AUTH_REQUIRED");
 
         assert_eq!(
             validate_repo_slug("../evil").unwrap_err().code(),
@@ -345,5 +1146,41 @@ mod tests {
             validate_repo_slug("-bad/repo").unwrap_err().code(),
             "INVALID_PATH"
         );
+    }
+
+    #[test]
+    fn parses_typed_dtos_and_auth_status() {
+        let pulls_raw = "HTTP/2.0 200 OK\r\nETag: \"p1\"\r\nLink: <https://api.github.com/repos/rockyru/nostd-dev/pulls?state=all&per_page=25&page=2>; rel=\"next\"\r\n\r\n[{\"number\":7,\"title\":\"Phase 2\",\"state\":\"closed\",\"draft\":false,\"user\":{\"login\":\"rockyru\"},\"head\":{\"ref\":\"feat/p2\"},\"base\":{\"ref\":\"main\"},\"html_url\":\"https://github.com/rockyru/nostd-dev/pull/7\",\"created_at\":\"2026-11-25T00:00:00Z\",\"updated_at\":\"2026-11-25T01:00:00Z\"}]";
+        let client = GitHubClient::new(MockTransport {
+            response: pulls_raw.into(),
+        });
+        let res = client
+            .list_pulls("rockyru/nostd-dev", "all", 1, 25, None, None)
+            .unwrap();
+        assert_eq!(res.next_page, Some(2));
+        let pulls = res.data.unwrap();
+        assert_eq!(pulls.len(), 1);
+        assert_eq!(pulls[0].number, 7);
+        assert_eq!(pulls[0].author, "rockyru");
+        assert_eq!(pulls[0].head_ref, "feat/p2");
+
+        let auth_out = "github.com\n  ✓ Logged in to github.com account rockyru (keyring)\n  - Token scopes: 'gist', 'read:org', 'repo'\n";
+        let auth = parse_gh_auth_status(auth_out, true);
+        assert!(auth.authenticated);
+        assert_eq!(auth.username.as_deref(), Some("rockyru"));
+        assert_eq!(auth.scopes, vec!["gist", "read:org", "repo"]);
+    }
+
+    #[test]
+    fn request_tracker_records_and_cancels_ids() {
+        let tracker = GitHubRequestTracker::new();
+        assert!(!tracker.is_canceled("req-1"));
+        assert!(tracker.register("req-1", 999_999_999));
+        tracker.unregister("req-1");
+
+        // Pre-canceling prevents registration.
+        assert!(!tracker.cancel("req-2"));
+        assert!(tracker.is_canceled("req-2"));
+        assert!(!tracker.register("req-2", 999_999_999));
     }
 }

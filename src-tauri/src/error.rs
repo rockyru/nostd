@@ -45,6 +45,15 @@ pub enum AppError {
         message: String,
     },
 
+    #[error("GitHub authentication required; run `gh auth login`")]
+    GitHubAuthRequired,
+
+    #[error("GitHub rate limit exceeded (retry after {retry_after_secs}s)")]
+    GitHubRateLimited { retry_after_secs: u64 },
+
+    #[error("Operation canceled")]
+    Canceled,
+
     #[error("Storage error: {0}")]
     StorageError(String),
 
@@ -84,6 +93,9 @@ impl AppError {
             Self::SshError(_) => "SSH_ERROR",
             Self::HostKeyChanged(_) => "HOST_KEY_CHANGED",
             Self::GitHubError { .. } => "GITHUB_ERROR",
+            Self::GitHubAuthRequired => "GITHUB_AUTH_REQUIRED",
+            Self::GitHubRateLimited { .. } => "GITHUB_RATE_LIMITED",
+            Self::Canceled => "CANCELED",
             Self::StorageError(_) => "STORAGE_ERROR",
             Self::GitError(_) => "GIT_ERROR",
             Self::GitDirtyWorktree(_) => "GIT_DIRTY_WORKTREE",

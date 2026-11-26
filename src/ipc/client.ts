@@ -10,6 +10,14 @@ import type {
   FileContent,
   GitBranchInfo,
   GitFileDiff,
+  GitHubApiResult,
+  GitHubAuthStatus,
+  GitHubJobLogs,
+  GitHubPullRequest,
+  GitHubRepoSlug,
+  GitHubRepoSummary,
+  GitHubWorkflowJob,
+  GitHubWorkflowRun,
   GitStatusSummary,
   GitWorktreeInfo,
   HostVerificationResult,
@@ -17,6 +25,7 @@ import type {
   PersistedTab,
   PtyDataPayload,
   PtyExitPayload,
+  RepositoryBinding,
   SaveResult,
   SearchResponse,
   ServerProfile,
@@ -298,6 +307,110 @@ export async function openInExternalEditor(
     editorId,
     relativePath: relativePath ?? null,
   });
+}
+
+export async function githubAuthStatus(requestId?: string): Promise<GitHubAuthStatus> {
+  return invoke<GitHubAuthStatus>('github_auth_status', {
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubDetectWorkspaceRepo(): Promise<GitHubRepoSlug | null> {
+  return invoke<GitHubRepoSlug | null>('github_detect_workspace_repo');
+}
+
+export async function githubGetRepoBinding(): Promise<RepositoryBinding | null> {
+  return invoke<RepositoryBinding | null>('github_get_repo_binding');
+}
+
+export async function githubSetRepoBinding(
+  owner: string,
+  repo: string,
+  source: 'detected' | 'manual',
+): Promise<RepositoryBinding> {
+  return invoke<RepositoryBinding>('github_set_repo_binding', { owner, repo, source });
+}
+
+export async function githubClearRepoBinding(): Promise<void> {
+  return invoke<void>('github_clear_repo_binding');
+}
+
+export async function githubGetRepo(
+  slug: string,
+  ifNoneMatch?: string | null,
+  requestId?: string,
+): Promise<GitHubApiResult<GitHubRepoSummary>> {
+  return invoke<GitHubApiResult<GitHubRepoSummary>>('github_get_repo', {
+    slug,
+    ifNoneMatch: ifNoneMatch ?? null,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubListPulls(
+  slug: string,
+  stateFilter: 'open' | 'closed' | 'all' = 'all',
+  page = 1,
+  perPage = 25,
+  ifNoneMatch?: string | null,
+  requestId?: string,
+): Promise<GitHubApiResult<GitHubPullRequest[]>> {
+  return invoke<GitHubApiResult<GitHubPullRequest[]>>('github_list_pulls', {
+    slug,
+    stateFilter,
+    page,
+    perPage,
+    ifNoneMatch: ifNoneMatch ?? null,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubListWorkflowRuns(
+  slug: string,
+  page = 1,
+  perPage = 25,
+  ifNoneMatch?: string | null,
+  requestId?: string,
+): Promise<GitHubApiResult<GitHubWorkflowRun[]>> {
+  return invoke<GitHubApiResult<GitHubWorkflowRun[]>>('github_list_workflow_runs', {
+    slug,
+    page,
+    perPage,
+    ifNoneMatch: ifNoneMatch ?? null,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubListRunJobs(
+  slug: string,
+  runId: number,
+  ifNoneMatch?: string | null,
+  requestId?: string,
+): Promise<GitHubApiResult<GitHubWorkflowJob[]>> {
+  return invoke<GitHubApiResult<GitHubWorkflowJob[]>>('github_list_run_jobs', {
+    slug,
+    runId,
+    ifNoneMatch: ifNoneMatch ?? null,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubGetJobLogs(
+  slug: string,
+  jobId: number,
+  maxBytes?: number,
+  requestId?: string,
+): Promise<GitHubJobLogs> {
+  return invoke<GitHubJobLogs>('github_get_job_logs', {
+    slug,
+    jobId,
+    maxBytes: maxBytes ?? null,
+    requestId: requestId ?? null,
+  });
+}
+
+export async function githubCancelRequest(requestId: string): Promise<boolean> {
+  return invoke<boolean>('github_cancel_request', { requestId });
 }
 
 export async function onPtyData(

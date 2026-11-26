@@ -33,7 +33,7 @@ export interface WorkspaceSessionState {
 }
 
 export type ThemeMode = 'dark' | 'light';
-export type SidebarPanelId = 'explorer' | 'search' | 'git' | 'servers' | 'settings';
+export type SidebarPanelId = 'explorer' | 'search' | 'git' | 'github' | 'servers' | 'settings';
 
 export type ServerEnvironment = 'development' | 'staging' | 'production' | 'custom';
 export type SshAuthMode = 'agent' | 'key_path';
@@ -233,4 +233,104 @@ export interface PtyExitPayload {
 export interface AppErrorPayload {
   code: string;
   message: string;
+}
+
+export interface GitHubRepoSlug {
+  owner: string;
+  repo: string;
+}
+
+export interface RepositoryBinding {
+  workspaceId: string;
+  owner: string;
+  repo: string;
+  source: string;
+  updatedAtMs: number;
+}
+
+export interface GitHubRateLimitInfo {
+  limit: number | null;
+  remaining: number | null;
+  resetEpoch: number | null;
+}
+
+export interface GitHubAuthStatus {
+  authenticated: boolean;
+  username: string | null;
+  host: string;
+  scopes: string[];
+  message: string | null;
+}
+
+export interface GitHubRepoSummary {
+  fullName: string;
+  description: string | null;
+  private: boolean;
+  defaultBranch: string;
+  htmlUrl: string;
+  openIssuesCount: number;
+  stargazersCount: number;
+  forksCount: number;
+  updatedAt: string;
+}
+
+export interface GitHubPullRequest {
+  number: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  author: string;
+  headRef: string;
+  baseRef: string;
+  htmlUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GitHubWorkflowRun {
+  id: number;
+  name: string;
+  displayTitle: string | null;
+  status: string;
+  conclusion: string | null;
+  event: string;
+  headBranch: string | null;
+  headSha: string;
+  runNumber: number;
+  htmlUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GitHubJobStep {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  number: number;
+}
+
+export interface GitHubWorkflowJob {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  htmlUrl: string;
+  steps: GitHubJobStep[];
+}
+
+export interface GitHubJobLogs {
+  jobId: number;
+  content: string;
+  truncated: boolean;
+  byteLen: number;
+}
+
+export interface GitHubApiResult<T> {
+  data: T | null;
+  etag: string | null;
+  nextPage: number | null;
+  rateLimit: GitHubRateLimitInfo;
+  notModified: boolean;
 }
