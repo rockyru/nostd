@@ -6,6 +6,8 @@ import SearchPanel from './features/search/SearchPanel.vue';
 import GitPanel from './features/git/GitPanel.vue';
 import GitHubPanel from './features/github/GitHubPanel.vue';
 import GitHubDashboard from './features/github/GitHubDashboard.vue';
+import AgentsPanel from './features/agents/AgentsPanel.vue';
+import AgentDashboard from './features/agents/AgentDashboard.vue';
 import ServersPanel from './features/servers/ServersPanel.vue';
 import ServerDashboard from './features/servers/ServerDashboard.vue';
 import SettingsPanel from './features/settings/SettingsPanel.vue';
@@ -14,6 +16,7 @@ import TerminalPanel from './features/terminal/TerminalPanel.vue';
 import NostdLogo from './components/NostdLogo.vue';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
+import { useAgentsStore } from './stores/agents';
 import { useGitHubStore } from './stores/github';
 import { useServersStore } from './stores/servers';
 import { useWorkspaceStore } from './stores/workspace';
@@ -21,6 +24,7 @@ import { useWorkspaceStore } from './stores/workspace';
 const store = useWorkspaceStore();
 const serversStore = useServersStore();
 const githubStore = useGitHubStore();
+const agentsStore = useAgentsStore();
 const terminalState = ref('idle');
 let unlistenFs: UnlistenFn | null = null;
 
@@ -33,6 +37,7 @@ const railItems: Array<{ id: SidebarPanelId; label: string; short: string }> = [
   { id: 'search', label: 'Search', short: 'Find' },
   { id: 'git', label: 'Source Control', short: 'Git' },
   { id: 'github', label: 'GitHub', short: 'GH' },
+  { id: 'agents', label: 'AI Agents', short: 'AI' },
   { id: 'servers', label: 'Servers & SSH', short: 'SSH' },
   { id: 'settings', label: 'Settings', short: 'Prefs' },
 ];
@@ -60,8 +65,20 @@ watch(
 );
 
 watch(
+  () => agentsStore.pendingProviderTerminal?.seq,
+  (seq) => {
+    if (seq && !store.settings.showTerminal) {
+      void store.updateSettings({ showTerminal: true });
+    }
+  },
+);
+
+watch(
   () => store.activeTabPath,
   (nextPath) => {
+    if (nextPath && agentsStore.showDashboard) {
+      agentsStore.closeDashboard();
+    }
     if (nextPath && serversStore.showDashboard) {
       serversStore.closeDashboard();
     }
@@ -113,6 +130,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   unlistenFs?.();
   serversStore.disposePolling();
+  agentsStore.disposeListeners();
 });
 </script>
 
@@ -216,12 +234,14 @@ onBeforeUnmount(() => {
       <SearchPanel v-else-if="store.settings.sidebarPanel === 'search'" />
       <GitPanel v-else-if="store.settings.sidebarPanel === 'git'" />
       <GitHubPanel v-else-if="store.settings.sidebarPanel === 'github'" />
+      <AgentsPanel v-else-if="store.settings.sidebarPanel === 'agents'" />
       <ServersPanel v-else-if="store.settings.sidebarPanel === 'servers'" />
       <SettingsPanel v-else />
 
       <section class="center-pane">
         <ServerDashboard v-if="serversStore.showDashboard && serversStore.selectedServer" />
         <GitHubDashboard v-else-if="githubStore.showDashboard" />
+        <AgentDashboard v-else-if="agentsStore.showDashboard && agentsStore.activeSession" />
 
         <template v-else>
           <div v-if="store.openTabs.length > 0" class="tabstrip">
@@ -331,6 +351,7 @@ onBeforeUnmount(() => {
           :theme="store.settings.theme"
           :font-size="store.settings.terminalFontSize"
           :ssh-launch-request="serversStore.pendingSshTerminal"
+          :provider-launch-request="agentsStore.pendingProviderTerminal"
           @close="store.updateSettings({ showTerminal: false })"
           @state-change="(label) => (terminalState = label)"
         />

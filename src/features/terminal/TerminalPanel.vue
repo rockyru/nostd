@@ -4,7 +4,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { UnlistenFn } from '@tauri-apps/api/event';
-import type { ThemeMode } from '../../ipc/types';
+import type { AgentProviderId, ThemeMode } from '../../ipc/types';
 import {
   formatIpcError,
   onPtyData,
@@ -13,9 +13,11 @@ import {
   ptyInterrupt,
   ptyResize,
   ptySpawn,
+  ptySpawnProvider,
   ptySpawnSsh,
   ptyWrite,
 } from '../../ipc/client';
+import type { ProviderTerminalLaunchRequest } from '../../stores/agents';
 import type { SshLaunchRequest } from '../../stores/servers';
 
 interface TerminalTabMeta {
@@ -24,6 +26,7 @@ interface TerminalTabMeta {
   sessionId: string | null;
   status: string;
   sshServerId: string | null;
+  providerId: AgentProviderId | null;
 }
 
 interface TerminalRuntime {
@@ -40,6 +43,7 @@ const props = defineProps<{
   theme: ThemeMode;
   fontSize: number;
   sshLaunchRequest?: SshLaunchRequest | null;
+  providerLaunchRequest?: ProviderTerminalLaunchRequest | null;
 }>();
 
 const emit = defineEmits<{
@@ -113,7 +117,9 @@ async function startSessionForTab(tabId: string): Promise<void> {
   try {
     const sid = tab.sshServerId
       ? await ptySpawnSsh(tab.sshServerId, cols, rows)
-      : await ptySpawn(cols, rows);
+      : tab.providerId
+        ? await ptySpawnProvider(tab.providerId, cols, rows)
+        : await ptySpawn(cols, rows);
     tab.sessionId = sid;
     tab.status = 'running';
     emitSummaryState();
@@ -162,8 +168,12 @@ function bindHostEl(tabId: string, el: HTMLElement | null): void {
   }
 }
 
-async function createTerminalTab(sshTarget?: { serverId: string; title: string }): Promise<void> {
-  if (!sshTarget && !props.workspacePath) return;
+async function createTerminalTab(options?: {
+  serverId?: string;
+  providerId?: AgentProviderId;
+  title: string;
+}): Promise<void> {
+  if (!options?.serverId && !props.workspacePath) return;
 
   nextTabSeq += 1;
   const tabId = `term-${nextTabSeq}`;
@@ -198,10 +208,11 @@ async function createTerminalTab(sshTarget?: { serverId: string; title: string }
     ...tabs.value,
     {
       id: tabId,
-      title: sshTarget ? sshTarget.title : `Shell ${nextTabSeq}`,
+      title: options ? options.title : `Shell ${nextTabSeq}`,
       sessionId: null,
       status: 'starting',
-      sshServerId: sshTarget?.serverId ?? null,
+      sshServerId: options?.serverId ?? null,
+      providerId: options?.providerId ?? null,
     },
   ];
   activeTabId.value = tabId;
@@ -334,6 +345,18 @@ watch(
       await createTerminalTab({
         serverId: props.sshLaunchRequest.serverId,
         title: props.sshLaunchRequest.title,
+      });
+    }
+  },
+);
+
+watch(
+  () => props.providerLaunchRequest?.seq,
+  async () => {
+    if (props.providerLaunchRequest) {
+      await createTerminalTab({
+        providerId: props.providerLaunchRequest.provider,
+        title: props.providerLaunchRequest.title,
       });
     }
   },

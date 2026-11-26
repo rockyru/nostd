@@ -4,6 +4,13 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::agents::manager::{
+    AgentManager, AgentPromptResult, AgentSessionDetail, AgentSessionSummary,
+};
+use crate::agents::protocol::{PermissionDecision, Provider};
+use crate::agents::providers::{
+    list_provider_descriptors, resolve_provider_binary, ProviderDescriptor,
+};
 use crate::error::AppError;
 use crate::git::{
     self, GitBranchInfo, GitFileDiff, GitHubRepoSlug, GitStatusSummary, GitWorktreeInfo,
@@ -38,6 +45,7 @@ pub struct AppState {
     pub known_hosts_path: PathBuf,
     pub pty: Arc<PtyManager>,
     pub github_tracker: Arc<GitHubRequestTracker>,
+    pub agents: Arc<AgentManager>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -423,6 +431,33 @@ pub fn pty_spawn_ssh(
         .spawn_ssh_session(&target, cols, rows, on_data, on_exit)
 }
 
+#[tauri::command]
+pub fn pty_spawn_provider(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider: Provider,
+    cols: u16,
+    rows: u16,
+) -> Result<String, AppError> {
+    if !matches!(provider, Provider::ClaudeTerminal | Provider::Codex) {
+        return Err(AppError::AgentError(format!(
+            "Provider {:?} does not use interactive PTY mode",
+            provider
+        )));
+    }
+    let bin = resolve_provider_binary(provider).ok_or_else(|| {
+        AppError::NotFound(format!(
+            "Provider {:?} CLI is not installed in allowlisted paths; explicitly disabled",
+            provider
+        ))
+    })?;
+    let cwd = state.workspace.current_root()?;
+    let (on_data, on_exit) = pty_emitters(app);
+    state
+        .pty
+        .spawn_program_session(&bin, &[], cwd, cols, rows, on_data, on_exit)
+}
+
 fn pty_emitters(
     app: AppHandle,
 ) -> (
@@ -673,4 +708,73 @@ pub fn github_cancel_request(
     request_id: String,
 ) -> Result<bool, AppError> {
     Ok(state.github_tracker.cancel(&request_id))
+}
+
+#[tauri::command]
+pub fn agent_list_providers() -> Vec<ProviderDescriptor> {
+    list_provider_descriptors()
+}
+
+#[tauri::command]
+pub async fn agent_start_acp_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider: Provider,
+) -> Result<AgentSessionSummary, AppError> {
+    let cwd = state.workspace.current_root()?;
+    let agents = Arc::clone(&state.agents);
+    let app_perm = app.clone();
+    let app_state = app;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        agents.start_acp_session(
+            provider,
+            &cwd,
+            move |item| {
+                let _ = app_perm.emit("agent:permission-request", item);
+            },
+            move |summary| {
+                let _ = app_state.emit("agent:state-changed", summary);
+            },
+        )
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Agent start task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn agent_send_prompt(
+    state: State<'_, AppState>,
+    session_id: String,
+    prompt: String,
+) -> Result<AgentPromptResult, AppError> {
+    let agents = Arc::clone(&state.agents);
+    tauri::async_runtime::spawn_blocking(move || agents.send_prompt(&session_id, &prompt))
+        .await
+        .map_err(|e| AppError::AgentError(format!("Agent prompt task failed: {e}")))?
+}
+
+#[tauri::command]
+pub fn agent_respond_permission(
+    state: State<'_, AppState>,
+    session_id: String,
+    request_id: serde_json::Value,
+    decision: PermissionDecision,
+) -> Result<(), AppError> {
+    state
+        .agents
+        .respond_permission(&session_id, &request_id, decision)
+}
+
+#[tauri::command]
+pub fn agent_get_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<AgentSessionDetail, AppError> {
+    state.agents.get_session_detail(&session_id)
+}
+
+#[tauri::command]
+pub fn agent_close_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
+    state.agents.close_session(&session_id)
 }

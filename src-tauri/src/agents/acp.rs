@@ -30,8 +30,8 @@ pub struct AcpClient {
     malformed_lines: Arc<AtomicU64>,
     stderr_buffer: Arc<Mutex<BoundedStderrBuffer>>,
     permission_handler: Arc<Mutex<PermissionCallback>>,
-    stdout_thread: Option<JoinHandle<()>>,
-    stderr_thread: Option<JoinHandle<()>>,
+    stdout_thread: Mutex<Option<JoinHandle<()>>>,
+    stderr_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AcpClient {
@@ -225,8 +225,8 @@ impl AcpClient {
             malformed_lines,
             stderr_buffer,
             permission_handler: perm_arc,
-            stdout_thread: Some(stdout_thread),
-            stderr_thread: Some(stderr_thread),
+            stdout_thread: Mutex::new(Some(stdout_thread)),
+            stderr_thread: Mutex::new(Some(stderr_thread)),
         })
     }
 
@@ -367,7 +367,7 @@ impl AcpClient {
         }
     }
 
-    pub fn shutdown(&mut self) {
+    pub fn shutdown(&self) {
         if let Ok(mut guard) = self.stdin.lock() {
             guard.take();
         }
@@ -400,10 +400,10 @@ impl AcpClient {
             }
         }
 
-        if let Some(h) = self.stdout_thread.take() {
+        if let Some(h) = self.stdout_thread.lock().ok().and_then(|mut g| g.take()) {
             let _ = h.join();
         }
-        if let Some(h) = self.stderr_thread.take() {
+        if let Some(h) = self.stderr_thread.lock().ok().and_then(|mut g| g.take()) {
             let _ = h.join();
         }
     }
@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn normal_fragmented_and_out_of_order_modes_succeed() {
         for mode in ["normal", "fragmented", "out-of-order"] {
-            let mut client = spawn_fake(mode, Box::new(|_| PermissionDecision::Deny));
+            let client = spawn_fake(mode, Box::new(|_| PermissionDecision::Deny));
             let init = client
                 .initialize(Duration::from_secs(3))
                 .expect("initialize must pass");
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn invalid_json_noise_is_counted_without_crashing() {
-        let mut client = spawn_fake("invalid-json", Box::new(|_| PermissionDecision::Deny));
+        let client = spawn_fake("invalid-json", Box::new(|_| PermissionDecision::Deny));
         let init = client
             .initialize(Duration::from_secs(3))
             .expect("initialize recovers past invalid json");
@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn stderr_flood_is_bounded_and_secrets_are_redacted() {
-        let mut client = spawn_fake("stderr-flood", Box::new(|_| PermissionDecision::Deny));
+        let client = spawn_fake("stderr-flood", Box::new(|_| PermissionDecision::Deny));
         let init = client
             .initialize(Duration::from_secs(5))
             .expect("initialize during stderr flood");
@@ -513,8 +513,7 @@ mod tests {
 
     #[test]
     fn permission_denial_and_approval_are_honored() {
-        let mut denied_client =
-            spawn_fake("permission-flow", Box::new(|_| PermissionDecision::Deny));
+        let denied_client = spawn_fake("permission-flow", Box::new(|_| PermissionDecision::Deny));
         denied_client.initialize(Duration::from_secs(3)).unwrap();
         let sid = denied_client
             .new_session(&repo_root(), Duration::from_secs(3))
@@ -526,7 +525,7 @@ mod tests {
         assert_eq!(denied_res["stopReason"], "permission_denied");
         denied_client.shutdown();
 
-        let mut approved_client = spawn_fake(
+        let approved_client = spawn_fake(
             "permission-flow",
             Box::new(|_| PermissionDecision::AllowOnce),
         );
@@ -544,7 +543,7 @@ mod tests {
 
     #[test]
     fn timeout_triggers_error_and_shutdown_kills_process_cleanly() {
-        let mut client = spawn_fake("timeout", Box::new(|_| PermissionDecision::Deny));
+        let client = spawn_fake("timeout", Box::new(|_| PermissionDecision::Deny));
         let pid = client.pid();
         client.initialize(Duration::from_secs(3)).unwrap();
         let sid = client

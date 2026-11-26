@@ -1,0 +1,254 @@
+import { computed, ref } from 'vue';
+import { defineStore } from 'pinia';
+import type { UnlistenFn } from '@tauri-apps/api/event';
+import {
+  agentCloseSession,
+  agentGetSession,
+  agentListProviders,
+  agentRespondPermission,
+  agentSendPrompt,
+  agentStartAcpSession,
+  formatIpcError,
+  onAgentPermissionRequest,
+  onAgentStateChanged,
+} from '../ipc/client';
+import type {
+  AgentProviderId,
+  AgentSessionDetail,
+  AgentSessionSummary,
+  PendingPermissionItem,
+  PermissionDecision,
+  ProviderDescriptor,
+} from '../ipc/types';
+
+export interface ProviderTerminalLaunchRequest {
+  provider: AgentProviderId;
+  title: string;
+  seq: number;
+}
+
+export const useAgentsStore = defineStore('agents', () => {
+  const providers = ref<ProviderDescriptor[]>([]);
+  const sessions = ref<AgentSessionSummary[]>([]);
+  const activeSessionId = ref<string | null>(null);
+  const activeDetail = ref<AgentSessionDetail | null>(null);
+  const pendingPermissions = ref<PendingPermissionItem[]>([]);
+  const pendingProviderTerminal = ref<ProviderTerminalLaunchRequest | null>(null);
+
+  const showDashboard = ref(false);
+  const loading = ref(false);
+  const error = ref<string | null>(null);
+
+  let termSeq = 0;
+  let unlistenPerm: UnlistenFn | null = null;
+  let unlistenState: UnlistenFn | null = null;
+
+  const activeSession = computed(
+    () => sessions.value.find((s) => s.id === activeSessionId.value) ?? null,
+  );
+
+  function clearError(): void {
+    error.value = null;
+  }
+
+  async function initListeners(): Promise<void> {
+    if (!unlistenPerm) {
+      try {
+        unlistenPerm = await onAgentPermissionRequest((item) => {
+          const exists = pendingPermissions.value.some(
+            (p) =>
+              p.sessionId === item.sessionId &&
+              JSON.stringify(p.requestId) === JSON.stringify(item.requestId),
+          );
+          if (!exists) {
+            pendingPermissions.value = [...pendingPermissions.value, item];
+          }
+        });
+      } catch {
+        // Non-fatal in headless tests
+      }
+    }
+    if (!unlistenState) {
+      try {
+        unlistenState = await onAgentStateChanged((summary) => {
+          upsertSessionSummary(summary);
+        });
+      } catch {
+        // Non-fatal in headless tests
+      }
+    }
+  }
+
+  function disposeListeners(): void {
+    unlistenPerm?.();
+    unlistenPerm = null;
+    unlistenState?.();
+    unlistenState = null;
+  }
+
+  function upsertSessionSummary(summary: AgentSessionSummary): void {
+    const idx = sessions.value.findIndex((s) => s.id === summary.id);
+    if (idx === -1) {
+      sessions.value = [summary, ...sessions.value];
+    } else {
+      const next = [...sessions.value];
+      next[idx] = summary;
+      sessions.value = next;
+    }
+  }
+
+  async function refreshProviders(): Promise<void> {
+    try {
+      clearError();
+      providers.value = await agentListProviders();
+    } catch (err) {
+      error.value = formatIpcError(err);
+    }
+  }
+
+  async function startAcpSession(provider: AgentProviderId): Promise<AgentSessionSummary | null> {
+    const desc = providers.value.find((p) => p.provider === provider);
+    if (desc && !desc.enabled) {
+      error.value = desc.disabledReason ?? `Provider ${provider} is disabled.`;
+      return null;
+    }
+    try {
+      clearError();
+      loading.value = true;
+      await initListeners();
+      const summary = await agentStartAcpSession(provider);
+      upsertSessionSummary(summary);
+      activeSessionId.value = summary.id;
+      showDashboard.value = true;
+      await refreshActiveSession();
+      return summary;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return null;
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  function launchInteractivePtyProvider(provider: AgentProviderId): boolean {
+    const desc = providers.value.find((p) => p.provider === provider);
+    if (!desc || !desc.enabled || desc.transport !== 'interactive-pty') {
+      error.value = desc?.disabledReason ?? `Provider ${provider} is not enabled for PTY launch.`;
+      return false;
+    }
+    clearError();
+    termSeq += 1;
+    pendingProviderTerminal.value = {
+      provider,
+      title: desc.displayName.split(' (')[0] ?? provider,
+      seq: termSeq,
+    };
+    return true;
+  }
+
+  async function refreshActiveSession(): Promise<void> {
+    if (!activeSessionId.value) return;
+    try {
+      const detail = await agentGetSession(activeSessionId.value);
+      activeDetail.value = detail;
+      upsertSessionSummary(detail.summary);
+      pendingPermissions.value = [
+        ...pendingPermissions.value.filter((p) => p.sessionId !== detail.summary.id),
+        ...detail.pendingPermissions,
+      ];
+    } catch (err) {
+      error.value = formatIpcError(err);
+    }
+  }
+
+  async function sendPrompt(prompt: string): Promise<void> {
+    if (!activeSessionId.value || !prompt.trim()) return;
+    try {
+      clearError();
+      loading.value = true;
+      await agentSendPrompt(activeSessionId.value, prompt.trim());
+      await refreshActiveSession();
+    } catch (err) {
+      error.value = formatIpcError(err);
+      await refreshActiveSession();
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function respondPermission(
+    sessionId: string,
+    requestId: unknown,
+    decision: PermissionDecision,
+  ): Promise<void> {
+    try {
+      clearError();
+      await agentRespondPermission(sessionId, requestId, decision);
+      pendingPermissions.value = pendingPermissions.value.filter(
+        (p) =>
+          !(
+            p.sessionId === sessionId &&
+            JSON.stringify(p.requestId) === JSON.stringify(requestId)
+          ),
+      );
+      if (activeSessionId.value === sessionId) {
+        await refreshActiveSession();
+      }
+    } catch (err) {
+      error.value = formatIpcError(err);
+    }
+  }
+
+  async function closeSession(sessionId: string): Promise<void> {
+    try {
+      clearError();
+      await agentCloseSession(sessionId);
+      sessions.value = sessions.value.filter((s) => s.id !== sessionId);
+      pendingPermissions.value = pendingPermissions.value.filter((p) => p.sessionId !== sessionId);
+      if (activeSessionId.value === sessionId) {
+        activeSessionId.value = sessions.value[0]?.id ?? null;
+        activeDetail.value = null;
+        if (!activeSessionId.value) {
+          showDashboard.value = false;
+        }
+      }
+    } catch (err) {
+      error.value = formatIpcError(err);
+    }
+  }
+
+  function openSession(sessionId: string): void {
+    activeSessionId.value = sessionId;
+    showDashboard.value = true;
+    void refreshActiveSession();
+  }
+
+  function closeDashboard(): void {
+    showDashboard.value = false;
+  }
+
+  return {
+    providers,
+    sessions,
+    activeSessionId,
+    activeSession,
+    activeDetail,
+    pendingPermissions,
+    pendingProviderTerminal,
+    showDashboard,
+    loading,
+    error,
+    clearError,
+    initListeners,
+    disposeListeners,
+    refreshProviders,
+    startAcpSession,
+    launchInteractivePtyProvider,
+    refreshActiveSession,
+    sendPrompt,
+    respondPermission,
+    closeSession,
+    openSession,
+    closeDashboard,
+  };
+});
