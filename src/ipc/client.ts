@@ -36,6 +36,7 @@ import type {
   InfraAuditRecord,
   InfraSnapshot,
   LinuxMetricsSnapshot,
+  LspServerStatus,
   PendingPermissionItem,
   PermissionDecision,
   PersistedTab,
@@ -43,7 +44,9 @@ import type {
   ProviderDescriptor,
   PtyDataPayload,
   PtyExitPayload,
+  RemoteReconnectCheck,
   RepositoryBinding,
+  RuntimeBudgetSnapshot,
   SaveResult,
   SearchResponse,
   ServerProfile,
@@ -633,6 +636,28 @@ export async function agentExtractProposedFixes(
   agentOutput: string,
 ): Promise<ProposedFixPlan> {
   return invoke<ProposedFixPlan>('agent_extract_proposed_fixes', { agentOutput });
+}
+
+export async function runtimeGetBudgetSnapshot(): Promise<RuntimeBudgetSnapshot> {
+  return invoke<RuntimeBudgetSnapshot>('runtime_get_budget_snapshot');
+}
+
+export async function runtimeListLspServers(): Promise<LspServerStatus[]> {
+  return invoke<LspServerStatus[]>('runtime_list_lsp_servers');
+}
+
+export async function runtimeValidatePreviewUrl(url: string): Promise<string> {
+  return invoke<string>('runtime_validate_preview_url', { url });
+}
+
+export async function remoteCheckReconnectConflict(params: {
+  serverId: string;
+  remotePath: string;
+  baseHash: string;
+  latestRemoteContent: string;
+  localDraftDirty: boolean;
+}): Promise<RemoteReconnectCheck> {
+  return invoke<RemoteReconnectCheck>('remote_check_reconnect_conflict', params);
 }
 
 export async function onPtyData(

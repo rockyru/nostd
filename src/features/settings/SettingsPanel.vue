@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useWorkspaceStore } from '../../stores/workspace';
 import type { ThemeMode } from '../../ipc/types';
+import RuntimeBudgetCard from './RuntimeBudgetCard.vue';
 
 const store = useWorkspaceStore();
 
@@ -112,6 +113,8 @@ function onShowTerminalChange(ev: Event): void {
           </div>
         </div>
       </section>
+
+      <RuntimeBudgetCard />
     </div>
   </aside>
 </template>

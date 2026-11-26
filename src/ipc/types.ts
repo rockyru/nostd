@@ -560,3 +560,35 @@ export interface ProposedFixPlan {
   patches: ProposedPatch[];
   commands: ProposedCommand[];
 }
+
+export interface ResourceBudgetLimits {
+  maxPtySessions: number;
+  maxAgentSessions: number;
+  warningRssMib: number;
+  maxRssMib: number;
+}
+
+export interface RuntimeBudgetSnapshot {
+  pid: number;
+  rssBytes: number;
+  cpuPercent: number;
+  activePtyCount: number;
+  activeAgentCount: number;
+  budgetStatus: 'ok' | 'warning' | 'exceeded';
+  limits: ResourceBudgetLimits;
+}
+
+export interface LspServerStatus {
+  id: string;
+  language: string;
+  binary: string;
+  installed: boolean;
+  binaryPath: string | null;
+  transport: string;
+}
+
+export interface RemoteReconnectCheck {
+  bufferKey: string;
+  conflict: boolean;
+  resolution: 'clean_reload' | 'preserve_dirty_draft' | 'manual_diff_required';
+}

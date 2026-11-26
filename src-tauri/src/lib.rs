@@ -4,6 +4,7 @@ pub mod error;
 pub mod git;
 pub mod github;
 pub mod handoff;
+pub mod runtime;
 pub mod ssh;
 pub mod storage;
 pub mod terminal;
@@ -123,6 +124,10 @@ pub fn run() {
             commands::agent_sanitize_attachment,
             commands::agent_build_diagnostic_prompt,
             commands::agent_extract_proposed_fixes,
+            commands::runtime_get_budget_snapshot,
+            commands::runtime_list_lsp_servers,
+            commands::runtime_validate_preview_url,
+            commands::remote_check_reconnect_conflict,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

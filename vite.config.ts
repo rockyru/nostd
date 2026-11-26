@@ -12,6 +12,17 @@ export default defineConfig({
   worker: {
     format: 'es',
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          monaco: ['monaco-editor'],
+          xterm: ['@xterm/xterm', '@xterm/addon-fit'],
+          vue: ['vue', 'pinia'],
+        },
+      },
+    },
+  },
   test: {
     environment: 'happy-dom',
     globals: true,
