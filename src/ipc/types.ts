@@ -437,3 +437,95 @@ export interface DeploymentRecord {
   notes: string | null;
   createdAtMs: number;
 }
+
+export interface SystemdUnit {
+  unit: string;
+  load: string;
+  active: string;
+  sub: string;
+  description: string;
+}
+
+export interface NginxStatus {
+  installed: boolean;
+  version: string | null;
+  configValid: boolean;
+  testOutput: string;
+  enabledSites: string[];
+}
+
+export interface SslCertInfo {
+  certName: string;
+  domains: string;
+  expiry: string;
+}
+
+export interface DockerContainer {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: string;
+}
+
+export interface CronJob {
+  schedule: string;
+  command: string;
+}
+
+export interface DatabaseStatus {
+  engine: string;
+  version: string;
+}
+
+export interface FirewallStatus {
+  backend: string;
+  active: boolean;
+  rules: string[];
+}
+
+export interface InfraSnapshot {
+  serverId: string;
+  systemd: SystemdUnit[];
+  nginx: NginxStatus;
+  sslCerts: SslCertInfo[];
+  docker: DockerContainer[];
+  cronJobs: CronJob[];
+  databases: DatabaseStatus[];
+  firewall: FirewallStatus;
+  observedAtMs: number;
+}
+
+export interface InfraActionRequest {
+  serverId: string;
+  category: 'systemd' | 'nginx' | 'ssl' | 'docker' | 'firewall';
+  action: string;
+  target: string;
+  approvedByUser: boolean;
+  productionConfirmed: boolean;
+  destructiveConfirmed: boolean;
+}
+
+export interface InfraActionOutcome {
+  category: string;
+  action: string;
+  target: string;
+  backupPath: string | null;
+  output: string;
+  status: string;
+}
+
+export interface InfraAuditRecord {
+  id: string;
+  serverId: string;
+  category: string;
+  action: string;
+  target: string;
+  environment: string;
+  backupPath: string | null;
+  approvedByUser: boolean;
+  status: string;
+  outputSummary: string;
+  createdAtMs: number;
+}

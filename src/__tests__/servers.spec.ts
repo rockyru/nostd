@@ -20,6 +20,10 @@ vi.mock('../ipc/client', async (importOriginal) => {
     sftpRename: vi.fn(),
     sftpDownloadToWorkspace: vi.fn(),
     sftpUploadFromWorkspace: vi.fn(),
+    infraGetSnapshot: vi.fn(),
+    infraGetLogs: vi.fn(),
+    infraExecuteAction: vi.fn(),
+    infraListAuditLogs: vi.fn(),
   };
 });
 
@@ -209,5 +213,91 @@ describe('servers store', () => {
     expect(store.pendingSshTerminal?.title).toBe('ssh:deploy@prod-api');
 
     store.disposePolling();
+  });
+
+  it('inspects read-only infra snapshot and executes guarded action with audit log', async () => {
+    vi.mocked(ipcClient.listServerProfiles).mockResolvedValue([
+      {
+        id: 'srv-prod',
+        workspaceId: null,
+        name: 'prod-api',
+        environment: 'production',
+        host: '10.0.0.10',
+        port: 22,
+        username: 'deploy',
+        authMode: 'agent',
+        identityFilePath: null,
+        defaultRemotePath: '/var/www/app',
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      },
+    ]);
+    vi.mocked(ipcClient.infraGetSnapshot).mockResolvedValue({
+      serverId: 'srv-prod',
+      systemd: [
+        {
+          unit: 'nginx.service',
+          load: 'loaded',
+          active: 'active',
+          sub: 'running',
+          description: 'Nginx',
+        },
+      ],
+      nginx: {
+        installed: true,
+        version: 'nginx/1.24.0',
+        configValid: true,
+        testOutput: 'syntax is ok',
+        enabledSites: ['default'],
+      },
+      sslCerts: [],
+      docker: [],
+      cronJobs: [],
+      databases: [{ engine: 'postgres', version: '16.2' }],
+      firewall: { backend: 'ufw', active: true, rules: ['443/tcp ALLOW IN Anywhere'] },
+      observedAtMs: Date.now(),
+    });
+    vi.mocked(ipcClient.infraListAuditLogs).mockResolvedValue([
+      {
+        id: 'aud-1',
+        serverId: 'srv-prod',
+        category: 'nginx',
+        action: 'validate_reload',
+        target: 'nginx',
+        environment: 'production',
+        backupPath: '/etc/nginx/nginx.conf.bak.123',
+        approvedByUser: true,
+        status: 'succeeded',
+        outputSummary: 'reloaded',
+        createdAtMs: Date.now(),
+      },
+    ]);
+    vi.mocked(ipcClient.infraExecuteAction).mockResolvedValue({
+      category: 'nginx',
+      action: 'validate_reload',
+      target: 'nginx',
+      backupPath: '/etc/nginx/nginx.conf.bak.123',
+      output: 'reloaded',
+      status: 'succeeded',
+    });
+
+    const store = useServersStore();
+    await store.refreshProfiles();
+    const snap = await store.refreshInfra('srv-prod');
+    expect(snap?.systemd[0]?.unit).toBe('nginx.service');
+    expect(snap?.nginx.configValid).toBe(true);
+
+    const outcome = await store.runInfraAction({
+      serverId: 'srv-prod',
+      category: 'nginx',
+      action: 'validate_reload',
+      target: 'nginx',
+      approvedByUser: true,
+      productionConfirmed: true,
+      destructiveConfirmed: false,
+    });
+    expect(outcome?.status).toBe('succeeded');
+    expect(outcome?.backupPath).toBe('/etc/nginx/nginx.conf.bak.123');
+    expect(store.infraAuditByServer['srv-prod']).toHaveLength(1);
   });
 });

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { useServersStore } from '../../stores/servers';
 import { useWorkspaceStore } from '../../stores/workspace';
+import ServerInfraTab from './ServerInfraTab.vue';
 
 const servers = useServersStore();
 const workspace = useWorkspaceStore();
@@ -360,6 +361,8 @@ async function confirmRename(): Promise<void> {
           </tbody>
         </table>
       </div>
+
+      <ServerInfraTab :profile="profile" />
     </div>
   </section>
 </template>

@@ -116,6 +116,10 @@ pub fn run() {
             commands::github_rerun_workflow,
             commands::cicd_list_deployment_history,
             commands::cicd_record_rollback,
+            commands::infra_get_snapshot,
+            commands::infra_get_logs,
+            commands::infra_execute_action,
+            commands::infra_list_audit_logs,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

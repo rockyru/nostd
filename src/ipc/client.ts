@@ -29,6 +29,10 @@ import type {
   GitStatusSummary,
   GitWorktreeInfo,
   HostVerificationResult,
+  InfraActionOutcome,
+  InfraActionRequest,
+  InfraAuditRecord,
+  InfraSnapshot,
   LinuxMetricsSnapshot,
   PendingPermissionItem,
   PermissionDecision,
@@ -573,6 +577,32 @@ export async function cicdRecordRollback(params: {
     serverId: params.serverId ?? null,
     notes: params.notes ?? null,
   });
+}
+
+export async function infraGetSnapshot(serverId: string): Promise<InfraSnapshot> {
+  return invoke<InfraSnapshot>('infra_get_snapshot', { serverId });
+}
+
+export async function infraGetLogs(
+  serverId: string,
+  kind: 'systemd' | 'docker',
+  targetName: string,
+  lines = 100,
+): Promise<string> {
+  return invoke<string>('infra_get_logs', { serverId, kind, targetName, lines });
+}
+
+export async function infraExecuteAction(
+  request: InfraActionRequest,
+): Promise<InfraActionOutcome> {
+  return invoke<InfraActionOutcome>('infra_execute_action', { request });
+}
+
+export async function infraListAuditLogs(
+  serverId: string,
+  limit = 40,
+): Promise<InfraAuditRecord[]> {
+  return invoke<InfraAuditRecord[]>('infra_list_audit_logs', { serverId, limit });
 }
 
 export async function onPtyData(

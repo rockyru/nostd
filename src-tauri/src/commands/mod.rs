@@ -21,15 +21,20 @@ use crate::github::{
     GitHubWorkflowDef, GitHubWorkflowJob, GitHubWorkflowRun, DEFAULT_MAX_JOB_LOG_BYTES,
 };
 use crate::handoff::{self, ExternalEditorId, ExternalEditorInfo};
-use crate::ssh::client::{collect_remote_metrics, ssh_target_from_profile};
+use crate::ssh::client::{collect_remote_metrics, run_ssh_command, ssh_target_from_profile};
+use crate::ssh::infra::{
+    build_guarded_infra_command, build_readonly_logs_command, parse_infra_snapshot,
+    InfraActionOutcome, InfraActionRequest, InfraSnapshot, INFRA_READONLY_SNAPSHOT_CMD,
+};
 use crate::ssh::known_hosts::{
     forget_host_key, probe_host_key, trust_host_key, HostVerificationResult,
 };
 use crate::ssh::metrics::LinuxMetricsSnapshot;
 use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
-    AppSettings, DeploymentActionInput, DeploymentRecord, PersistedTab, RepositoryBinding,
-    ServerProfile, ServerProfileInput, StorageService, WorkspaceRecord, WorkspaceSessionState,
+    AppSettings, DeploymentActionInput, DeploymentRecord, InfraAuditInput, InfraAuditRecord,
+    PersistedTab, RepositoryBinding, ServerProfile, ServerProfileInput, StorageService,
+    WorkspaceRecord, WorkspaceSessionState,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::search::{self, SearchResponse};
@@ -933,4 +938,111 @@ pub fn cicd_record_rollback(
             notes,
         },
     )
+}
+
+#[tauri::command]
+pub async fn infra_get_snapshot(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<InfraSnapshot, AppError> {
+    let profile = state.storage.get_server_profile(&server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 12)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = run_ssh_command(&target, INFRA_READONLY_SNAPSHOT_CMD)?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        parse_infra_snapshot(&server_id, &raw, now_ms)
+    })
+    .await
+    .map_err(|e| AppError::SshError(format!("Infra snapshot task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn infra_get_logs(
+    state: State<'_, AppState>,
+    server_id: String,
+    kind: String,
+    target_name: String,
+    lines: Option<usize>,
+) -> Result<String, AppError> {
+    let profile = state.storage.get_server_profile(&server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 12)?;
+    let cmd = build_readonly_logs_command(&kind, &target_name, lines.unwrap_or(100))?;
+    tauri::async_runtime::spawn_blocking(move || run_ssh_command(&target, &cmd))
+        .await
+        .map_err(|e| AppError::SshError(format!("Infra logs task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn infra_execute_action(
+    state: State<'_, AppState>,
+    request: InfraActionRequest,
+) -> Result<InfraActionOutcome, AppError> {
+    let profile = state.storage.get_server_profile(&request.server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 25)?;
+    let ts_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (cmd, backup_path, _) =
+        build_guarded_infra_command(&request, &profile.environment, ts_secs)?;
+
+    let req_clone = request.clone();
+    let backup_clone = backup_path.clone();
+    let exec_result = tauri::async_runtime::spawn_blocking(move || run_ssh_command(&target, &cmd))
+        .await
+        .map_err(|e| AppError::SshError(format!("Infra action task failed: {e}")))?;
+
+    let (status, output) = match exec_result {
+        Ok(out) => ("succeeded".to_string(), out),
+        Err(err) => {
+            let err_msg = err.to_string();
+            let _ = state.storage.record_infra_audit(&InfraAuditInput {
+                server_id: &req_clone.server_id,
+                category: &req_clone.category,
+                action: &req_clone.action,
+                target: &req_clone.target,
+                environment: &profile.environment,
+                backup_path: backup_clone.as_deref(),
+                approved_by_user: req_clone.approved_by_user,
+                status: "failed",
+                output_summary: &err_msg,
+            });
+            return Err(err);
+        }
+    };
+
+    let _ = state.storage.record_infra_audit(&InfraAuditInput {
+        server_id: &request.server_id,
+        category: &request.category,
+        action: &request.action,
+        target: &request.target,
+        environment: &profile.environment,
+        backup_path: backup_path.as_deref(),
+        approved_by_user: request.approved_by_user,
+        status: &status,
+        output_summary: &output,
+    });
+
+    Ok(InfraActionOutcome {
+        category: request.category,
+        action: request.action,
+        target: request.target,
+        backup_path,
+        output,
+        status,
+    })
+}
+
+#[tauri::command]
+pub fn infra_list_audit_logs(
+    state: State<'_, AppState>,
+    server_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<InfraAuditRecord>, AppError> {
+    state
+        .storage
+        .list_infra_audit(&server_id, limit.unwrap_or(40))
 }
