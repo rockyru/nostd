@@ -1,0 +1,11 @@
+editor,version,repo_commit,scenario,run,editor_rss_mb,agent_rss_mb,lsp_rss_mb,browser_rss_mb,total_tree_rss_mb,startup_ms,cpu_pct,notes
+nostd,0.1.0,6341bb7,idle-launch,1,94.67,0,0,177.7,272.38,1539,0,"tree_procs=1;new_webkit_xpc_procs=3;orphan_after_quit=0"
+nostd,0.1.0,6341bb7,idle-launch,2,106.72,0,0,191.78,298.5,219,0,"tree_procs=1;new_webkit_xpc_procs=3;orphan_after_quit=0"
+nostd,0.1.0,6341bb7,idle-launch,3,94.13,0,0,153.73,247.86,246,0,"tree_procs=1;new_webkit_xpc_procs=3;orphan_after_quit=0"
+nostd,0.1.0,6341bb7,idle-launch,4,113.63,0,0,191.61,305.23,231,0,"tree_procs=1;new_webkit_xpc_procs=3;orphan_after_quit=0"
+nostd,0.1.0,6341bb7,idle-launch,5,113.73,0,0,185.66,299.39,209,0,"tree_procs=1;new_webkit_xpc_procs=3;orphan_after_quit=0"
+vscode-clean,1.147.0,6341bb7,clean-profile-fixture,1,1759.09,0,0,0,1759.09,484,30.3,"all_procs=11;isolated_clean_profile=true;orphan_after_quit=0"
+vscode-clean,1.147.0,6341bb7,clean-profile-fixture,2,1662.84,0,0,0,1662.84,214,13.1,"all_procs=11;isolated_clean_profile=true;orphan_after_quit=0"
+vscode-clean,1.147.0,6341bb7,clean-profile-fixture,3,1833.67,0,0,0,1833.67,211,8.3,"all_procs=11;isolated_clean_profile=true;orphan_after_quit=0"
+vscode-clean,1.147.0,6341bb7,clean-profile-fixture,4,1827.53,0,0,0,1827.53,206,9.9,"all_procs=11;isolated_clean_profile=true;orphan_after_quit=0"
+vscode-clean,1.147.0,6341bb7,clean-profile-fixture,5,1997.86,0,0,0,1997.86,211,16.8,"all_procs=11;isolated_clean_profile=true;orphan_after_quit=0"
