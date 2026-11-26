@@ -1,14 +1,32 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde::Serialize;
+use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::ssh::validation::{validate_hostname, validate_port};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostFingerprint {
     pub bits: u32,
     pub sha256: String,
     pub key_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostVerificationResult {
+    pub status: String,
+    pub host: String,
+    pub port: u16,
+    pub fingerprint: HostFingerprint,
+    pub observed_entry_line: String,
+    pub expected_key: Option<String>,
+    pub actual_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +162,206 @@ pub fn pin_known_host(
     writeln!(file, "{token} {algo} {key_b64}")?;
     file.sync_all()?;
     Ok(())
+}
+
+pub fn probe_host_key(
+    known_hosts_path: &Path,
+    host: &str,
+    port: u16,
+    timeout_secs: u64,
+) -> Result<HostVerificationResult, AppError> {
+    validate_hostname(host)?;
+    validate_port(port)?;
+
+    let timeout = timeout_secs.clamp(2, 30).to_string();
+    let port_str = port.to_string();
+
+    let scan = Command::new("/usr/bin/ssh-keyscan")
+        .args(["-T", &timeout, "-p", &port_str, host])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| AppError::SshError(format!("Failed spawning /usr/bin/ssh-keyscan: {e}")))?;
+
+    let stdout = String::from_utf8_lossy(&scan.stdout);
+    let chosen_line = select_preferred_key_line(&stdout).ok_or_else(|| {
+        let stderr = String::from_utf8_lossy(&scan.stderr).trim().to_string();
+        AppError::SshError(if stderr.is_empty() {
+            format!("No SSH host key returned by {host}:{port}")
+        } else {
+            format!("Failed probing SSH host key for {host}:{port}: {stderr}")
+        })
+    })?;
+
+    let fingerprint = fingerprint_key_line(&chosen_line)?;
+    verify_against_known_hosts(known_hosts_path, host, port, &chosen_line, fingerprint)
+}
+
+pub fn trust_host_key(
+    known_hosts_path: &Path,
+    host: &str,
+    port: u16,
+    observed_entry_line: &str,
+) -> Result<HostVerificationResult, AppError> {
+    validate_hostname(host)?;
+    validate_port(port)?;
+
+    pin_known_host(known_hosts_path, host, port, observed_entry_line)?;
+    let fingerprint = fingerprint_key_line(observed_entry_line)?;
+    verify_against_known_hosts(
+        known_hosts_path,
+        host,
+        port,
+        observed_entry_line,
+        fingerprint,
+    )
+}
+
+pub fn forget_host_key(known_hosts_path: &Path, host: &str, port: u16) -> Result<(), AppError> {
+    validate_hostname(host)?;
+    validate_port(port)?;
+
+    if !known_hosts_path.exists() {
+        return Ok(());
+    }
+
+    let token = format_host_token(host, port);
+    let content = fs::read_to_string(known_hosts_path)?;
+    let retained: Vec<&str> = content
+        .lines()
+        .filter(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return true;
+            }
+            let Some(first) = trimmed.split_whitespace().next() else {
+                return true;
+            };
+            !first.split(',').any(|h| h == token)
+        })
+        .collect();
+
+    let parent = known_hosts_path
+        .parent()
+        .ok_or_else(|| AppError::InvalidPath("known_hosts path has no parent".into()))?;
+    fs::create_dir_all(parent)?;
+    let tmp_path = parent.join(format!(".nostd-kh-tmp-{}", Uuid::new_v4()));
+
+    let write_res = (|| -> Result<(), AppError> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        if !retained.is_empty() {
+            writeln!(f, "{}", retained.join("\n"))?;
+        }
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp_path, known_hosts_path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+fn select_preferred_key_line(scan_output: &str) -> Option<String> {
+    let candidates: Vec<&str> = scan_output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|l| l.split_whitespace().count() >= 3)
+        .collect();
+
+    for preferred_algo in [
+        "ssh-ed25519",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ssh-rsa",
+    ] {
+        if let Some(found) = candidates.iter().find(|line| {
+            line.split_whitespace()
+                .nth(1)
+                .is_some_and(|algo| algo == preferred_algo)
+        }) {
+            return Some((*found).to_string());
+        }
+    }
+
+    candidates.first().map(|s| (*s).to_string())
+}
+
+fn fingerprint_key_line(entry_line: &str) -> Result<HostFingerprint, AppError> {
+    let mut child = Command::new("/usr/bin/ssh-keygen")
+        .args(["-lf", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| AppError::SshError(format!("Failed spawning /usr/bin/ssh-keygen: {e}")))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(entry_line.as_bytes())?;
+        stdin.write_all(b"\n")?;
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| AppError::SshError(format!("Failed waiting on ssh-keygen: {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(AppError::SshError(format!(
+            "ssh-keygen fingerprint failed: {stderr}"
+        )));
+    }
+
+    parse_ssh_keygen_fingerprint(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn verify_against_known_hosts(
+    known_hosts_path: &Path,
+    host: &str,
+    port: u16,
+    entry_line: &str,
+    fingerprint: HostFingerprint,
+) -> Result<HostVerificationResult, AppError> {
+    match check_known_host(known_hosts_path, host, port, entry_line)? {
+        KnownHostStatus::Trusted => Ok(HostVerificationResult {
+            status: "trusted".into(),
+            host: host.to_string(),
+            port,
+            fingerprint,
+            observed_entry_line: entry_line.to_string(),
+            expected_key: None,
+            actual_key: None,
+        }),
+        KnownHostStatus::UnknownHost => Ok(HostVerificationResult {
+            status: "unknown".into(),
+            host: host.to_string(),
+            port,
+            fingerprint,
+            observed_entry_line: entry_line.to_string(),
+            expected_key: None,
+            actual_key: None,
+        }),
+        KnownHostStatus::HostKeyChanged {
+            expected_key,
+            actual_key,
+        } => Ok(HostVerificationResult {
+            status: "changed".into(),
+            host: host.to_string(),
+            port,
+            fingerprint,
+            observed_entry_line: entry_line.to_string(),
+            expected_key: Some(expected_key),
+            actual_key: Some(actual_key),
+        }),
+    }
 }
 
 fn parse_key_pair(entry_line: &str) -> Result<(&str, &str), AppError> {

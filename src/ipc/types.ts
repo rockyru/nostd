@@ -33,7 +33,91 @@ export interface WorkspaceSessionState {
 }
 
 export type ThemeMode = 'dark' | 'light';
-export type SidebarPanelId = 'explorer' | 'search' | 'git' | 'settings';
+export type SidebarPanelId = 'explorer' | 'search' | 'git' | 'servers' | 'settings';
+
+export type ServerEnvironment = 'development' | 'staging' | 'production' | 'custom';
+export type SshAuthMode = 'agent' | 'key_path';
+
+export interface ServerProfile {
+  id: string;
+  workspaceId: string | null;
+  name: string;
+  environment: ServerEnvironment;
+  host: string;
+  port: number;
+  username: string;
+  authMode: SshAuthMode;
+  identityFilePath: string | null;
+  defaultRemotePath: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ServerProfileInput {
+  id: string | null;
+  workspaceId: string | null;
+  name: string;
+  environment: ServerEnvironment;
+  host: string;
+  port: number;
+  username: string;
+  authMode: SshAuthMode;
+  identityFilePath: string | null;
+  defaultRemotePath: string;
+}
+
+export interface HostFingerprint {
+  bits: number;
+  sha256: string;
+  keyType: string;
+}
+
+export interface HostVerificationResult {
+  status: 'trusted' | 'unknown' | 'changed';
+  host: string;
+  port: number;
+  fingerprint: HostFingerprint;
+  observedEntryLine: string;
+  expectedKey: string | null;
+  actualKey: string | null;
+}
+
+export interface DiskMount {
+  filesystem: string;
+  fsType: string | null;
+  mountPoint: string;
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+}
+
+export interface LinuxMetricsSnapshot {
+  cpuPct: number;
+  memTotalBytes: number;
+  memAvailableBytes: number;
+  memFreeBytes: number;
+  uptimeSecs: number;
+  disks: DiskMount[];
+  observedAtMs: number;
+  stale: boolean;
+}
+
+export interface SftpEntry {
+  name: string;
+  remotePath: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  permissions: string;
+  sizeBytes: number;
+  modifiedLabel: string;
+}
+
+export interface SftpTransferResult {
+  localPath: string;
+  remotePath: string;
+  bytesTransferred: number;
+  atomicRename: boolean;
+}
 
 export interface AppSettings {
   theme: ThemeMode;

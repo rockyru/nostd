@@ -7,8 +7,15 @@ use tauri::{AppHandle, Emitter, State};
 use crate::error::AppError;
 use crate::git::{self, GitBranchInfo, GitFileDiff, GitStatusSummary, GitWorktreeInfo};
 use crate::handoff::{self, ExternalEditorId, ExternalEditorInfo};
+use crate::ssh::client::{collect_remote_metrics, ssh_target_from_profile};
+use crate::ssh::known_hosts::{
+    forget_host_key, probe_host_key, trust_host_key, HostVerificationResult,
+};
+use crate::ssh::metrics::LinuxMetricsSnapshot;
+use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
-    AppSettings, PersistedTab, StorageService, WorkspaceRecord, WorkspaceSessionState,
+    AppSettings, PersistedTab, ServerProfile, ServerProfileInput, StorageService, WorkspaceRecord,
+    WorkspaceSessionState,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::search::{self, SearchResponse};
@@ -19,6 +26,7 @@ pub struct AppState {
     pub workspace: WorkspaceService,
     pub watcher: WorkspaceWatcher,
     pub storage: StorageService,
+    pub known_hosts_path: PathBuf,
     pub pty: Arc<PtyManager>,
 }
 
@@ -233,6 +241,151 @@ pub fn git_worktree_remove(
 }
 
 #[tauri::command]
+pub fn list_server_profiles(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<ServerProfile>, AppError> {
+    state.storage.list_server_profiles(workspace_id.as_deref())
+}
+
+#[tauri::command]
+pub fn upsert_server_profile(
+    state: State<'_, AppState>,
+    input: ServerProfileInput,
+) -> Result<ServerProfile, AppError> {
+    state.storage.upsert_server_profile(&input)
+}
+
+#[tauri::command]
+pub fn delete_server_profile(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<(), AppError> {
+    state.storage.delete_server_profile(&server_id)
+}
+
+#[tauri::command]
+pub fn ssh_probe_host_key(
+    state: State<'_, AppState>,
+    host: String,
+    port: u16,
+) -> Result<HostVerificationResult, AppError> {
+    probe_host_key(&state.known_hosts_path, &host, port, 8)
+}
+
+#[tauri::command]
+pub fn ssh_trust_host_key(
+    state: State<'_, AppState>,
+    host: String,
+    port: u16,
+    observed_entry_line: String,
+) -> Result<HostVerificationResult, AppError> {
+    trust_host_key(&state.known_hosts_path, &host, port, &observed_entry_line)
+}
+
+#[tauri::command]
+pub fn ssh_forget_host_key(
+    state: State<'_, AppState>,
+    host: String,
+    port: u16,
+) -> Result<(), AppError> {
+    forget_host_key(&state.known_hosts_path, &host, port)
+}
+
+#[tauri::command]
+pub fn ssh_collect_metrics(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<LinuxMetricsSnapshot, AppError> {
+    let profile = state.storage.get_server_profile(&server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 10)?;
+    let snap = collect_remote_metrics(&target)?;
+    state.storage.record_health_sample(&server_id, &snap)?;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn ssh_get_health_history(
+    state: State<'_, AppState>,
+    server_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<LinuxMetricsSnapshot>, AppError> {
+    state
+        .storage
+        .list_health_samples(&server_id, limit.unwrap_or(20))
+}
+
+#[tauri::command]
+pub fn sftp_list_dir(
+    state: State<'_, AppState>,
+    server_id: String,
+    remote_path: String,
+) -> Result<Vec<SftpEntry>, AppError> {
+    let profile = state.storage.get_server_profile(&server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 10)?;
+    sftp::sftp_list_dir(&target, &remote_path)
+}
+
+#[tauri::command]
+pub fn sftp_mkdir(
+    state: State<'_, AppState>,
+    server_id: String,
+    remote_path: String,
+) -> Result<String, AppError> {
+    let profile = state.storage.get_server_profile(&server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 10)?;
+    sftp::sftp_mkdir(&target, &remote_path)
+}
+
+#[tauri::command]
+pub fn sftp_rename(
+    state: State<'_, AppState>,
+    server_id: String,
+    from_path: String,
+    to_path: String,
+) -> Result<String, AppError> {
+    let profile = state.storage.get_server_profile(&server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 10)?;
+    sftp::sftp_rename(&target, &from_path, &to_path)
+}
+
+#[tauri::command]
+pub fn sftp_download_to_workspace(
+    state: State<'_, AppState>,
+    server_id: String,
+    remote_path: String,
+    local_relative_path: String,
+) -> Result<SftpTransferResult, AppError> {
+    let profile = state.storage.get_server_profile(&server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 10)?;
+    let local_dest = state
+        .workspace
+        .resolve_scoped_write_path(&local_relative_path)?;
+    sftp::sftp_download(&target, &remote_path, &local_dest)
+}
+
+#[tauri::command]
+pub fn sftp_upload_from_workspace(
+    state: State<'_, AppState>,
+    server_id: String,
+    local_relative_path: String,
+    remote_path: String,
+    overwrite: Option<bool>,
+) -> Result<SftpTransferResult, AppError> {
+    let profile = state.storage.get_server_profile(&server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 10)?;
+    let local_src = state
+        .workspace
+        .resolve_existing_target(Some(&local_relative_path))?;
+    sftp::sftp_upload(
+        &target,
+        &local_src,
+        &remote_path,
+        overwrite.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
 pub fn pty_spawn(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -240,13 +393,35 @@ pub fn pty_spawn(
     rows: u16,
 ) -> Result<String, AppError> {
     let cwd = state.workspace.current_root()?;
+    let (on_data, on_exit) = pty_emitters(app);
+    state.pty.spawn_session(cwd, cols, rows, on_data, on_exit)
+}
+
+#[tauri::command]
+pub fn pty_spawn_ssh(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<String, AppError> {
+    let profile = state.storage.get_server_profile(&server_id)?;
+    let target = ssh_target_from_profile(&profile, state.known_hosts_path.clone(), 10)?;
+    let (on_data, on_exit) = pty_emitters(app);
+    state
+        .pty
+        .spawn_ssh_session(&target, cols, rows, on_data, on_exit)
+}
+
+fn pty_emitters(
+    app: AppHandle,
+) -> (
+    impl Fn(String, String) + Send + 'static,
+    impl Fn(String, Option<u32>) + Send + 'static,
+) {
     let app_data = app.clone();
     let app_exit = app;
-
-    state.pty.spawn_session(
-        cwd,
-        cols,
-        rows,
+    (
         move |session_id, data| {
             let _ = app_data.emit("pty:data", PtyDataPayload { session_id, data });
         },

@@ -12,11 +12,17 @@ import type {
   GitFileDiff,
   GitStatusSummary,
   GitWorktreeInfo,
+  HostVerificationResult,
+  LinuxMetricsSnapshot,
   PersistedTab,
   PtyDataPayload,
   PtyExitPayload,
   SaveResult,
   SearchResponse,
+  ServerProfile,
+  ServerProfileInput,
+  SftpEntry,
+  SftpTransferResult,
   WorkspaceFsEventPayload,
   WorkspaceInfo,
   WorkspaceRecord,
@@ -162,8 +168,106 @@ export async function gitWorktreeRemove(worktreePath: string): Promise<void> {
   return invoke<void>('git_worktree_remove', { worktreePath });
 }
 
+export async function listServerProfiles(workspaceId?: string | null): Promise<ServerProfile[]> {
+  return invoke<ServerProfile[]>('list_server_profiles', {
+    workspaceId: workspaceId ?? null,
+  });
+}
+
+export async function upsertServerProfile(input: ServerProfileInput): Promise<ServerProfile> {
+  return invoke<ServerProfile>('upsert_server_profile', { input });
+}
+
+export async function deleteServerProfile(serverId: string): Promise<void> {
+  return invoke<void>('delete_server_profile', { serverId });
+}
+
+export async function sshProbeHostKey(
+  host: string,
+  port: number,
+): Promise<HostVerificationResult> {
+  return invoke<HostVerificationResult>('ssh_probe_host_key', { host, port });
+}
+
+export async function sshTrustHostKey(
+  host: string,
+  port: number,
+  observedEntryLine: string,
+): Promise<HostVerificationResult> {
+  return invoke<HostVerificationResult>('ssh_trust_host_key', {
+    host,
+    port,
+    observedEntryLine,
+  });
+}
+
+export async function sshForgetHostKey(host: string, port: number): Promise<void> {
+  return invoke<void>('ssh_forget_host_key', { host, port });
+}
+
+export async function sshCollectMetrics(serverId: string): Promise<LinuxMetricsSnapshot> {
+  return invoke<LinuxMetricsSnapshot>('ssh_collect_metrics', { serverId });
+}
+
+export async function sshGetHealthHistory(
+  serverId: string,
+  limit = 20,
+): Promise<LinuxMetricsSnapshot[]> {
+  return invoke<LinuxMetricsSnapshot[]>('ssh_get_health_history', { serverId, limit });
+}
+
+export async function sftpListDir(serverId: string, remotePath: string): Promise<SftpEntry[]> {
+  return invoke<SftpEntry[]>('sftp_list_dir', { serverId, remotePath });
+}
+
+export async function sftpMkdir(serverId: string, remotePath: string): Promise<string> {
+  return invoke<string>('sftp_mkdir', { serverId, remotePath });
+}
+
+export async function sftpRename(
+  serverId: string,
+  fromPath: string,
+  toPath: string,
+): Promise<string> {
+  return invoke<string>('sftp_rename', { serverId, fromPath, toPath });
+}
+
+export async function sftpDownloadToWorkspace(
+  serverId: string,
+  remotePath: string,
+  localRelativePath: string,
+): Promise<SftpTransferResult> {
+  return invoke<SftpTransferResult>('sftp_download_to_workspace', {
+    serverId,
+    remotePath,
+    localRelativePath,
+  });
+}
+
+export async function sftpUploadFromWorkspace(
+  serverId: string,
+  localRelativePath: string,
+  remotePath: string,
+  overwrite = false,
+): Promise<SftpTransferResult> {
+  return invoke<SftpTransferResult>('sftp_upload_from_workspace', {
+    serverId,
+    localRelativePath,
+    remotePath,
+    overwrite,
+  });
+}
+
 export async function ptySpawn(cols: number, rows: number): Promise<string> {
   return invoke<string>('pty_spawn', { cols, rows });
+}
+
+export async function ptySpawnSsh(
+  serverId: string,
+  cols: number,
+  rows: number,
+): Promise<string> {
+  return invoke<string>('pty_spawn_ssh', { serverId, cols, rows });
 }
 
 export async function ptyWrite(sessionId: string, data: string): Promise<void> {

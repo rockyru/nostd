@@ -10,6 +10,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::ssh::client::{build_interactive_ssh_args, SshTarget};
 
 const ALLOWED_SHELLS: &[&str] = &[
     "/bin/zsh",
@@ -60,6 +61,47 @@ impl PtyManager {
         let safe_rows = rows.max(4);
         let shell = resolve_allowlisted_shell();
 
+        let mut cmd = CommandBuilder::new(&shell);
+        cmd.cwd(cwd);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+
+        self.spawn_command_session(cmd, safe_cols, safe_rows, on_data, on_exit)
+    }
+
+    pub fn spawn_ssh_session<FData, FExit>(
+        &self,
+        target: &SshTarget,
+        cols: u16,
+        rows: u16,
+        on_data: FData,
+        on_exit: FExit,
+    ) -> Result<String, AppError>
+    where
+        FData: Fn(String, String) + Send + 'static,
+        FExit: Fn(String, Option<u32>) + Send + 'static,
+    {
+        let args = build_interactive_ssh_args(target)?;
+        let mut cmd = CommandBuilder::new("/usr/bin/ssh");
+        cmd.args(&args);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+
+        self.spawn_command_session(cmd, cols.max(10), rows.max(4), on_data, on_exit)
+    }
+
+    fn spawn_command_session<FData, FExit>(
+        &self,
+        cmd: CommandBuilder,
+        safe_cols: u16,
+        safe_rows: u16,
+        on_data: FData,
+        on_exit: FExit,
+    ) -> Result<String, AppError>
+    where
+        FData: Fn(String, String) + Send + 'static,
+        FExit: Fn(String, Option<u32>) + Send + 'static,
+    {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -70,15 +112,10 @@ impl PtyManager {
             })
             .map_err(|e| AppError::PtyError(format!("Failed to open PTY: {e}")))?;
 
-        let mut cmd = CommandBuilder::new(&shell);
-        cmd.cwd(cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-
         let child = pair
             .slave
             .spawn_command(cmd)
-            .map_err(|e| AppError::PtyError(format!("Failed to spawn shell {shell}: {e}")))?;
+            .map_err(|e| AppError::PtyError(format!("Failed to spawn PTY process: {e}")))?;
         drop(pair.slave);
 
         let pid = child.process_id();

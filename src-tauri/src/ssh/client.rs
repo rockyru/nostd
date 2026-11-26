@@ -10,6 +10,7 @@ use crate::ssh::metrics::{
     parse_linux_metrics_snapshot, LinuxMetricsSnapshot, LINUX_READONLY_METRICS_CMD,
 };
 use crate::ssh::validation::{validate_hostname, validate_port, validate_username};
+use crate::storage::ServerProfile;
 
 const MAX_SSH_OUTPUT_BYTES: usize = 256 * 1024;
 
@@ -18,12 +19,51 @@ pub struct SshTarget {
     pub host: String,
     pub port: u16,
     pub username: String,
-    pub identity_file: PathBuf,
+    pub identity_file: Option<PathBuf>,
     pub known_hosts_file: PathBuf,
     pub timeout_secs: u64,
 }
 
-pub fn build_ssh_metrics_args(target: &SshTarget) -> Result<Vec<String>, AppError> {
+pub fn ssh_target_from_profile(
+    profile: &ServerProfile,
+    known_hosts_file: PathBuf,
+    timeout_secs: u64,
+) -> Result<SshTarget, AppError> {
+    let identity_file = match profile.auth_mode.as_str() {
+        "key_path" => {
+            let p = profile
+                .identity_file_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::InvalidPath("Missing identity file path for key_path profile".into())
+                })?;
+            Some(PathBuf::from(p))
+        }
+        "agent" => None,
+        other => {
+            return Err(AppError::InvalidPath(format!(
+                "Unsupported auth mode '{other}'"
+            )));
+        }
+    };
+
+    Ok(SshTarget {
+        host: profile.host.clone(),
+        port: profile.port,
+        username: profile.username.clone(),
+        identity_file,
+        known_hosts_file,
+        timeout_secs,
+    })
+}
+
+pub fn append_hardened_ssh_transport_args(
+    args: &mut Vec<String>,
+    target: &SshTarget,
+    port_flag: &str,
+) -> Result<(), AppError> {
     validate_hostname(&target.host)?;
     validate_username(&target.username)?;
     validate_port(target.port)?;
@@ -32,14 +72,9 @@ pub fn build_ssh_metrics_args(target: &SshTarget) -> Result<Vec<String>, AppErro
         .known_hosts_file
         .to_str()
         .ok_or_else(|| AppError::InvalidPath("Invalid known_hosts path".into()))?;
-    let identity = target
-        .identity_file
-        .to_str()
-        .ok_or_else(|| AppError::InvalidPath("Invalid identity file path".into()))?;
-
     let timeout = target.timeout_secs.clamp(2, 60);
 
-    Ok(vec![
+    args.extend([
         "-F".to_string(),
         "/dev/null".to_string(),
         "-o".to_string(),
@@ -54,14 +89,40 @@ pub fn build_ssh_metrics_args(target: &SshTarget) -> Result<Vec<String>, AppErro
         "ClearAllForwardings=yes".to_string(),
         "-o".to_string(),
         format!("ConnectTimeout={timeout}"),
-        "-i".to_string(),
-        identity.to_string(),
-        "-p".to_string(),
-        target.port.to_string(),
-        "--".to_string(),
-        format!("{}@{}", target.username, target.host),
-        LINUX_READONLY_METRICS_CMD.to_string(),
-    ])
+    ]);
+
+    if let Some(ref identity_path) = target.identity_file {
+        let identity = identity_path
+            .to_str()
+            .ok_or_else(|| AppError::InvalidPath("Invalid identity file path".into()))?;
+        args.extend([
+            "-o".to_string(),
+            "IdentitiesOnly=yes".to_string(),
+            "-i".to_string(),
+            identity.to_string(),
+        ]);
+    }
+
+    args.extend([port_flag.to_string(), target.port.to_string()]);
+    Ok(())
+}
+
+pub fn build_ssh_metrics_args(target: &SshTarget) -> Result<Vec<String>, AppError> {
+    let mut args = Vec::new();
+    append_hardened_ssh_transport_args(&mut args, target, "-p")?;
+    args.push("--".to_string());
+    args.push(format!("{}@{}", target.username, target.host));
+    args.push(LINUX_READONLY_METRICS_CMD.to_string());
+    Ok(args)
+}
+
+pub fn build_interactive_ssh_args(target: &SshTarget) -> Result<Vec<String>, AppError> {
+    let mut args = Vec::new();
+    append_hardened_ssh_transport_args(&mut args, target, "-p")?;
+    args.push("-tt".to_string());
+    args.push("--".to_string());
+    args.push(format!("{}@{}", target.username, target.host));
+    Ok(args)
 }
 
 pub fn collect_remote_metrics(target: &SshTarget) -> Result<LinuxMetricsSnapshot, AppError> {
@@ -121,7 +182,7 @@ pub fn collect_remote_metrics(target: &SshTarget) -> Result<LinuxMetricsSnapshot
     parse_linux_metrics_snapshot(&stdout_raw, now_ms)
 }
 
-fn read_bounded(reader: &mut dyn Read, max_bytes: usize) -> String {
+pub(crate) fn read_bounded(reader: &mut dyn Read, max_bytes: usize) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -150,7 +211,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 2222,
             username: "nostd".into(),
-            identity_file: PathBuf::from("/tmp/key"),
+            identity_file: Some(PathBuf::from("/tmp/key")),
             known_hosts_file: PathBuf::from("/tmp/known_hosts"),
             timeout_secs: 5,
         };
@@ -158,7 +219,18 @@ mod tests {
         assert!(args.contains(&"StrictHostKeyChecking=yes".to_string()));
         assert!(args.contains(&"ForwardAgent=no".to_string()));
         assert!(args.contains(&"ClearAllForwardings=yes".to_string()));
+        assert!(args.contains(&"IdentitiesOnly=yes".to_string()));
+        assert!(args.contains(&"-i".to_string()));
         assert!(args.contains(&"--".to_string()));
+
+        let agent_target = SshTarget {
+            identity_file: None,
+            ..target.clone()
+        };
+        let agent_args = build_interactive_ssh_args(&agent_target).expect("valid agent args");
+        assert!(!agent_args.contains(&"-i".to_string()));
+        assert!(agent_args.contains(&"-tt".to_string()));
+        assert!(agent_args.contains(&"ForwardAgent=no".to_string()));
 
         let hostile = SshTarget {
             host: "-oProxyCommand=touch /tmp/pwn".into(),

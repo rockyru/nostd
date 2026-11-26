@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 
@@ -9,7 +9,7 @@ pub const LINUX_READONLY_METRICS_CMD: &str =
      printf '__NOSTD_UPTIME__\\n'; cat /proc/uptime; \
      printf '__NOSTD_DF__\\n'; df -P -T -k 2>/dev/null || df -P -k";
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskMount {
     pub filesystem: String,
@@ -20,7 +20,7 @@ pub struct DiskMount {
     pub available_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LinuxMetricsSnapshot {
     pub cpu_pct: f64,

@@ -26,6 +26,7 @@ pub fn run() {
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             let db_path = app_data_dir.join("nostd.db");
+            let known_hosts_path = app_data_dir.join("known_hosts");
             let storage = StorageService::open_path(&db_path)
                 .map_err(|err| std::io::Error::other(err.to_string()))?;
 
@@ -34,6 +35,7 @@ pub fn run() {
                 workspace: WorkspaceService::new(),
                 watcher: WorkspaceWatcher::new(),
                 storage,
+                known_hosts_path,
                 pty,
             };
 
@@ -62,7 +64,21 @@ pub fn run() {
             commands::git_worktrees,
             commands::git_worktree_create,
             commands::git_worktree_remove,
+            commands::list_server_profiles,
+            commands::upsert_server_profile,
+            commands::delete_server_profile,
+            commands::ssh_probe_host_key,
+            commands::ssh_trust_host_key,
+            commands::ssh_forget_host_key,
+            commands::ssh_collect_metrics,
+            commands::ssh_get_health_history,
+            commands::sftp_list_dir,
+            commands::sftp_mkdir,
+            commands::sftp_rename,
+            commands::sftp_download_to_workspace,
+            commands::sftp_upload_from_workspace,
             commands::pty_spawn,
+            commands::pty_spawn_ssh,
             commands::pty_write,
             commands::pty_resize,
             commands::pty_interrupt,
