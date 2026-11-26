@@ -210,7 +210,7 @@ onBeforeUnmount(() => {
         :disabled="!store.workspace"
         @click="store.openInExternalEditor(editor.id)"
       >
-        Open in {{ editor.name }}
+        Open in {{ editor.id === 'vs-code' ? 'VS Code' : editor.name }}
       </button>
 
       <button
