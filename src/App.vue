@@ -18,6 +18,7 @@ import FilePreview from './components/FilePreview.vue';
 import ConfirmDialog from './components/ConfirmDialog.vue';
 import NostdLogo from './components/NostdLogo.vue';
 import RailIcon from './components/RailIcon.vue';
+import ThemeSwitch from './components/ThemeSwitch.vue';
 import { requestConfirm } from './utils/confirm';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
@@ -223,11 +224,16 @@ watch(
 
 watch(
   () => store.workspace?.canonicalPath,
-  (nextPath, prevPath) => {
+  async (nextPath, prevPath) => {
     if (prevPath && nextPath !== prevPath) {
-      void agentsStore.resetForWorkspaceChange();
+      await agentsStore.resetForWorkspaceChange();
+    }
+    // Reopen the workspace's most recent agent conversation (resumes context).
+    if (nextPath && nextPath !== prevPath) {
+      await agentsStore.restoreLastConversation();
     }
   },
+  { immediate: true },
 );
 
 watch(
@@ -369,6 +375,8 @@ onBeforeUnmount(() => {
       >
         <RailIcon name="terminal" :size="15" />
       </button>
+
+      <ThemeSwitch />
     </header>
 
     <div v-if="store.errorBanner" class="error-banner">

@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import NostdLogo from '../../components/NostdLogo.vue';
-import type { AgentEvent, AgentProviderId } from '../../ipc/types';
+import type { AgentApprovalMode, AgentEvent, AgentProviderId, PromptAttachment } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { requestConfirm } from '../../utils/confirm';
+import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
 import { renderMarkdownHtml } from '../../utils/markdown';
 import TerminalPanel from '../terminal/TerminalPanel.vue';
 import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
+import { useChatAttachments } from './useChatAttachments';
+import ToolDiffView from './ToolDiffView.vue';
+import AttachmentViewer from './AttachmentViewer.vue';
+import QuestionCard from './QuestionCard.vue';
+import { extractQuestions, type AgentQuestion } from '../../utils/agentQuestions';
+import { extractToolDiffs, type ToolDiff } from '../../utils/toolDiff';
 
 const props = defineProps<{
   compact?: boolean;
@@ -19,16 +26,30 @@ const emit = defineEmits<{
 
 interface ChatTimelineItem {
   id: string;
-  kind: 'user' | 'assistant' | 'thought' | 'tool';
+  kind: 'user' | 'assistant' | 'thought' | 'tool' | 'notice';
   text: string;
   title?: string;
   status?: string;
   raw?: unknown;
+  attachments?: PromptAttachment[];
+  diffs?: ToolDiff[];
+  questions?: AgentQuestion[];
 }
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 const promptText = ref('');
+
+/** Emitted by the backend when a restored agent could not reopen its context. */
+const CONTEXT_RESET_METHOD = 'nostd/context-reset';
+
+/** Events since the agent's current context began (after the last reset marker). */
+function eventsInCurrentContext(events: AgentEvent[]): AgentEvent[] {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i].method === CONTEXT_RESET_METHOD) return events.slice(i + 1);
+  }
+  return events;
+}
 const showInspector = ref(true);
 const inspectorTab = ref<'context' | 'terminal'>('context');
 const inspectorWidth = ref(310);
@@ -59,13 +80,36 @@ onBeforeUnmount(() => {
 const showSlashMenu = ref(false);
 const slashSelectedIndex = ref(0);
 const chatScrollRef = ref<HTMLElement | null>(null);
+const stickToBottom = ref(true);
+const STICKY_BOTTOM_THRESHOLD_PX = 48;
+
+function isNearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= STICKY_BOTTOM_THRESHOLD_PX;
+}
+
+function onChatScroll(): void {
+  const el = chatScrollRef.value;
+  if (!el) return;
+  stickToBottom.value = isNearBottom(el);
+}
+
+function scrollToBottom(force = false): void {
+  if (!force && !stickToBottom.value) return;
+  if (force) {
+    stickToBottom.value = true;
+  }
+  void nextTick(() => {
+    const el = chatScrollRef.value;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  });
+}
 const promptTextareaRef = ref<HTMLTextAreaElement | null>(null);
 const attachInputRef = ref<HTMLInputElement | null>(null);
 const aiMenuOpen = ref(false);
 const aiSearchQuery = ref('');
 const aiSearchInputRef = ref<HTMLInputElement | null>(null);
 const dismissedChipPath = ref<string | null>(null);
-const chatAttachments = ref<Array<{ id: string; name: string; content: string }>>([]);
 
 const visibleActiveChip = computed(() => {
   const tab = workspace.activeTab;
@@ -106,6 +150,15 @@ const sessionQueuedPrompts = computed(() =>
 const sessionPermissions = computed(() =>
   agents.pendingPermissions.filter((p) => p.sessionId === agents.activeSessionId),
 );
+
+const currentApprovalMode = computed<AgentApprovalMode>(
+  () => agents.activeSession?.approvalMode ?? agents.approvalMode,
+);
+
+function onApprovalModeChange(event: Event): void {
+  const mode = (event.target as HTMLSelectElement).value as AgentApprovalMode;
+  void agents.setApprovalMode(mode);
+}
 
 interface SlashCommandOption {
   cmd: string;
@@ -219,6 +272,7 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
         id: p.id,
         kind: 'user',
         text: p.text,
+        attachments: p.attachments,
       });
       promptIdx += 1;
     }
@@ -229,6 +283,15 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
   for (const ev of events) {
     flushPromptsUpTo(ev.sequence - 1);
     if (ev.method === 'claude/usage' || ev.method === 'acp/models' || ev.method === 'acp/usage') {
+      continue;
+    }
+    if (ev.method === CONTEXT_RESET_METHOD) {
+      const reason = (ev.payload as Record<string, unknown> | null)?.reason;
+      items.push({
+        id: `notice-${ev.sequence}`,
+        kind: 'notice',
+        text: typeof reason === 'string' ? reason : 'The agent started a fresh context.',
+      });
       continue;
     }
 
@@ -295,12 +358,18 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
     const title = formatToolTitle(update);
     const status = typeof update.status === 'string' ? update.status : undefined;
 
+    const diffs = extractToolDiffs(update);
+    const questions = extractQuestions(update);
+
     if (toolId) {
       const existingTool = items.find((i) => i.kind === 'tool' && i.id === `tool-${toolId}`);
       if (existingTool) {
         if (title !== 'Tool step') existingTool.title = title;
         if (status) existingTool.status = status;
-        existingTool.raw = update;
+        // Status-only updates must not wipe the input/diff from the original call.
+        existingTool.raw = { ...(existingTool.raw as Record<string, unknown>), ...update };
+        if (diffs.length > 0) existingTool.diffs = diffs;
+        if (questions.length > 0) existingTool.questions = questions;
         continue;
       }
     }
@@ -312,6 +381,8 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
       status,
       text: '',
       raw: update,
+      diffs: diffs.length > 0 ? diffs : undefined,
+      questions: questions.length > 0 ? questions : undefined,
     });
   }
 
@@ -319,14 +390,109 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
   return items;
 });
 
-watch(
-  () => [chatTimeline.value.length, chatTimeline.value[chatTimeline.value.length - 1]?.text],
-  () => {
-    void nextTick(() => {
-      if (chatScrollRef.value) {
-        chatScrollRef.value.scrollTop = chatScrollRef.value.scrollHeight;
+type TimelineBlock =
+  | { kind: 'item'; id: string; item: ChatTimelineItem }
+  | { kind: 'tools'; id: string; items: ChatTimelineItem[] };
+
+function isPlainToolStep(item: ChatTimelineItem): boolean {
+  return item.kind === 'tool' && !item.questions?.length && !item.diffs?.length;
+}
+
+/** Consecutive plain tool steps collapse into one compact activity card. */
+const timelineBlocks = computed<TimelineBlock[]>(() => {
+  const blocks: TimelineBlock[] = [];
+  for (const item of chatTimeline.value) {
+    if (isPlainToolStep(item)) {
+      const last = blocks[blocks.length - 1];
+      if (last && last.kind === 'tools') {
+        last.items.push(item);
+      } else {
+        blocks.push({ kind: 'tools', id: `tools-${item.id}`, items: [item] });
       }
-    });
+    } else {
+      blocks.push({ kind: 'item', id: item.id, item });
+    }
+  }
+  return blocks;
+});
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+function toolInput(item: ChatTimelineItem): Record<string, unknown> | null {
+  const raw = asRecord(item.raw);
+  return asRecord(raw?.rawInput) ?? asRecord(raw?.args) ?? asRecord(raw?.input);
+}
+
+/** One-line preview of what the tool acted on (command, path, pattern...). */
+function toolDetail(item: ChatTimelineItem): string {
+  const input = toolInput(item);
+  if (!input) return '';
+  for (const key of ['command', 'CommandLine', 'file_path', 'path', 'Path', 'pattern', 'url', 'query', 'description']) {
+    const v = input[key];
+    if (typeof v === 'string' && v.trim()) {
+      const oneLine = v.trim().replace(/\s+/g, ' ');
+      // Skip echoing the title (some agents put the command in both).
+      if (oneLine !== item.title) return oneLine;
+    }
+  }
+  return '';
+}
+
+/** Text output of a tool call, if the agent reported any. */
+function toolOutput(item: ChatTimelineItem): string {
+  const raw = asRecord(item.raw);
+  if (!raw) return '';
+  const parts: string[] = [];
+  if (Array.isArray(raw.content)) {
+    for (const c of raw.content) {
+      const block = asRecord(asRecord(c)?.content) ?? asRecord(c);
+      if (block && typeof block.text === 'string') parts.push(block.text);
+    }
+  }
+  if (parts.length === 0) {
+    const out = raw.rawOutput;
+    if (typeof out === 'string') parts.push(out);
+    else if (asRecord(out) && typeof asRecord(out)?.output === 'string') {
+      parts.push(asRecord(out)?.output as string);
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function toolStatusClass(status: string | undefined): string {
+  if (status === 'completed') return 'ok';
+  if (status === 'failed' || status === 'error' || status === 'canceled') return 'fail';
+  return 'run';
+}
+
+function toolGroupSummary(items: ChatTimelineItem[]): string {
+  const counts = new Map<string, number>();
+  for (const i of items) {
+    const name = i.title ?? 'Tool';
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const names = [...counts.entries()].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n));
+  return names.slice(0, 3).join(', ') + (names.length > 3 ? ', …' : '');
+}
+
+watch(
+  () => [
+    chatTimeline.value.length,
+    chatTimeline.value[chatTimeline.value.length - 1]?.text,
+    chatTimeline.value[chatTimeline.value.length - 1]?.status,
+    agents.loading,
+  ],
+  () => {
+    scrollToBottom(false);
+  },
+);
+
+watch(
+  () => agents.activeSessionId,
+  () => {
+    scrollToBottom(true);
   },
 );
 
@@ -443,30 +609,38 @@ function triggerAttachFile(): void {
   attachInputRef.value?.click();
 }
 
-async function onAttachFilesSelected(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const files = Array.from(input.files ?? []);
-  for (const file of files) {
-    if (file.size > 512 * 1024) continue;
-    try {
-      const content = await file.text();
-      chatAttachments.value = [
-        ...chatAttachments.value,
-        {
-          id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: file.name,
-          content,
-        },
-      ];
-    } catch {
-      // Skip binary/unreadable file
-    }
-  }
-  input.value = '';
-}
+const {
+  attachments: chatAttachments,
+  notice: attachNotice,
+  dragDepth: attachDragDepth,
+  onFilesSelected: onAttachFilesSelected,
+  onDragEnter: onComposerDragEnter,
+  onDragOver: onComposerDragOver,
+  onDragLeave: onComposerDragLeave,
+  onDrop: onComposerDrop,
+  remove: removeAttachmentChip,
+  clear: clearAttachments,
+  buildPrompt,
+} = useChatAttachments();
 
-function removeAttachmentChip(id: string): void {
-  chatAttachments.value = chatAttachments.value.filter((a) => a.id !== id);
+const viewingAttachment = ref<PromptAttachment | null>(null);
+
+/** Question cards followed by any later user message count as answered. */
+const answeredQuestionIds = computed(() => {
+  const ids = new Set<string>();
+  let userSeen = false;
+  for (let i = chatTimeline.value.length - 1; i >= 0; i -= 1) {
+    const item = chatTimeline.value[i];
+    if (item.kind === 'user') userSeen = true;
+    else if (userSeen && item.questions?.length) ids.add(item.id);
+  }
+  return ids;
+});
+
+async function onAnswerQuestions(text: string): Promise<void> {
+  scrollToBottom(true);
+  // Queued by the store if the agent is still mid-turn.
+  await agents.sendPrompt(text);
 }
 
 async function onSendPrompt(preset?: string): Promise<void> {
@@ -475,15 +649,13 @@ async function onSendPrompt(preset?: string): Promise<void> {
 
   const matchedSlash = slashCommands.find((item) => item.cmd === raw);
   const baseText = matchedSlash?.prompt ?? raw;
-  const attachmentBlocks = chatAttachments.value.map(
-    (att) => `<attached_file name="${att.name}">\n${att.content}\n</attached_file>`,
-  );
-  const text =
-    attachmentBlocks.length > 0 ? `${attachmentBlocks.join('\n\n')}\n\n${baseText}` : baseText;
+  const built = buildPrompt(baseText);
+  const text = built.text;
+  const binaryAttachments = preset ? [] : built.binary;
 
   if (!preset) {
     promptText.value = '';
-    chatAttachments.value = [];
+    clearAttachments();
   }
   showSlashMenu.value = false;
 
@@ -491,7 +663,8 @@ async function onSendPrompt(preset?: string): Promise<void> {
     if (!activeChatProvider.value) return;
     await agents.startAcpSession(activeChatProvider.value.provider);
   }
-  await agents.sendPrompt(text);
+  scrollToBottom(true);
+  await agents.sendPrompt(text, binaryAttachments);
 }
 
 interface AiOptionItem {
@@ -729,7 +902,7 @@ function formatResetTime(epochSeconds: unknown): string | null {
 }
 
 const acpUsage = computed(() => {
-  const events = agents.activeDetail?.events ?? [];
+  const events = eventsInCurrentContext(agents.activeDetail?.events ?? []);
   let used = 0;
   let size = 0;
   let inputTokens = 0;
@@ -781,7 +954,7 @@ const acpUsage = computed(() => {
 });
 
 const claudeUsage = computed(() => {
-  const events = agents.activeDetail?.events ?? [];
+  const events = eventsInCurrentContext(agents.activeDetail?.events ?? []);
   const usageEvents = events.filter((e) => e.method === 'claude/usage');
   if (usageEvents.length === 0) return null;
 
@@ -1119,6 +1292,14 @@ async function openChangeDiffInSplit(
               </button>
               <button
                 type="button"
+                class="approval-allow"
+                title="Allow and remember this tool for the current session"
+                @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-always')"
+              >
+                Allow
+              </button>
+              <button
+                type="button"
                 class="approval-deny"
                 @click="agents.respondPermission(perm.sessionId, perm.requestId, 'deny')"
               >
@@ -1127,7 +1308,7 @@ async function openChangeDiffInSplit(
             </div>
           </div>
 
-          <div ref="chatScrollRef" class="events-pane">
+          <div ref="chatScrollRef" class="events-pane" @scroll.passive="onChatScroll">
             <div v-if="chatTimeline.length === 0 && !agents.loading" class="welcome-card">
               <NostdLogo :size="38" />
               <h3>{{ workspace.workspace ? `Ask about ${workspace.workspace.name}` : 'Ask nostd AI' }}</h3>
@@ -1152,9 +1333,92 @@ async function openChangeDiffInSplit(
               </div>
             </div>
 
-            <template v-for="item in chatTimeline" :key="item.id">
+            <template v-for="block in timelineBlocks" :key="block.id">
+              <div v-if="block.kind === 'tools'" class="tool-group">
+                <div v-if="block.items.length > 1" class="tool-group-head">
+                  <span>{{ block.items.length }} steps</span>
+                  <span class="tool-group-names">{{ toolGroupSummary(block.items) }}</span>
+                </div>
+                <details v-for="step in block.items" :key="step.id" class="tool-step">
+                  <summary class="tool-step-row">
+                    <span
+                      class="tool-status"
+                      :class="toolStatusClass(step.status)"
+                      :title="step.status ?? 'pending'"
+                    >
+                      <svg
+                        v-if="toolStatusClass(step.status) === 'ok'"
+                        viewBox="0 0 16 16"
+                        width="10"
+                        height="10"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3.5 8.5l3 3 6-7"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                      <svg
+                        v-else-if="toolStatusClass(step.status) === 'fail'"
+                        viewBox="0 0 16 16"
+                        width="10"
+                        height="10"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M4 4l8 8M12 4l-8 8"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                        />
+                      </svg>
+                    </span>
+                    <span class="tool-name">{{ step.title }}</span>
+                    <span v-if="toolDetail(step)" class="tool-detail">{{ toolDetail(step) }}</span>
+                    <span class="tool-chevron" aria-hidden="true">›</span>
+                  </summary>
+                  <div class="tool-body">
+                    <pre v-if="toolDetail(step)" class="tool-pre tool-pre-input">{{ toolDetail(step) }}</pre>
+                    <pre v-if="toolOutput(step)" class="tool-pre">{{ toolOutput(step) }}</pre>
+                    <details class="tool-raw">
+                      <summary>Raw event</summary>
+                      <pre class="tool-pre">{{ JSON.stringify(step.raw, null, 2) }}</pre>
+                    </details>
+                  </div>
+                </details>
+              </div>
+              <template v-else>
+              <template v-for="item in [block.item]" :key="item.id">
               <div v-if="item.kind === 'user'" class="user-bubble">
+                <div v-if="item.attachments?.length" class="bubble-images">
+                  <button
+                    v-for="(att, idx) in item.attachments"
+                    :key="idx"
+                    type="button"
+                    class="bubble-att-btn"
+                    :title="`View ${att.name}`"
+                    @click="viewingAttachment = att"
+                  >
+                    <img
+                      v-if="isImageAttachment(att)"
+                      class="bubble-image"
+                      :src="attachmentSrc(att)"
+                      :alt="att.name"
+                    />
+                    <span v-else class="bubble-file">PDF · {{ att.name }}</span>
+                  </button>
+                </div>
                 <div class="bubble-text">{{ item.text }}</div>
+              </div>
+
+              <div v-else-if="item.kind === 'notice'" class="context-notice" role="note">
+                <span class="context-notice-line" />
+                <span class="context-notice-text">{{ item.text }}</span>
+                <span class="context-notice-line" />
               </div>
 
               <div v-else-if="item.kind === 'assistant'" class="assistant-msg">
@@ -1168,21 +1432,50 @@ async function openChangeDiffInSplit(
                 <div class="thought-text">{{ item.text }}</div>
               </details>
 
-              <details v-else class="step-row">
-                <summary class="step-summary">
-                  <span class="step-title">{{ item.title }}</span>
-                  <span v-if="item.status" class="mono-muted">{{ item.status }}</span>
-                </summary>
-                <pre class="event-pre">{{ JSON.stringify(item.raw, null, 2) }}</pre>
-              </details>
+              <QuestionCard
+                v-else-if="item.questions?.length"
+                :questions="item.questions"
+                :answered="answeredQuestionIds.has(item.id)"
+                :disabled="!canSendPrompt"
+                @submit="onAnswerQuestions"
+              />
+
+              <div v-else-if="item.diffs?.length" class="diff-step">
+                <ToolDiffView
+                  v-for="(d, idx) in item.diffs"
+                  :key="`${item.id}-${idx}`"
+                  :diff="d"
+                  :status="item.status"
+                  @open="openFileInSplit"
+                />
+                <details class="diff-raw">
+                  <summary class="mono-muted">Raw event</summary>
+                  <pre class="event-pre">{{ JSON.stringify(item.raw, null, 2) }}</pre>
+                </details>
+              </div>
+
+              </template>
+              </template>
             </template>
 
-            <div v-if="agents.loading" class="typing-indicator">
-              Thinking...
+            <div v-if="agents.loading" class="typing-indicator" role="status">
+              <span class="typing-dots" aria-hidden="true"><i /><i /><i /></span>
+              <span class="typing-label">Thinking</span>
             </div>
           </div>
 
           <div class="composer-wrap">
+            <div v-if="!stickToBottom && chatTimeline.length > 0" class="jump-bottom-row">
+              <button
+                type="button"
+                class="jump-bottom-btn"
+                title="Scroll to latest message"
+                @click="scrollToBottom(true)"
+              >
+                ↓ Jump to latest
+              </button>
+            </div>
+
             <div v-if="sessionQueuedPrompts.length > 0" class="queued-list">
               <div v-for="(q, idx) in sessionQueuedPrompts" :key="q.id" class="queued-item">
                 <span class="queued-badge">{{ idx === 0 ? 'Next' : `Queued #${idx + 1}` }}</span>
@@ -1214,7 +1507,18 @@ async function openChangeDiffInSplit(
               </button>
             </div>
 
-            <form class="composer-box" @submit.prevent="onSendPrompt()">
+            <form
+              class="composer-box"
+              :class="{ 'drop-active': attachDragDepth > 0 }"
+              @submit.prevent="onSendPrompt()"
+              @dragenter.prevent="onComposerDragEnter"
+              @dragover.prevent="onComposerDragOver"
+              @dragleave="onComposerDragLeave"
+              @drop.prevent="onComposerDrop"
+            >
+              <div v-if="attachDragDepth > 0" class="drop-overlay">
+                Drop files to attach (images, PDF, DOCX, CSV, JSON, text)
+              </div>
               <textarea
                 ref="promptTextareaRef"
                 v-model="promptText"
@@ -1235,6 +1539,7 @@ async function openChangeDiffInSplit(
                 @keydown.meta.enter.prevent="onSendPrompt()"
                 @keydown.ctrl.enter.prevent="onSendPrompt()"
               />
+              <div v-if="attachNotice" class="attach-notice">{{ attachNotice }}</div>
               <div class="composer-footer">
                 <div class="composer-meta">
                   <button
@@ -1248,7 +1553,7 @@ async function openChangeDiffInSplit(
                   <button
                     type="button"
                     class="attach-btn"
-                    title="Attach file to prompt"
+                    title="Attach files (images, PDF, DOCX, CSV, JSON, text) — or drag & drop"
                     @click="triggerAttachFile"
                   >
                     Attach
@@ -1284,7 +1589,23 @@ async function openChangeDiffInSplit(
                     :key="att.id"
                     class="file-chip"
                   >
-                    <span class="file-chip-open">{{ att.name }}</span>
+                    <button
+                      v-if="att.kind === 'binary'"
+                      type="button"
+                      class="file-chip-open file-chip-view"
+                      :title="`View ${att.name}`"
+                      @click="viewingAttachment = att.file"
+                    >
+                      <img
+                        v-if="isImageAttachment(att.file)"
+                        class="file-chip-thumb"
+                        :src="attachmentSrc(att.file)"
+                        :alt="att.name"
+                      />
+                      <span v-else class="file-chip-badge">PDF</span>
+                      <span class="file-chip-label">{{ att.name }}</span>
+                    </button>
+                    <span v-else class="file-chip-open">{{ att.name }}</span>
                     <button
                       type="button"
                       class="file-chip-remove"
@@ -1297,6 +1618,17 @@ async function openChangeDiffInSplit(
                   </span>
                 </div>
                 <div class="composer-actions">
+                  <select
+                    :value="currentApprovalMode"
+                    class="composer-select"
+                    :class="{ 'auto-mode-select': currentApprovalMode === 'auto' }"
+                    title="Tool approval mode: Ask for approval or Auto-allow"
+                    aria-label="Approval mode"
+                    @change="onApprovalModeChange"
+                  >
+                    <option value="ask">Ask for approval</option>
+                    <option value="auto">Auto-allow</option>
+                  </select>
                   <div v-if="activeChatProvider" class="ai-picker-wrap">
                     <button
                       type="button"
@@ -1721,6 +2053,7 @@ async function openChangeDiffInSplit(
         </div>
       </aside>
     </div>
+    <AttachmentViewer :attachment="viewingAttachment" @close="viewingAttachment = null" />
   </div>
 </template>
 
@@ -1946,11 +2279,92 @@ async function openChangeDiffInSplit(
   border: 1px solid var(--border-strong);
 }
 
+.bubble-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.bubble-att-btn {
+  display: inline-flex;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  cursor: zoom-in;
+  max-width: 100%;
+}
+
+.bubble-att-btn:hover .bubble-image,
+.bubble-att-btn:hover .bubble-file {
+  border-color: var(--accent);
+}
+
+.file-chip-view {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  cursor: zoom-in;
+}
+
+.file-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bubble-image {
+  max-width: 160px;
+  max-height: 120px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  object-fit: cover;
+}
+
+.bubble-file {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .bubble-text {
   font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.context-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0;
+}
+
+.context-notice-line {
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.context-notice-text {
+  max-width: 70%;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--warn);
 }
 
 .assistant-msg {
@@ -2049,24 +2463,24 @@ async function openChangeDiffInSplit(
 }
 
 .md-chat :deep(.tok-kw) {
-  color: #c792ea;
+  color: var(--code-kw);
 }
 
 .md-chat :deep(.tok-str) {
-  color: #b7f34d;
+  color: var(--code-str);
 }
 
 .md-chat :deep(.tok-num) {
-  color: #f78c6c;
+  color: var(--code-num);
 }
 
 .md-chat :deep(.tok-com) {
-  color: #737373;
+  color: var(--code-com);
   font-style: italic;
 }
 
 .md-chat :deep(.tok-type) {
-  color: #82aaff;
+  color: var(--code-type);
 }
 
 .md-chat :deep(.md-subhead) {
@@ -2189,10 +2603,26 @@ async function openChangeDiffInSplit(
   text-align: left;
 }
 
-.thought-row,
-.step-row {
+.thought-row {
   border-left: 2px solid var(--border-subtle);
   padding: 3px 10px;
+}
+
+.diff-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+  min-width: 0;
+}
+
+.diff-raw {
+  margin-left: 15px;
+}
+
+.diff-raw > summary {
+  cursor: pointer;
+  list-style: none;
 }
 
 .thought-text {
@@ -2220,10 +2650,205 @@ async function openChangeDiffInSplit(
   white-space: nowrap;
 }
 
+.tool-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.tool-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.tool-group-names {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.tool-step + .tool-step {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.tool-step-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.tool-step-row::-webkit-details-marker {
+  display: none;
+}
+
+.tool-step-row:hover {
+  background: var(--bg-hover);
+}
+
+.tool-status {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+.tool-status.ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+}
+
+.tool-status.fail {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+
+.tool-status.run {
+  border: 1.5px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: tool-spin 0.8s linear infinite;
+}
+
+.tool-name {
+  flex: none;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.tool-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tool-chevron {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+}
+
+.tool-step[open] .tool-chevron {
+  transform: rotate(90deg);
+}
+
+.tool-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 10px 8px 32px;
+}
+
+.tool-pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tool-pre-input {
+  color: var(--text-primary);
+}
+
+.tool-raw > summary {
+  cursor: pointer;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.tool-raw > .tool-pre {
+  margin-top: 4px;
+}
+
+@keyframes tool-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .typing-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
   font-size: 12px;
   color: var(--text-muted);
-  font-style: italic;
+}
+
+.typing-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.typing-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: typing-bounce 1.2s ease-in-out infinite;
+}
+
+.typing-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes typing-bounce {
+  0%,
+  60%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-status.run,
+  .typing-dots i {
+    animation: none;
+  }
 }
 
 .event-pre {
@@ -2241,6 +2866,32 @@ async function openChangeDiffInSplit(
   margin: 0 auto 8px;
   padding: 0 16px;
   box-sizing: border-box;
+}
+
+.jump-bottom-row {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.jump-bottom-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.jump-bottom-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .queued-list {
@@ -2336,6 +2987,7 @@ async function openChangeDiffInSplit(
 }
 
 .composer-box {
+  position: relative;
   padding: 10px 12px;
   border: 1px solid var(--border-strong);
   border-radius: 14px;
@@ -2399,8 +3051,9 @@ async function openChangeDiffInSplit(
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   color: var(--text-secondary);
-  font-size: 11px;
-  font-family: var(--font-mono);
+  font-size: 12px;
+  font-family: var(--font-sans);
+  font-weight: 500;
   padding: 3px 6px;
   cursor: pointer;
   outline: none;
@@ -2411,6 +3064,11 @@ async function openChangeDiffInSplit(
 .composer-select:focus {
   color: var(--text-primary);
   border-color: var(--border-strong);
+}
+
+.auto-mode-select {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .ai-picker-wrap {
@@ -2614,6 +3272,49 @@ async function openChangeDiffInSplit(
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   max-width: 200px;
+}
+
+.file-chip-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.file-chip-badge {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--accent-muted);
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.composer-box.drop-active {
+  border-color: var(--accent);
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--accent);
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.attach-notice {
+  font-size: 11px;
+  color: var(--warn);
+  padding: 2px 2px 4px;
 }
 
 .file-chip-open {

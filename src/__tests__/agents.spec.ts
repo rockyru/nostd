@@ -14,11 +14,16 @@ vi.mock('../ipc/client', async (importOriginal) => {
     agentStartAcpSession: vi.fn(),
     agentSendPrompt: vi.fn(),
     agentRespondPermission: vi.fn(),
+    agentSetApprovalMode: vi.fn(),
     agentGetSession: vi.fn(),
     agentCloseSession: vi.fn(),
     agentSanitizeAttachment: vi.fn(),
     agentBuildDiagnosticPrompt: vi.fn(),
     agentExtractProposedFixes: vi.fn(),
+    agentSaveConversation: vi.fn(),
+    agentListConversations: vi.fn(),
+    agentDeleteConversation: vi.fn(),
+    agentResumeConversation: vi.fn(),
     onAgentPermissionRequest: vi.fn(async () => () => {}),
     onAgentStateChanged: vi.fn(async () => () => {}),
   };
@@ -219,7 +224,7 @@ describe('agents store', () => {
 
     await store.startAcpSession('claude-terminal');
     store.userPrompts = [
-      { id: 'u-1', sessionId: 'sess-ws-1', text: 'wadap', afterSequence: 0 },
+      { id: 'u-1', sessionId: 'sess-ws-1', text: 'wadap', attachments: [], afterSequence: 0 },
     ];
     expect(store.sessions).toHaveLength(1);
 
@@ -298,6 +303,7 @@ describe('agents store', () => {
       'first message',
       null,
       null,
+      [],
     );
     expect(ipcClient.agentSendPrompt).toHaveBeenNthCalledWith(
       2,
@@ -305,6 +311,7 @@ describe('agents store', () => {
       'queued follow-up',
       null,
       null,
+      [],
     );
   });
 
@@ -383,5 +390,199 @@ describe('agents store', () => {
 
     await store.startAcpSession('claude-terminal');
     expect(ipcClient.agentStartAcpSession).toHaveBeenCalledWith('claude-terminal', 'work-max-1234');
+  });
+
+  it('switches approval mode between ask and auto and clears pending approvals on auto', async () => {
+    const store = useAgentsStore();
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce({
+      id: 'sess-mode-1',
+      provider: 'antigravity',
+      billingMode: 'subscription',
+      approvalMode: 'ask',
+      state: 'awaiting-approval',
+      remoteSessionId: 'r-mode-1',
+      authMethods: ['oauth-personal'],
+      agentName: 'Antigravity ACP Server',
+      agentVersion: '1.5.17',
+      lastError: null,
+    });
+    vi.mocked(ipcClient.agentGetSession).mockResolvedValueOnce({
+      summary: {
+        id: 'sess-mode-1',
+        provider: 'antigravity',
+        billingMode: 'subscription',
+        approvalMode: 'ask',
+        state: 'awaiting-approval',
+        remoteSessionId: 'r-mode-1',
+        authMethods: ['oauth-personal'],
+        agentName: 'Antigravity ACP Server',
+        agentVersion: '1.5.17',
+        lastError: null,
+      },
+      events: [],
+      pendingPermissions: [
+        {
+          sessionId: 'sess-mode-1',
+          requestId: 7,
+          toolName: 'edit_file',
+          title: 'Edit AgentDashboard.vue',
+        },
+      ],
+      stderrPreview: '',
+    });
+
+    await store.startAcpSession('antigravity');
+    expect(store.approvalMode).toBe('ask');
+    expect(store.pendingPermissions).toHaveLength(1);
+
+    vi.mocked(ipcClient.agentSetApprovalMode).mockResolvedValueOnce({
+      id: 'sess-mode-1',
+      provider: 'antigravity',
+      billingMode: 'subscription',
+      approvalMode: 'auto',
+      state: 'running',
+      remoteSessionId: 'r-mode-1',
+      authMethods: ['oauth-personal'],
+      agentName: 'Antigravity ACP Server',
+      agentVersion: '1.5.17',
+      lastError: null,
+    });
+    vi.mocked(ipcClient.agentGetSession).mockResolvedValueOnce({
+      summary: {
+        id: 'sess-mode-1',
+        provider: 'antigravity',
+        billingMode: 'subscription',
+        approvalMode: 'auto',
+        state: 'running',
+        remoteSessionId: 'r-mode-1',
+        authMethods: ['oauth-personal'],
+        agentName: 'Antigravity ACP Server',
+        agentVersion: '1.5.17',
+        lastError: null,
+      },
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    });
+
+    await store.setApprovalMode('auto');
+    expect(ipcClient.agentSetApprovalMode).toHaveBeenCalledWith('sess-mode-1', 'auto');
+    expect(store.approvalMode).toBe('auto');
+    expect(store.activeSession?.approvalMode).toBe('auto');
+    expect(store.pendingPermissions).toHaveLength(0);
+  });
+
+  const claudeSummary = (id: string) => ({
+    id,
+    provider: 'claude-terminal' as const,
+    billingMode: 'subscription' as const,
+    state: 'ready' as const,
+    remoteSessionId: '00000000-0000-4000-8000-000000000001',
+    authMethods: ['claude-cli'],
+    agentName: 'Claude Code',
+    agentVersion: null,
+    lastError: null,
+  });
+
+  it('saves the conversation after each turn for resume after restart', async () => {
+    localStorage.clear(); // earlier tests persist an active profile
+    const store = useAgentsStore();
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce(claudeSummary('sess-p'));
+    vi.mocked(ipcClient.agentGetSession).mockResolvedValue({
+      summary: claudeSummary('sess-p'),
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    });
+    vi.mocked(ipcClient.agentSendPrompt).mockResolvedValue({
+      sessionId: 'sess-p',
+      state: 'ready',
+      result: {},
+    });
+    vi.mocked(ipcClient.agentSaveConversation).mockResolvedValue(true);
+    vi.mocked(ipcClient.agentListConversations).mockResolvedValue([]);
+
+    await store.startAcpSession('claude-terminal');
+    await store.sendPrompt('  Fix the   login bug ');
+    await vi.waitFor(() => expect(ipcClient.agentSaveConversation).toHaveBeenCalled());
+
+    const [sid, profileId, title, prompts] = vi.mocked(ipcClient.agentSaveConversation).mock
+      .calls[0];
+    expect(sid).toBe('sess-p');
+    expect(profileId).toBeNull();
+    expect(title).toBe('Fix the login bug');
+    expect(prompts).toEqual([
+      expect.objectContaining({ text: 'Fix the   login bug', afterSequence: 0, attachments: [] }),
+    ]);
+  });
+
+  it('restores the most recent saved conversation with its prompts', async () => {
+    const store = useAgentsStore();
+    vi.mocked(ipcClient.agentListConversations).mockResolvedValue([
+      {
+        id: 'sess-old',
+        provider: 'claude-terminal',
+        profileId: 'work',
+        title: 'Earlier chat',
+        createdAtMs: 1,
+        updatedAtMs: 2,
+      },
+    ]);
+    vi.mocked(ipcClient.agentResumeConversation).mockResolvedValueOnce({
+      summary: claudeSummary('sess-old'),
+      conversation: {
+        id: 'sess-old',
+        provider: 'claude-terminal',
+        profileId: 'work',
+        title: 'Earlier chat',
+        createdAtMs: 1,
+        updatedAtMs: 2,
+      },
+      prompts: [
+        { id: 'p1', text: 'hello', attachments: [], afterSequence: 0 },
+        { bogus: true },
+      ],
+    });
+    vi.mocked(ipcClient.agentGetSession).mockResolvedValue({
+      summary: claudeSummary('sess-old'),
+      events: [{ sequence: 1, method: 'claude/usage', payload: {} }],
+      pendingPermissions: [],
+      stderrPreview: '',
+    });
+
+    await store.restoreLastConversation();
+
+    expect(ipcClient.agentResumeConversation).toHaveBeenCalledWith('sess-old');
+    expect(store.activeSessionId).toBe('sess-old');
+    expect(store.showDashboard).toBe(false);
+    expect(store.userPrompts).toEqual([
+      { id: 'p1', sessionId: 'sess-old', text: 'hello', attachments: [], afterSequence: 0 },
+    ]);
+    expect(store.activeDetail?.events).toHaveLength(1);
+  });
+
+  it('does not auto-restore when a session is already open', async () => {
+    const store = useAgentsStore();
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce(claudeSummary('live'));
+    vi.mocked(ipcClient.agentGetSession).mockResolvedValue({
+      summary: claudeSummary('live'),
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    });
+    vi.mocked(ipcClient.agentListConversations).mockResolvedValue([
+      {
+        id: 'sess-old',
+        provider: 'claude-terminal',
+        profileId: null,
+        title: 't',
+        createdAtMs: 1,
+        updatedAtMs: 2,
+      },
+    ]);
+    await store.startAcpSession('claude-terminal');
+    await store.restoreLastConversation();
+    expect(ipcClient.agentResumeConversation).not.toHaveBeenCalled();
+    expect(store.savedConversations).toHaveLength(1);
   });
 });
