@@ -13,6 +13,9 @@ vi.mock('../ipc/client', async (importOriginal) => {
     agentRespondPermission: vi.fn(),
     agentGetSession: vi.fn(),
     agentCloseSession: vi.fn(),
+    agentSanitizeAttachment: vi.fn(),
+    agentBuildDiagnosticPrompt: vi.fn(),
+    agentExtractProposedFixes: vi.fn(),
     onAgentPermissionRequest: vi.fn(async () => () => {}),
     onAgentStateChanged: vi.fn(async () => () => {}),
   };
@@ -133,5 +136,50 @@ describe('agents store', () => {
     await store.respondPermission('sess-1', 99, 'deny');
     expect(ipcClient.agentRespondPermission).toHaveBeenCalledWith('sess-1', 99, 'deny');
     expect(store.pendingPermissions).toHaveLength(0);
+  });
+
+  it('sanitizes diagnostic attachments, builds prompt, and extracts reviewed fixes', async () => {
+    const store = useAgentsStore();
+    vi.mocked(ipcClient.agentSanitizeAttachment).mockResolvedValueOnce({
+      id: 'att-1',
+      label: 'nginx-err',
+      sourceKind: 'infra_logs',
+      sanitizedContent: 'Authorization: Bearer [REDACTED]',
+      byteLen: 32,
+      redactedCount: 1,
+      truncated: false,
+    });
+
+    const att = await store.attachDiagnosticLog(
+      'nginx-err',
+      'infra_logs',
+      'Authorization: Bearer secret-123',
+    );
+    expect(att?.redactedCount).toBe(1);
+    expect(store.attachments).toHaveLength(1);
+
+    vi.mocked(ipcClient.agentExtractProposedFixes).mockResolvedValueOnce({
+      patches: [
+        {
+          id: 'p-1',
+          title: 'nginx.conf',
+          unifiedDiff: '--- a/nginx.conf\n+++ b/nginx.conf',
+          targetFileHint: 'nginx.conf',
+        },
+      ],
+      commands: [
+        {
+          id: 'c-1',
+          command: 'sudo systemctl reload nginx',
+          privileged: true,
+          requiresReview: true,
+        },
+      ],
+    });
+
+    const plan = await store.extractProposedFixes('```diff\n...\n```');
+    expect(plan?.patches).toHaveLength(1);
+    expect(plan?.commands[0]?.privileged).toBe(true);
+    expect(plan?.commands[0]?.requiresReview).toBe(true);
   });
 });

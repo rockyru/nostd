@@ -529,3 +529,34 @@ export interface InfraAuditRecord {
   outputSummary: string;
   createdAtMs: number;
 }
+
+export type DiagnosticSourceKind = 'git_diff' | 'infra_logs' | 'job_logs' | 'custom';
+
+export interface DiagnosticAttachment {
+  id: string;
+  label: string;
+  sourceKind: DiagnosticSourceKind;
+  sanitizedContent: string;
+  byteLen: number;
+  redactedCount: number;
+  truncated: boolean;
+}
+
+export interface ProposedPatch {
+  id: string;
+  title: string;
+  unifiedDiff: string;
+  targetFileHint: string | null;
+}
+
+export interface ProposedCommand {
+  id: string;
+  command: string;
+  privileged: boolean;
+  requiresReview: boolean;
+}
+
+export interface ProposedFixPlan {
+  patches: ProposedPatch[];
+  commands: ProposedCommand[];
+}

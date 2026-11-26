@@ -1,0 +1,5 @@
+# Phase 7 — User-Directed AI Diagnostics Safety Policy
+
+- **No secret exposure:** Every diagnostic log, diff, or snippet passes through `agent_sanitize_attachment` (combining `redact_secrets` for PEM private keys, `Bearer` tokens, `sk-`/`ghp_`/`gho_`/`ghu_`/`AKIA` tokens, and `redact_credential_urls` for `postgres://`/`mysql://`/`redis://`/`amqp://` URLs with embedded passwords) and is size-bounded before ever leaving the host.
+- **User-directed only:** Nothing is automatically sent to any AI provider; users explicitly attach sanitized snippets, inspect the redacted count and byte length, and submit a diagnostic prompt.
+- **No automatic privileged actions:** `agent_build_diagnostic_prompt` constrains the agent to propose unified diffs (` ```diff `) and inspectable commands (` ```bash `). `agent_extract_proposed_fixes` parses them into human-reviewable cards and flags privileged commands (`sudo`, `systemctl`, `docker rm`, `docker stop`, `ufw`, `firewall-cmd`, `certbot`, `nginx -s`, `rm -`) as `privileged: true` and `requiresReview: true`.

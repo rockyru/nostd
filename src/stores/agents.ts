@@ -2,10 +2,13 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import {
+  agentBuildDiagnosticPrompt,
   agentCloseSession,
+  agentExtractProposedFixes,
   agentGetSession,
   agentListProviders,
   agentRespondPermission,
+  agentSanitizeAttachment,
   agentSendPrompt,
   agentStartAcpSession,
   formatIpcError,
@@ -16,8 +19,11 @@ import type {
   AgentProviderId,
   AgentSessionDetail,
   AgentSessionSummary,
+  DiagnosticAttachment,
+  DiagnosticSourceKind,
   PendingPermissionItem,
   PermissionDecision,
+  ProposedFixPlan,
   ProviderDescriptor,
 } from '../ipc/types';
 
@@ -38,6 +44,8 @@ export const useAgentsStore = defineStore('agents', () => {
   const showDashboard = ref(false);
   const loading = ref(false);
   const error = ref<string | null>(null);
+  const attachments = ref<DiagnosticAttachment[]>([]);
+  const lastFixPlan = ref<ProposedFixPlan | null>(null);
 
   let termSeq = 0;
   let unlistenPerm: UnlistenFn | null = null;
@@ -227,6 +235,48 @@ export const useAgentsStore = defineStore('agents', () => {
     showDashboard.value = false;
   }
 
+  async function attachDiagnosticLog(
+    label: string,
+    sourceKind: DiagnosticSourceKind,
+    rawContent: string,
+  ): Promise<DiagnosticAttachment | null> {
+    try {
+      clearError();
+      const att = await agentSanitizeAttachment(label, sourceKind, rawContent);
+      attachments.value = [...attachments.value, att];
+      return att;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return null;
+    }
+  }
+
+  function removeDiagnosticAttachment(id: string): void {
+    attachments.value = attachments.value.filter((a) => a.id !== id);
+  }
+
+  async function sendDiagnosticPrompt(userQuestion: string): Promise<void> {
+    try {
+      clearError();
+      const prompt = await agentBuildDiagnosticPrompt(userQuestion, attachments.value);
+      await sendPrompt(prompt);
+    } catch (err) {
+      error.value = formatIpcError(err);
+    }
+  }
+
+  async function extractProposedFixes(agentOutput: string): Promise<ProposedFixPlan | null> {
+    try {
+      clearError();
+      const plan = await agentExtractProposedFixes(agentOutput);
+      lastFixPlan.value = plan;
+      return plan;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return null;
+    }
+  }
+
   return {
     providers,
     sessions,
@@ -238,6 +288,8 @@ export const useAgentsStore = defineStore('agents', () => {
     showDashboard,
     loading,
     error,
+    attachments,
+    lastFixPlan,
     clearError,
     initListeners,
     disposeListeners,
@@ -250,5 +302,9 @@ export const useAgentsStore = defineStore('agents', () => {
     closeSession,
     openSession,
     closeDashboard,
+    attachDiagnosticLog,
+    removeDiagnosticAttachment,
+    sendDiagnosticPrompt,
+    extractProposedFixes,
   };
 });

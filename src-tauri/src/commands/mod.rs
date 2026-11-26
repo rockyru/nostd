@@ -4,6 +4,10 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::agents::diagnostics::{
+    build_diagnostic_prompt, parse_proposed_fixes, sanitize_diagnostic_attachment,
+    DiagnosticAttachment, ProposedFixPlan,
+};
 use crate::agents::manager::{
     AgentManager, AgentPromptResult, AgentSessionDetail, AgentSessionSummary,
 };
@@ -1045,4 +1049,27 @@ pub fn infra_list_audit_logs(
     state
         .storage
         .list_infra_audit(&server_id, limit.unwrap_or(40))
+}
+
+#[tauri::command]
+pub fn agent_sanitize_attachment(
+    label: String,
+    source_kind: String,
+    raw_content: String,
+    max_bytes: Option<usize>,
+) -> Result<DiagnosticAttachment, AppError> {
+    sanitize_diagnostic_attachment(&label, &source_kind, &raw_content, max_bytes)
+}
+
+#[tauri::command]
+pub fn agent_build_diagnostic_prompt(
+    user_question: String,
+    attachments: Vec<DiagnosticAttachment>,
+) -> Result<String, AppError> {
+    build_diagnostic_prompt(&user_question, &attachments)
+}
+
+#[tauri::command]
+pub fn agent_extract_proposed_fixes(agent_output: String) -> ProposedFixPlan {
+    parse_proposed_fixes(&agent_output)
 }
