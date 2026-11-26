@@ -90,3 +90,6 @@ jobs:
 
       - name: Run Rust unit & spike tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Verify CycloneDX SBOM and license compliance
+        run: python3 scripts/generate_sbom.py --check

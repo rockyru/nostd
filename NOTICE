@@ -1,0 +1,37 @@
+nostd
+Copyright 2026 nostd contributors
+
+This product includes original software licensed under the Apache License,
+Version 2.0 (see LICENSE).
+
+================================================================================
+Third-Party Software Notices and Attribution
+================================================================================
+
+Full machine-readable inventory and SPDX license expressions for all Rust and
+npm dependencies are maintained in:
+  docs/compliance/sbom.cdx.json
+  docs/compliance/dependency-licenses.md
+
+--------------------------------------------------------------------------------
+Mozilla Public License 2.0 (MPL-2.0) Components (Unmodified)
+--------------------------------------------------------------------------------
+The following transitive Rust crates are included unmodified under MPL-2.0.
+Source code for these crates is available from crates.io under their respective
+crate names and versions:
+
+- cssparser (0.37.0, 0.38.0) — https://crates.io/crates/cssparser
+- cssparser-macros (0.7.1) — https://crates.io/crates/cssparser-macros
+- dtoa-short (0.3.5) — https://crates.io/crates/dtoa-short
+- option-ext (0.2.0) — https://crates.io/crates/option-ext
+- selectors (0.38.0, 0.41.0) — https://crates.io/crates/selectors
+
+--------------------------------------------------------------------------------
+Permissive Open-Source Components
+--------------------------------------------------------------------------------
+This distribution also incorporates components licensed under MIT, Apache-2.0,
+BSD-2-Clause, BSD-3-Clause, ISC, Zlib, CC0-1.0, Unlicense, and Unicode-3.0,
+including Tauri (Apache-2.0 OR MIT), Vue 3 (MIT), Pinia (MIT), Monaco Editor
+(MIT), xterm.js (MIT), rusqlite/SQLite (MIT / Public Domain), portable-pty
+(MIT), and notify (CC0-1.0 / Artistic-2.0). See docs/compliance/sbom.cdx.json
+for the complete component list.
