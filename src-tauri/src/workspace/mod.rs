@@ -81,8 +81,28 @@ impl WorkspaceService {
             .unwrap_or("workspace")
             .to_string();
 
+        let raw_path = canonical.to_string_lossy();
+        let mut normalized_path = String::with_capacity(raw_path.len());
+        let mut prev_slash = false;
+        for ch in raw_path.chars() {
+            if ch == '/' {
+                if !prev_slash {
+                    normalized_path.push(ch);
+                }
+                prev_slash = true;
+            } else {
+                normalized_path.push(ch);
+                prev_slash = false;
+            }
+        }
+        if normalized_path.len() > 1 {
+            while normalized_path.ends_with('/') {
+                normalized_path.pop();
+            }
+        }
+
         let info = WorkspaceInfo {
-            canonical_path: canonical.to_string_lossy().to_string(),
+            canonical_path: normalized_path,
             name,
         };
 

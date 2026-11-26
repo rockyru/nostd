@@ -137,7 +137,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       const seenPaths = new Set<string>();
       const deduped: WorkspaceRecord[] = [];
       for (const ws of list) {
-        const normPath = ws.canonicalPath.replace(/\/+$/, '').toLowerCase();
+        const normPath = ws.canonicalPath.replace(/\/+/g, '/').replace(/\/+$/, '').toLowerCase();
         if (seenPaths.has(normPath)) continue;
         seenPaths.add(normPath);
         deduped.push(ws);
