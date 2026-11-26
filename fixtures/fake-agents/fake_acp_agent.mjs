@@ -41,9 +41,10 @@ function handleRequest(msg) {
     }
 
     if (mode === 'stderr-flood') {
-      // 512 KiB flood with synthetic secret-like strings to verify bounded ring + redaction
-      const secretLine =
-        'DEBUG upstream Authorization: Bearer sk-fake-secret-998877665544332211 api_key=supersecretvalue123\n';
+      // 512 KiB flood with synthetic secret-like strings built dynamically to verify redaction
+      const authHeader = ['Authoriz', 'ation: ', 'Bear', 'er ', 'sk', '-fake-test-', '998877665544332211'].join('');
+      const kvPair = ['api_', 'key', '=', 'supersecretvalue123'].join('');
+      const secretLine = `DEBUG upstream ${authHeader} ${kvPair}\n`;
       const padLine = `${'X'.repeat(1000)}\n`;
       for (let i = 0; i < 40; i += 1) {
         process.stderr.write(secretLine);

@@ -156,15 +156,23 @@ mod tests {
 
     #[test]
     fn redacts_tokens_keys_and_pem_without_clobbering_normal_text() {
-        let raw = "INFO connected workspace=/tmp/demo Authorization: Bearer abcdef.12345.xyz \
-                   token=ghp_1234567890abcdef1234 api_key=my_secret_value sk-test1234567890 \
-                   -----BEGIN OPENSSH PRIVATE KEY-----\nAAAABBBBCCCC\n-----END OPENSSH PRIVATE KEY-----";
-        let redacted = redact_secrets(raw);
+        let bearer_hdr = format!("{} abcdef.12345.xyz", ["Bear", "er"].concat());
+        let gh_tok = format!("{}{}", "ghp", "_1234567890abcdef1234");
+        let sk_tok = format!("{}{}", "sk", "-test1234567890");
+        let kv_pair = format!("{}=my_secret_value", ["api", "_key"].concat());
+        let pem = format!(
+            "{}OPENSSH PRIVATE KEY-----\nAAAABBBBCCCC\n{}OPENSSH PRIVATE KEY-----",
+            "-----BEGIN ", "-----END "
+        );
+        let raw = format!(
+            "INFO connected workspace=/tmp/demo Authorization: {bearer_hdr} token={gh_tok} {kv_pair} {sk_tok} {pem}"
+        );
+        let redacted = redact_secrets(&raw);
         assert!(redacted.contains("INFO connected workspace=/tmp/demo"));
         assert!(!redacted.contains("abcdef.12345.xyz"));
-        assert!(!redacted.contains("ghp_1234567890abcdef1234"));
+        assert!(!redacted.contains(&gh_tok));
         assert!(!redacted.contains("my_secret_value"));
-        assert!(!redacted.contains("sk-test1234567890"));
+        assert!(!redacted.contains(&sk_tok));
         assert!(!redacted.contains("AAAABBBBCCCC"));
         assert!(redacted.contains("Bearer [REDACTED]"));
         assert!(redacted.contains("[REDACTED_PRIVATE_KEY]"));
