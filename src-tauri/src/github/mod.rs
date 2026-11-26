@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -135,6 +135,37 @@ pub struct GitHubApiResult<T> {
     pub not_modified: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubWorkflowDef {
+    pub id: u64,
+    pub name: String,
+    pub path: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubEnvironment {
+    pub id: u64,
+    pub name: String,
+    pub protected_branches: bool,
+    pub has_reviewers: bool,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubDeployment {
+    pub id: u64,
+    pub environment: String,
+    pub git_ref: String,
+    pub task: String,
+    pub creator: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Default)]
 struct TrackerState {
     active_pids: HashMap<String, u32>,
@@ -264,6 +295,19 @@ pub trait GitHubTransport {
             message: Some("Auth check not supported by transport".to_string()),
         })
     }
+
+    fn post_json(
+        &self,
+        endpoint: &str,
+        body_json: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<String, AppError> {
+        let _ = (endpoint, body_json, request_id);
+        Err(AppError::GitHubError {
+            status: None,
+            message: "POST not supported by this transport".to_string(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -297,6 +341,16 @@ impl GhCliReadOnlyTransport {
         max_stdout_bytes: Option<usize>,
         request_id: Option<&str>,
     ) -> Result<(Vec<u8>, bool, String, bool), AppError> {
+        self.run_gh_command_with_stdin(args, None, max_stdout_bytes, request_id)
+    }
+
+    fn run_gh_command_with_stdin(
+        &self,
+        args: &[String],
+        stdin_bytes: Option<&[u8]>,
+        max_stdout_bytes: Option<usize>,
+        request_id: Option<&str>,
+    ) -> Result<(Vec<u8>, bool, String, bool), AppError> {
         if let (Some(tracker), Some(id)) = (&self.tracker, request_id) {
             if tracker.is_canceled(id) {
                 return Err(AppError::Canceled);
@@ -308,7 +362,11 @@ impl GhCliReadOnlyTransport {
             .args(args)
             .env("GH_PROMPT_DISABLED", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
+            .stdin(if stdin_bytes.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -316,6 +374,12 @@ impl GhCliReadOnlyTransport {
                 status: None,
                 message: format!("Failed to invoke gh CLI: {e}"),
             })?;
+
+        if let Some(bytes) = stdin_bytes {
+            if let Some(mut child_stdin) = child.stdin.take() {
+                let _ = child_stdin.write_all(bytes);
+            }
+        }
 
         let pid = child.id();
         if let (Some(tracker), Some(id)) = (&self.tracker, request_id) {
@@ -462,6 +526,44 @@ impl GitHubTransport for GhCliReadOnlyTransport {
             stderr
         ));
         Ok(parse_gh_auth_status(&combined, ok))
+    }
+
+    fn post_json(
+        &self,
+        endpoint: &str,
+        body_json: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<String, AppError> {
+        validate_post_endpoint_allowlist(endpoint)?;
+        let mut args = vec![
+            "api".to_string(),
+            "-i".to_string(),
+            "--method".to_string(),
+            "POST".to_string(),
+        ];
+        if body_json.is_some() {
+            args.push("--input".to_string());
+            args.push("-".to_string());
+        }
+        args.push(endpoint.to_string());
+
+        let (stdout_buf, _, stderr, ok) =
+            self.run_gh_command_with_stdin(&args, body_json.map(str::as_bytes), None, request_id)?;
+        let stdout = String::from_utf8_lossy(&stdout_buf).to_string();
+        if !stdout.is_empty() {
+            return Ok(stdout);
+        }
+        if !ok && is_auth_error_text(&stderr) {
+            return Err(AppError::GitHubAuthRequired);
+        }
+        Err(AppError::GitHubError {
+            status: None,
+            message: if stderr.is_empty() {
+                "Empty response from gh CLI".to_string()
+            } else {
+                stderr
+            },
+        })
     }
 }
 
@@ -815,6 +917,201 @@ impl<T: GitHubTransport> GitHubClient<T> {
             byte_len,
         })
     }
+
+    pub fn list_workflows(
+        &self,
+        slug: &str,
+        request_id: Option<&str>,
+    ) -> Result<GitHubApiResult<Vec<GitHubWorkflowDef>>, AppError> {
+        validate_repo_slug(slug)?;
+        let endpoint = format!("/repos/{slug}/actions/workflows?per_page=100");
+        let raw = self
+            .transport
+            .get_with_headers(&endpoint, None, request_id)?;
+        let resp = parse_http_response(&raw)?;
+        let parsed: RawWorkflowsJson =
+            serde_json::from_str(&resp.body).map_err(|e| AppError::GitHubError {
+                status: Some(resp.status),
+                message: format!("Failed to parse GitHub workflows payload: {e}"),
+            })?;
+        let workflows = parsed
+            .workflows
+            .into_iter()
+            .map(|w| GitHubWorkflowDef {
+                id: w.id,
+                name: w.name,
+                path: w.path,
+                state: w.state,
+            })
+            .collect();
+        Ok(GitHubApiResult {
+            data: Some(workflows),
+            etag: resp.etag,
+            next_page: None,
+            rate_limit: resp.rate_limit,
+            not_modified: false,
+        })
+    }
+
+    pub fn list_environments(
+        &self,
+        slug: &str,
+        request_id: Option<&str>,
+    ) -> Result<GitHubApiResult<Vec<GitHubEnvironment>>, AppError> {
+        validate_repo_slug(slug)?;
+        let endpoint = format!("/repos/{slug}/environments?per_page=100");
+        let raw = self
+            .transport
+            .get_with_headers(&endpoint, None, request_id)?;
+        let resp = parse_http_response(&raw)?;
+        let parsed: RawEnvironmentsJson =
+            serde_json::from_str(&resp.body).map_err(|e| AppError::GitHubError {
+                status: Some(resp.status),
+                message: format!("Failed to parse GitHub environments payload: {e}"),
+            })?;
+        let envs = parsed
+            .environments
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| {
+                let protected_branches = e
+                    .deployment_branch_policy
+                    .as_ref()
+                    .and_then(|p| p.protected_branches)
+                    .unwrap_or(false);
+                let has_reviewers = e
+                    .protection_rules
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|r| r.rule_type.as_deref() == Some("required_reviewers"));
+                GitHubEnvironment {
+                    id: e.id,
+                    name: e.name,
+                    protected_branches,
+                    has_reviewers,
+                    html_url: e.html_url.unwrap_or_default(),
+                }
+            })
+            .collect();
+        Ok(GitHubApiResult {
+            data: Some(envs),
+            etag: resp.etag,
+            next_page: None,
+            rate_limit: resp.rate_limit,
+            not_modified: false,
+        })
+    }
+
+    pub fn list_deployments(
+        &self,
+        slug: &str,
+        environment: Option<&str>,
+        page: u32,
+        per_page: u8,
+        request_id: Option<&str>,
+    ) -> Result<GitHubApiResult<Vec<GitHubDeployment>>, AppError> {
+        validate_repo_slug(slug)?;
+        let safe_page = page.max(1);
+        let safe_per_page = per_page.clamp(1, 100);
+        let mut endpoint =
+            format!("/repos/{slug}/deployments?per_page={safe_per_page}&page={safe_page}");
+        if let Some(env_name) = environment.filter(|e| !e.trim().is_empty()) {
+            if env_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                endpoint.push_str(&format!("&environment={env_name}"));
+            }
+        }
+        let raw = self
+            .transport
+            .get_with_headers(&endpoint, None, request_id)?;
+        let resp = parse_http_response(&raw)?;
+        let parsed: Vec<RawDeploymentJson> =
+            serde_json::from_str(&resp.body).map_err(|e| AppError::GitHubError {
+                status: Some(resp.status),
+                message: format!("Failed to parse GitHub deployments payload: {e}"),
+            })?;
+        let deployments = parsed
+            .into_iter()
+            .map(|d| GitHubDeployment {
+                id: d.id,
+                environment: d.environment,
+                git_ref: d.git_ref,
+                task: d.task,
+                creator: d
+                    .creator
+                    .map(|u| u.login)
+                    .unwrap_or_else(|| "unknown".into()),
+                created_at: d.created_at,
+                updated_at: d.updated_at,
+            })
+            .collect();
+        let next_page = resp.next_link.as_deref().and_then(extract_page_param);
+        Ok(GitHubApiResult {
+            data: Some(deployments),
+            etag: resp.etag,
+            next_page,
+            rate_limit: resp.rate_limit,
+            not_modified: false,
+        })
+    }
+
+    pub fn dispatch_workflow(
+        &self,
+        slug: &str,
+        workflow_id: &str,
+        git_ref: &str,
+        inputs: Option<serde_json::Value>,
+        request_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        validate_repo_slug(slug)?;
+        if workflow_id.trim().is_empty()
+            || !workflow_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(AppError::InvalidPath("Invalid workflow identifier".into()));
+        }
+        if git_ref.trim().is_empty() || git_ref.contains('\n') || git_ref.contains('\r') {
+            return Err(AppError::InvalidPath("Invalid git ref".into()));
+        }
+        let endpoint = format!("/repos/{slug}/actions/workflows/{workflow_id}/dispatches");
+        let mut payload = serde_json::json!({ "ref": git_ref.trim() });
+        if let Some(inp) = inputs {
+            if inp.is_object() {
+                payload["inputs"] = inp;
+            }
+        }
+        let body_str = serde_json::to_string(&payload).map_err(|e| AppError::GitHubError {
+            status: None,
+            message: format!("Failed to serialize dispatch payload: {e}"),
+        })?;
+        let raw = self
+            .transport
+            .post_json(&endpoint, Some(&body_str), request_id)?;
+        let _ = parse_http_response(&raw)?;
+        Ok(())
+    }
+
+    pub fn rerun_workflow(
+        &self,
+        slug: &str,
+        run_id: u64,
+        failed_only: bool,
+        request_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        validate_repo_slug(slug)?;
+        let suffix = if failed_only {
+            "rerun-failed-jobs"
+        } else {
+            "rerun"
+        };
+        let endpoint = format!("/repos/{slug}/actions/runs/{run_id}/{suffix}");
+        let raw = self.transport.post_json(&endpoint, None, request_id)?;
+        let _ = parse_http_response(&raw)?;
+        Ok(())
+    }
 }
 
 fn not_modified_result<T>(resp: GitHubResponse) -> GitHubApiResult<T> {
@@ -909,6 +1206,84 @@ struct RawJobStepJson {
     status: String,
     conclusion: Option<String>,
     number: u64,
+}
+
+#[derive(Deserialize)]
+struct RawWorkflowsJson {
+    workflows: Vec<RawWorkflowDefJson>,
+}
+
+#[derive(Deserialize)]
+struct RawWorkflowDefJson {
+    id: u64,
+    name: String,
+    path: String,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct RawEnvironmentsJson {
+    environments: Option<Vec<RawEnvironmentItemJson>>,
+}
+
+#[derive(Deserialize)]
+struct RawEnvironmentItemJson {
+    id: u64,
+    name: String,
+    html_url: Option<String>,
+    deployment_branch_policy: Option<RawBranchPolicyJson>,
+    protection_rules: Option<Vec<RawProtectionRuleJson>>,
+}
+
+#[derive(Deserialize)]
+struct RawBranchPolicyJson {
+    protected_branches: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct RawProtectionRuleJson {
+    #[serde(rename = "type")]
+    rule_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawDeploymentJson {
+    id: u64,
+    environment: String,
+    #[serde(rename = "ref")]
+    git_ref: String,
+    task: String,
+    creator: Option<RawUserJson>,
+    created_at: String,
+    updated_at: String,
+}
+
+/// Strictly allowlists POST endpoints to workflow dispatch and run rerun only.
+pub fn validate_post_endpoint_allowlist(endpoint: &str) -> Result<(), AppError> {
+    validate_endpoint_path(endpoint)?;
+    let trimmed = endpoint.trim_start_matches('/');
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    // Allowed:
+    // repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches
+    // repos/{owner}/{repo}/actions/runs/{run_id}/rerun
+    // repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs
+    let is_dispatch = parts.len() == 7
+        && parts[0] == "repos"
+        && parts[3] == "actions"
+        && parts[4] == "workflows"
+        && parts[6] == "dispatches";
+    let is_rerun = parts.len() == 7
+        && parts[0] == "repos"
+        && parts[3] == "actions"
+        && parts[4] == "runs"
+        && matches!(parts[6], "rerun" | "rerun-failed-jobs");
+    if is_dispatch || is_rerun {
+        Ok(())
+    } else {
+        Err(AppError::InvalidPath(format!(
+            "GitHub POST endpoint is not allowlisted: {endpoint}"
+        )))
+    }
 }
 
 pub fn validate_repo_slug(slug: &str) -> Result<(), AppError> {
@@ -1084,6 +1459,16 @@ mod tests {
         ) -> Result<String, AppError> {
             Ok(self.response.clone())
         }
+
+        fn post_json(
+            &self,
+            endpoint: &str,
+            _body_json: Option<&str>,
+            _request_id: Option<&str>,
+        ) -> Result<String, AppError> {
+            validate_post_endpoint_allowlist(endpoint)?;
+            Ok(self.response.clone())
+        }
     }
 
     #[test]
@@ -1182,5 +1567,45 @@ mod tests {
         assert!(!tracker.cancel("req-2"));
         assert!(tracker.is_canceled("req-2"));
         assert!(!tracker.register("req-2", 999_999_999));
+    }
+
+    #[test]
+    fn post_allowlist_and_cicd_dtos_work_cleanly() {
+        assert!(validate_post_endpoint_allowlist(
+            "/repos/rockyru/nostd/actions/workflows/ci.yml/dispatches"
+        )
+        .is_ok());
+        assert!(
+            validate_post_endpoint_allowlist("/repos/rockyru/nostd/actions/runs/42/rerun").is_ok()
+        );
+        assert!(validate_post_endpoint_allowlist(
+            "/repos/rockyru/nostd/actions/runs/42/rerun-failed-jobs"
+        )
+        .is_ok());
+        assert!(validate_post_endpoint_allowlist("/repos/rockyru/nostd/pulls").is_err());
+        assert!(validate_post_endpoint_allowlist("/repos/rockyru/nostd/deployments").is_err());
+
+        let env_raw = "HTTP/2.0 200 OK\r\n\r\n{\"environments\":[{\"id\":1,\"name\":\"production\",\"html_url\":\"https://github.com/rockyru/nostd/deployments\",\"deployment_branch_policy\":{\"protected_branches\":true},\"protection_rules\":[{\"type\":\"required_reviewers\"}]}]}";
+        let envs = GitHubClient::new(MockTransport {
+            response: env_raw.into(),
+        })
+        .list_environments("rockyru/nostd", None)
+        .unwrap()
+        .data
+        .unwrap();
+        assert_eq!(envs.len(), 1);
+        assert_eq!(envs[0].name, "production");
+        assert!(envs[0].protected_branches);
+        assert!(envs[0].has_reviewers);
+
+        let dispatch_client = GitHubClient::new(MockTransport {
+            response: "HTTP/2.0 204 No Content\r\n\r\n".into(),
+        });
+        assert!(dispatch_client
+            .dispatch_workflow("rockyru/nostd", "ci.yml", "main", None, None)
+            .is_ok());
+        assert!(dispatch_client
+            .rerun_workflow("rockyru/nostd", 42, true, None)
+            .is_ok());
     }
 }

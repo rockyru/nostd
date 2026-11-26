@@ -14,6 +14,7 @@ import SettingsPanel from './features/settings/SettingsPanel.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
 import NostdLogo from './components/NostdLogo.vue';
+import RailIcon from './components/RailIcon.vue';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
 import { useAgentsStore } from './stores/agents';
@@ -140,11 +141,12 @@ onBeforeUnmount(() => {
       <div class="brand">
         <NostdLogo :size="20" />
         <span class="wordmark">nostd.</span>
-        <span class="phase-tag">Phase 2</span>
+        <span class="phase-tag">Phase 5</span>
       </div>
 
       <button type="button" class="btn primary" @click="store.openWorkspaceFolderDialog()">
-        Open Folder
+        <RailIcon name="folder-open" :size="14" />
+        <span>Open Folder</span>
       </button>
 
       <select
@@ -202,11 +204,13 @@ onBeforeUnmount(() => {
 
       <button
         type="button"
-        class="btn"
+        class="btn icon-btn"
         :class="{ toggled: store.settings.showTerminal }"
+        title="Toggle Terminal"
+        aria-label="Toggle Terminal"
         @click="toggleTerminalDrawer"
       >
-        Terminal
+        <RailIcon name="terminal" :size="15" />
       </button>
     </header>
 
@@ -222,11 +226,15 @@ onBeforeUnmount(() => {
           :key="item.id"
           type="button"
           class="rail-btn"
-          :class="{ active: store.settings.sidebarPanel === item.id }"
+          :class="{
+            active: store.settings.sidebarPanel === item.id,
+            'rail-bottom': item.id === 'settings',
+          }"
           :title="item.label"
+          :aria-label="item.label"
           @click="store.setSidebarPanel(item.id)"
         >
-          {{ item.short }}
+          <RailIcon :name="item.id" />
         </button>
       </nav>
 
@@ -441,12 +449,19 @@ onBeforeUnmount(() => {
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   border-radius: 5px;
   padding: 4px 10px;
   font-size: 12px;
   cursor: pointer;
+}
+
+.icon-btn {
+  padding: 5px 7px;
 }
 
 .btn:hover:not(:disabled) {
@@ -473,8 +488,15 @@ onBeforeUnmount(() => {
 }
 
 .btn.toggled {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.btn.toggled:hover:not(:disabled) {
+  background: var(--accent-muted);
+  border-color: transparent;
+  opacity: 0.9;
 }
 
 .error-banner {
@@ -507,24 +529,32 @@ onBeforeUnmount(() => {
 .activity-rail {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  width: 52px;
-  padding: 8px 4px;
+  align-items: center;
+  gap: 6px;
+  width: 48px;
+  padding: 10px 6px;
   border-right: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   flex-shrink: 0;
 }
 
 .rail-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
   border: 1px solid transparent;
   background: transparent;
-  border-radius: 5px;
-  padding: 7px 2px;
-  font-size: 10px;
-  font-weight: 600;
+  border-radius: 8px;
   color: var(--text-muted);
   cursor: pointer;
-  text-align: center;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.rail-btn.rail-bottom {
+  margin-top: auto;
 }
 
 .rail-btn:hover {
@@ -534,7 +564,7 @@ onBeforeUnmount(() => {
 
 .rail-btn.active {
   background: var(--accent-muted);
-  border-color: var(--accent);
+  border-color: transparent;
   color: var(--text-primary);
 }
 

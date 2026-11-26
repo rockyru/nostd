@@ -16,9 +16,9 @@ use crate::git::{
     self, GitBranchInfo, GitFileDiff, GitHubRepoSlug, GitStatusSummary, GitWorktreeInfo,
 };
 use crate::github::{
-    GhCliReadOnlyTransport, GitHubApiResult, GitHubAuthStatus, GitHubClient, GitHubJobLogs,
-    GitHubPullRequest, GitHubRepoSummary, GitHubRequestTracker, GitHubWorkflowJob,
-    GitHubWorkflowRun, DEFAULT_MAX_JOB_LOG_BYTES,
+    GhCliReadOnlyTransport, GitHubApiResult, GitHubAuthStatus, GitHubClient, GitHubDeployment,
+    GitHubEnvironment, GitHubJobLogs, GitHubPullRequest, GitHubRepoSummary, GitHubRequestTracker,
+    GitHubWorkflowDef, GitHubWorkflowJob, GitHubWorkflowRun, DEFAULT_MAX_JOB_LOG_BYTES,
 };
 use crate::handoff::{self, ExternalEditorId, ExternalEditorInfo};
 use crate::ssh::client::{collect_remote_metrics, ssh_target_from_profile};
@@ -28,8 +28,8 @@ use crate::ssh::known_hosts::{
 use crate::ssh::metrics::LinuxMetricsSnapshot;
 use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
-    AppSettings, PersistedTab, RepositoryBinding, ServerProfile, ServerProfileInput,
-    StorageService, WorkspaceRecord, WorkspaceSessionState,
+    AppSettings, DeploymentActionInput, DeploymentRecord, PersistedTab, RepositoryBinding,
+    ServerProfile, ServerProfileInput, StorageService, WorkspaceRecord, WorkspaceSessionState,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::search::{self, SearchResponse};
@@ -777,4 +777,160 @@ pub fn agent_get_session(
 #[tauri::command]
 pub fn agent_close_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
     state.agents.close_session(&session_id)
+}
+
+#[tauri::command]
+pub async fn github_list_workflows(
+    state: State<'_, AppState>,
+    slug: String,
+    request_id: Option<String>,
+) -> Result<GitHubApiResult<Vec<GitHubWorkflowDef>>, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.list_workflows(&slug, request_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn github_list_environments(
+    state: State<'_, AppState>,
+    slug: String,
+    request_id: Option<String>,
+) -> Result<GitHubApiResult<Vec<GitHubEnvironment>>, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.list_environments(&slug, request_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn github_list_deployments(
+    state: State<'_, AppState>,
+    slug: String,
+    environment: Option<String>,
+    page: u32,
+    per_page: u8,
+    request_id: Option<String>,
+) -> Result<GitHubApiResult<Vec<GitHubDeployment>>, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.list_deployments(
+            &slug,
+            environment.as_deref(),
+            page,
+            per_page,
+            request_id.as_deref(),
+        )
+    })
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn github_dispatch_workflow(
+    state: State<'_, AppState>,
+    slug: String,
+    workflow_id: String,
+    git_ref: String,
+    environment: String,
+    approved_production: bool,
+    server_id: Option<String>,
+    notes: Option<String>,
+    inputs: Option<serde_json::Value>,
+    request_id: Option<String>,
+) -> Result<DeploymentRecord, AppError> {
+    let ws_id = current_workspace_id(&state)?;
+    let env_clean = environment.trim().to_string();
+    if env_clean.eq_ignore_ascii_case("production") && !approved_production {
+        return Err(AppError::GitHubError {
+            status: Some(403),
+            message:
+                "Explicit production approval is required before dispatching a production deployment"
+                    .into(),
+        });
+    }
+
+    let tracker = Arc::clone(&state.github_tracker);
+    let slug_c = slug.clone();
+    let wf_c = workflow_id.clone();
+    let ref_c = git_ref.clone();
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.dispatch_workflow(&slug_c, &wf_c, &ref_c, inputs, request_id.as_deref())
+    })
+    .await?;
+
+    state.storage.record_deployment_action(
+        &ws_id,
+        &DeploymentActionInput {
+            repo_slug: slug,
+            environment: env_clean,
+            git_ref,
+            workflow_id: Some(workflow_id),
+            action: "deploy".into(),
+            status: "dispatched".into(),
+            approved_by_user: approved_production,
+            server_id,
+            notes,
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn github_rerun_workflow(
+    state: State<'_, AppState>,
+    slug: String,
+    run_id: u64,
+    failed_only: bool,
+    request_id: Option<String>,
+) -> Result<(), AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.rerun_workflow(&slug, run_id, failed_only, request_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn cicd_list_deployment_history(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<DeploymentRecord>, AppError> {
+    let ws_id = current_workspace_id(&state)?;
+    state
+        .storage
+        .list_deployment_records(&ws_id, limit.unwrap_or(50))
+}
+
+#[tauri::command]
+pub fn cicd_record_rollback(
+    state: State<'_, AppState>,
+    repo_slug: String,
+    environment: String,
+    target_ref: String,
+    approved_production: bool,
+    server_id: Option<String>,
+    notes: Option<String>,
+) -> Result<DeploymentRecord, AppError> {
+    let ws_id = current_workspace_id(&state)?;
+    state.storage.record_deployment_action(
+        &ws_id,
+        &DeploymentActionInput {
+            repo_slug,
+            environment,
+            git_ref: target_ref,
+            workflow_id: None,
+            action: "rollback".into(),
+            status: "rolled_back".into(),
+            approved_by_user: approved_production,
+            server_id,
+            notes,
+        },
+    )
 }

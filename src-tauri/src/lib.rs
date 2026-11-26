@@ -109,6 +109,13 @@ pub fn run() {
             commands::agent_respond_permission,
             commands::agent_get_session,
             commands::agent_close_session,
+            commands::github_list_workflows,
+            commands::github_list_environments,
+            commands::github_list_deployments,
+            commands::github_dispatch_workflow,
+            commands::github_rerun_workflow,
+            commands::cicd_list_deployment_history,
+            commands::cicd_record_rollback,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

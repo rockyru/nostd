@@ -1,32 +1,43 @@
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import {
+  cicdListDeploymentHistory,
+  cicdRecordRollback,
   formatIpcError,
   githubAuthStatus,
   githubCancelRequest,
   githubClearRepoBinding,
   githubDetectWorkspaceRepo,
+  githubDispatchWorkflow,
   githubGetJobLogs,
   githubGetRepo,
   githubGetRepoBinding,
+  githubListDeployments,
+  githubListEnvironments,
   githubListPulls,
   githubListRunJobs,
   githubListWorkflowRuns,
+  githubListWorkflows,
+  githubRerunWorkflow,
   githubSetRepoBinding,
 } from '../ipc/client';
 import type {
+  DeploymentRecord,
   GitHubAuthStatus,
+  GitHubDeployment,
+  GitHubEnvironment,
   GitHubJobLogs,
   GitHubPullRequest,
   GitHubRateLimitInfo,
   GitHubRepoSlug,
   GitHubRepoSummary,
+  GitHubWorkflowDef,
   GitHubWorkflowJob,
   GitHubWorkflowRun,
   RepositoryBinding,
 } from '../ipc/types';
 
-export type GitHubTab = 'pulls' | 'actions';
+export type GitHubTab = 'pulls' | 'actions' | 'deployments';
 
 export const useGitHubStore = defineStore('github', () => {
   const authStatus = ref<GitHubAuthStatus | null>(null);
@@ -50,6 +61,11 @@ export const useGitHubStore = defineStore('github', () => {
   const jobs = ref<GitHubWorkflowJob[]>([]);
   const selectedJobId = ref<number | null>(null);
   const jobLogs = ref<GitHubJobLogs | null>(null);
+
+  const workflows = ref<GitHubWorkflowDef[]>([]);
+  const environments = ref<GitHubEnvironment[]>([]);
+  const deployments = ref<GitHubDeployment[]>([]);
+  const deploymentHistory = ref<DeploymentRecord[]>([]);
 
   const rateLimit = ref<GitHubRateLimitInfo | null>(null);
   const showDashboard = ref(false);
@@ -288,12 +304,122 @@ export const useGitHubStore = defineStore('github', () => {
     }
   }
 
+  async function fetchCiCdOverview(): Promise<void> {
+    const slug = repoSlug.value;
+    if (!slug) return;
+    try {
+      clearError();
+      const [wfRes, envRes, depRes, hist] = await Promise.all([
+        githubListWorkflows(slug),
+        githubListEnvironments(slug),
+        githubListDeployments(slug, null, 1, 25),
+        cicdListDeploymentHistory(50),
+      ]);
+      workflows.value = wfRes.data ?? [];
+      environments.value = envRes.data ?? [];
+      deployments.value = depRes.data ?? [];
+      deploymentHistory.value = hist;
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function dispatchWorkflow(params: {
+    workflowId: string;
+    gitRef: string;
+    environment: string;
+    approvedProduction: boolean;
+    serverId?: string | null;
+    notes?: string | null;
+  }): Promise<DeploymentRecord | null> {
+    const slug = repoSlug.value;
+    if (!slug) return null;
+    if (params.environment.trim().toLowerCase() === 'production' && !params.approvedProduction) {
+      error.value = 'Explicit production approval is required before dispatching production.';
+      return null;
+    }
+    const reqId = nextRequestId('dispatch');
+    try {
+      clearError();
+      loading.value = true;
+      const rec = await githubDispatchWorkflow({
+        slug,
+        workflowId: params.workflowId,
+        gitRef: params.gitRef,
+        environment: params.environment,
+        approvedProduction: params.approvedProduction,
+        serverId: params.serverId,
+        notes: params.notes,
+        requestId: reqId,
+      });
+      deploymentHistory.value = [rec, ...deploymentHistory.value];
+      await fetchWorkflowRuns(1, false);
+      return rec;
+    } catch (err) {
+      handleError(err);
+      return null;
+    } finally {
+      if (activeRequestId.value === reqId) activeRequestId.value = null;
+      loading.value = false;
+    }
+  }
+
+  async function rerunWorkflow(runId: number, failedOnly: boolean): Promise<boolean> {
+    const slug = repoSlug.value;
+    if (!slug) return false;
+    const reqId = nextRequestId('rerun');
+    try {
+      clearError();
+      loading.value = true;
+      await githubRerunWorkflow(slug, runId, failedOnly, reqId);
+      await fetchWorkflowRuns(1, false);
+      return true;
+    } catch (err) {
+      handleError(err);
+      return false;
+    } finally {
+      if (activeRequestId.value === reqId) activeRequestId.value = null;
+      loading.value = false;
+    }
+  }
+
+  async function recordRollback(params: {
+    environment: string;
+    targetRef: string;
+    approvedProduction: boolean;
+    serverId?: string | null;
+    notes?: string | null;
+  }): Promise<DeploymentRecord | null> {
+    const slug = repoSlug.value;
+    if (!slug) return null;
+    if (params.environment.trim().toLowerCase() === 'production' && !params.approvedProduction) {
+      error.value = 'Explicit production approval is required before rolling back production.';
+      return null;
+    }
+    try {
+      clearError();
+      const rec = await cicdRecordRollback({
+        repoSlug: slug,
+        environment: params.environment,
+        targetRef: params.targetRef,
+        approvedProduction: params.approvedProduction,
+        serverId: params.serverId,
+        notes: params.notes,
+      });
+      deploymentHistory.value = [rec, ...deploymentHistory.value];
+      return rec;
+    } catch (err) {
+      handleError(err);
+      return null;
+    }
+  }
+
   async function refreshAll(): Promise<void> {
     if (!repoSlug.value) return;
     loading.value = true;
     try {
       await fetchRepoSummary();
-      await Promise.all([fetchPulls(1, false), fetchWorkflowRuns(1, false)]);
+      await Promise.all([fetchPulls(1, false), fetchWorkflowRuns(1, false), fetchCiCdOverview()]);
     } finally {
       loading.value = false;
     }
@@ -338,6 +464,10 @@ export const useGitHubStore = defineStore('github', () => {
     jobs,
     selectedJobId,
     jobLogs,
+    workflows,
+    environments,
+    deployments,
+    deploymentHistory,
     rateLimit,
     showDashboard,
     activeTab,
@@ -357,6 +487,10 @@ export const useGitHubStore = defineStore('github', () => {
     fetchWorkflowRuns,
     selectRun,
     loadJobLogs,
+    fetchCiCdOverview,
+    dispatchWorkflow,
+    rerunWorkflow,
+    recordRollback,
     refreshAll,
     cancelActiveRequest,
     openDashboard,

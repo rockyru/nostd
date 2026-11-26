@@ -1,18 +1,69 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useGitHubStore } from '../../stores/github';
+import { useServersStore } from '../../stores/servers';
 
 const github = useGitHubStore();
+const servers = useServersStore();
+
+const dispatchWorkflowId = ref('');
+const dispatchRef = ref('main');
+const dispatchEnv = ref('staging');
+const dispatchServerId = ref('');
+const dispatchApproveProd = ref(false);
+
+const rollbackEnv = ref('staging');
+const rollbackRef = ref('');
+const rollbackNotes = ref('');
+const rollbackApproveProd = ref(false);
+
+watch(
+  () => github.workflows,
+  (list) => {
+    if (!dispatchWorkflowId.value && list.length > 0) {
+      dispatchWorkflowId.value = String(list[0].id);
+    }
+  },
+  { immediate: true },
+);
+
+const isProdDispatch = computed(() => dispatchEnv.value.trim().toLowerCase() === 'production');
+const isProdRollback = computed(() => rollbackEnv.value.trim().toLowerCase() === 'production');
 
 const selectedRun = computed(
   () => github.runs.find((r) => r.id === github.selectedRunId) ?? null,
 );
 
 function statusBadgeClass(status: string, conclusion: string | null): string {
-  if (conclusion === 'success' || status === 'open') return 'ok';
-  if (conclusion === 'failure' || conclusion === 'cancelled') return 'danger';
-  if (status === 'in_progress' || status === 'queued') return 'warn';
+  if (conclusion === 'success' || status === 'open' || status === 'healthy') return 'ok';
+  if (conclusion === 'failure' || conclusion === 'cancelled' || status === 'failed') return 'danger';
+  if (status === 'in_progress' || status === 'queued' || status === 'rolled_back') return 'warn';
   return '';
+}
+
+async function onDispatch(): Promise<void> {
+  if (!dispatchWorkflowId.value || !dispatchRef.value.trim()) return;
+  await github.dispatchWorkflow({
+    workflowId: dispatchWorkflowId.value,
+    gitRef: dispatchRef.value.trim(),
+    environment: dispatchEnv.value.trim() || 'staging',
+    approvedProduction: dispatchApproveProd.value,
+    serverId: dispatchServerId.value || null,
+  });
+  dispatchApproveProd.value = false;
+}
+
+async function onRollback(): Promise<void> {
+  if (!rollbackRef.value.trim()) return;
+  await github.recordRollback({
+    environment: rollbackEnv.value.trim() || 'staging',
+    targetRef: rollbackRef.value.trim(),
+    approvedProduction: rollbackApproveProd.value,
+    serverId: dispatchServerId.value || null,
+    notes: rollbackNotes.value.trim() || null,
+  });
+  rollbackApproveProd.value = false;
+  rollbackNotes.value = '';
 }
 </script>
 
@@ -76,6 +127,14 @@ function statusBadgeClass(status: string, conclusion: string | null): string {
       >
         Actions Runs ({{ github.runs.length }})
       </button>
+      <button
+        type="button"
+        class="tab-btn"
+        :class="{ active: github.activeTab === 'deployments' }"
+        @click="github.activeTab = 'deployments'"
+      >
+        CI/CD &amp; Deploys ({{ github.deploymentHistory.length }})
+      </button>
       <span v-if="github.rateLimit?.remaining !== null && github.rateLimit" class="rate-pill">
         API remaining: {{ github.rateLimit.remaining }} / {{ github.rateLimit.limit ?? '?' }}
       </span>
@@ -127,7 +186,7 @@ function statusBadgeClass(status: string, conclusion: string | null): string {
       </div>
     </div>
 
-    <div v-else class="actions-split">
+    <div v-else-if="github.activeTab === 'actions'" class="actions-split">
       <div class="runs-col">
         <div v-if="github.runs.length === 0" class="empty">No workflow runs loaded.</div>
         <button
@@ -167,6 +226,24 @@ function statusBadgeClass(status: string, conclusion: string | null): string {
         <template v-else>
           <div class="jobs-header">
             <strong>Jobs for #{{ selectedRun.runNumber }}</strong>
+            <div class="header-actions">
+              <button
+                type="button"
+                class="btn"
+                :disabled="github.loading"
+                @click="github.rerunWorkflow(selectedRun.id, false)"
+              >
+                Rerun All
+              </button>
+              <button
+                type="button"
+                class="btn"
+                :disabled="github.loading"
+                @click="github.rerunWorkflow(selectedRun.id, true)"
+              >
+                Rerun Failed
+              </button>
+            </div>
           </div>
           <div class="jobs-list">
             <button
@@ -192,6 +269,101 @@ function statusBadgeClass(status: string, conclusion: string | null): string {
             <pre class="logs-pre">{{ github.jobLogs.content }}</pre>
           </div>
         </template>
+      </div>
+    </div>
+
+    <div v-else class="tab-content">
+      <div class="cicd-grid">
+        <section class="item-card">
+          <strong>Environments &amp; Protection</strong>
+          <div v-if="github.environments.length === 0" class="empty">
+            No GitHub environments configured for this repository.
+          </div>
+          <div v-for="env in github.environments" :key="env.id" class="item-top">
+            <span class="mono">{{ env.name }}</span>
+            <span v-if="env.protectedBranches" class="badge warn">PROTECTED</span>
+            <span v-if="env.hasReviewers" class="badge ok">REVIEWERS</span>
+          </div>
+        </section>
+
+        <form class="item-card" @submit.prevent="onDispatch">
+          <strong>Dispatch Workflow</strong>
+          <div class="form-row">
+            <select v-model="dispatchWorkflowId" class="text-input">
+              <option v-if="github.workflows.length === 0" value="">No workflows</option>
+              <option v-for="wf in github.workflows" :key="wf.id" :value="String(wf.id)">
+                {{ wf.name }} ({{ wf.path }})
+              </option>
+            </select>
+            <input v-model="dispatchRef" type="text" class="text-input" placeholder="git ref (e.g. main)" required />
+            <select v-model="dispatchEnv" class="text-input">
+              <option value="staging">staging</option>
+              <option value="production">production</option>
+            </select>
+          </div>
+          <select v-if="servers.profiles.length > 0" v-model="dispatchServerId" class="text-input">
+            <option value="">Link server health (optional)</option>
+            <option v-for="srv in servers.profiles" :key="srv.id" :value="srv.id">
+              {{ srv.name }} ({{ srv.environment }})
+            </option>
+          </select>
+          <label v-if="isProdDispatch" class="prod-gate">
+            <input v-model="dispatchApproveProd" type="checkbox" />
+            <span>I explicitly approve this production deployment</span>
+          </label>
+          <button
+            type="submit"
+            class="btn"
+            :disabled="github.loading || !dispatchWorkflowId || (isProdDispatch && !dispatchApproveProd)"
+          >
+            Dispatch Workflow
+          </button>
+        </form>
+
+        <form class="item-card" @submit.prevent="onRollback">
+          <strong>Rollback Control</strong>
+          <div class="form-row">
+            <select v-model="rollbackEnv" class="text-input">
+              <option value="staging">staging</option>
+              <option value="production">production</option>
+            </select>
+            <input v-model="rollbackRef" type="text" class="text-input" placeholder="Target tag/SHA (e.g. v1.0.0)" required />
+            <input v-model="rollbackNotes" type="text" class="text-input" placeholder="Reason / runbook note" />
+          </div>
+          <label v-if="isProdRollback" class="prod-gate">
+            <input v-model="rollbackApproveProd" type="checkbox" />
+            <span>I explicitly approve this production rollback</span>
+          </label>
+          <button
+            type="submit"
+            class="btn danger-btn"
+            :disabled="github.loading || !rollbackRef.trim() || (isProdRollback && !rollbackApproveProd)"
+          >
+            Record &amp; Trigger Rollback
+          </button>
+        </form>
+      </div>
+
+      <div class="list">
+        <strong>Deployment &amp; Rollback Audit History</strong>
+        <div v-if="github.deploymentHistory.length === 0 && github.deployments.length === 0" class="empty">
+          No deployment history recorded yet.
+        </div>
+        <div v-for="rec in github.deploymentHistory" :key="rec.id" class="item-card">
+          <div class="item-top">
+            <span class="mono">{{ rec.environment }}</span>
+            <strong class="item-title">{{ rec.action }} -> {{ rec.gitRef }}</strong>
+            <span class="badge" :class="statusBadgeClass(rec.status, null)">{{ rec.status }}</span>
+            <span v-if="rec.approvedByUser" class="badge ok">PROD APPROVED</span>
+          </div>
+          <div class="item-meta">
+            <span>{{ rec.repoSlug }}</span>
+            <span v-if="rec.notes">{{ rec.notes }}</span>
+            <span v-if="rec.serverId && servers.latestMetricsByServer[rec.serverId]">
+              CPU {{ servers.latestMetricsByServer[rec.serverId]?.cpuPct.toFixed(1) }}%
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -268,8 +440,10 @@ function statusBadgeClass(status: string, conclusion: string | null): string {
 }
 
 .tab-btn.active {
-  border-color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
   color: var(--text-primary);
+  font-weight: 600;
 }
 
 .rate-pill {
@@ -304,7 +478,9 @@ function statusBadgeClass(status: string, conclusion: string | null): string {
 }
 
 .btn.active {
-  border-color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
+  color: var(--text-primary);
 }
 
 .danger-btn {
@@ -339,7 +515,8 @@ function statusBadgeClass(status: string, conclusion: string | null): string {
 
 .run-row.selected,
 .job-row.selected {
-  border-color: var(--accent);
+  background: var(--accent-muted);
+  border-color: transparent;
 }
 
 .job-row {
@@ -389,6 +566,44 @@ function statusBadgeClass(status: string, conclusion: string | null): string {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+}
+
+.jobs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cicd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.text-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  padding: 5px 7px;
+  font-size: 12px;
+}
+
+.prod-gate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--warn);
 }
 
 .jobs-list {

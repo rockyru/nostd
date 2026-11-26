@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FileTypeIcon from '../../components/FileTypeIcon.vue';
 import type { DirEntry } from '../../ipc/types';
 import { useWorkspaceStore } from '../../stores/workspace';
 
@@ -33,8 +34,12 @@ function onClick(entry: DirEntry): void {
         <template v-if="entry.isDir">
           {{ store.expandedDirs[entry.relativePath] ? '▾' : '▸' }}
         </template>
-        <template v-else>·</template>
       </span>
+      <FileTypeIcon
+        :name="entry.name"
+        :is-dir="entry.isDir"
+        :expanded="Boolean(store.expandedDirs[entry.relativePath])"
+      />
       <span class="label" :class="{ dir: entry.isDir }">
         {{ entry.name }}
       </span>
