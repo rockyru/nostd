@@ -50,7 +50,7 @@ function providerShortLabel(provider: AgentProviderId): string {
 }
 
 function providerBillingLabel(mode: string): string {
-  if (mode === 'subscription') return 'Sub';
+  if (mode === 'subscription') return 'Subs';
   if (mode === 'api-metered') return 'API';
   if (mode === 'local') return 'Local';
   return '';
@@ -166,9 +166,6 @@ onBeforeUnmount(() => {
           <span class="provider-option-meta">
             <span v-if="providerBillingLabel(p.billingMode)" class="provider-tag">
               {{ providerBillingLabel(p.billingMode) }}
-            </span>
-            <span v-if="activeChatProvider?.provider === p.provider" class="provider-check">
-              ✓
             </span>
           </span>
         </button>
@@ -340,12 +337,6 @@ onBeforeUnmount(() => {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-muted);
-}
-
-.provider-check {
-  color: var(--accent);
-  font-weight: 700;
-  font-size: 11px;
 }
 
 .provider-empty {
