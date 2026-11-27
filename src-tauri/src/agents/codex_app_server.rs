@@ -34,6 +34,62 @@ pub const CODEX_USAGE_METHOD: &str = "codex/usage";
 /// Plan rate-limit windows (`{ rateLimits }`), for the usage panel.
 pub const CODEX_RATE_LIMITS_METHOD: &str = "codex/rateLimits";
 
+/// Models Codex offers this account (`{ models: [...] }`), for the model picker.
+pub const CODEX_MODELS_METHOD: &str = "codex/models";
+
+/// `turn/start` params. A model or effort override applies to this turn and
+/// the following ones, so it is sent every turn to follow the picker.
+fn turn_start_params(
+    thread_id: &str,
+    input: Vec<Value>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    mode: ApprovalMode,
+) -> Value {
+    let mut params = json!({
+        "threadId": thread_id,
+        "input": input,
+        "approvalPolicy": approval_policy(mode),
+    });
+    if let Some(m) = model.filter(|m| !m.is_empty() && *m != "default") {
+        params["model"] = json!(m);
+    }
+    if let Some(e) = effort.filter(|e| !e.is_empty() && *e != "default") {
+        params["effort"] = json!(e);
+    }
+    params
+}
+
+/// Keeps the picker-relevant fields of `model/list` entries (visible models only).
+fn picker_models(result: &Value) -> Vec<Value> {
+    result
+        .get("data")
+        .and_then(|d| d.as_array())
+        .map(|models| {
+            models
+                .iter()
+                .filter(|m| m.get("hidden").and_then(|h| h.as_bool()) != Some(true))
+                .filter_map(|m| {
+                    let id = s(m, "model").or_else(|| s(m, "id"))?;
+                    let efforts: Vec<&str> = m
+                        .get("supportedReasoningEfforts")
+                        .and_then(|e| e.as_array())
+                        .map(|a| a.iter().filter_map(|o| s(o, "reasoningEffort")).collect())
+                        .unwrap_or_default();
+                    Some(json!({
+                        "id": id,
+                        "displayName": s(m, "displayName").unwrap_or(id),
+                        "description": s(m, "description").unwrap_or(""),
+                        "isDefault": m.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false),
+                        "defaultReasoningEffort": s(m, "defaultReasoningEffort"),
+                        "efforts": efforts,
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Turns Codex usage notifications into nostd usage events.
 fn usage_event(method: &str, params: &Value) -> Option<(&'static str, Value)> {
     match method {
@@ -369,6 +425,7 @@ pub struct CodexAppServerClient {
     pending_approvals: Arc<AtomicU64>,
     stderr_buffer: Arc<Mutex<BoundedStderrBuffer>>,
     has_started_turn: AtomicBool,
+    cancel_requested: AtomicBool,
     stdout_thread: Mutex<Option<JoinHandle<()>>>,
     stderr_thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -617,6 +674,7 @@ impl CodexAppServerClient {
             pending_approvals,
             stderr_buffer,
             has_started_turn: AtomicBool::new(false),
+            cancel_requested: AtomicBool::new(false),
             stdout_thread: Mutex::new(Some(stdout_thread)),
             stderr_thread: Mutex::new(Some(stderr_thread)),
         })
@@ -726,11 +784,14 @@ impl CodexAppServerClient {
 
     /// Runs one turn and blocks until Codex reports it finished. `idle_timeout`
     /// counts only silence; time spent waiting on an approval does not count.
+    #[allow(clippy::too_many_arguments)]
     pub fn prompt(
         &self,
         thread_id: &str,
         text: &str,
         attachments: &[PromptAttachment],
+        model: Option<&str>,
+        effort: Option<&str>,
         mode: ApprovalMode,
         idle_timeout: Duration,
     ) -> Result<Value, AppError> {
@@ -749,6 +810,7 @@ impl CodexAppServerClient {
         }
         self.coalesce_floor_seq
             .store(self.event_seq.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.cancel_requested.store(false, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         if let Ok(mut g) = self.turn_done.lock() {
             *g = Some(tx);
@@ -757,11 +819,7 @@ impl CodexAppServerClient {
             .store(elapsed_ms(self.epoch), Ordering::SeqCst);
         self.request(
             "turn/start",
-            json!({
-                "threadId": thread_id,
-                "input": input,
-                "approvalPolicy": approval_policy(mode),
-            }),
+            turn_start_params(thread_id, input, model, effort, mode),
             Duration::from_secs(30),
         )
         .inspect_err(|_| {
@@ -773,6 +831,13 @@ impl CodexAppServerClient {
 
         let idle_ms = idle_timeout.as_millis().max(1) as u64;
         let result = loop {
+            // Stop requested: interrupt once Codex has reported the turn id.
+            if self.cancel_requested.load(Ordering::SeqCst)
+                && self.active_turn_id.lock().ok().is_some_and(|g| g.is_some())
+            {
+                self.cancel_requested.store(false, Ordering::SeqCst);
+                self.interrupt(thread_id);
+            }
             if self.pending_approvals.load(Ordering::SeqCst) > 0 {
                 self.last_activity_ms
                     .store(elapsed_ms(self.epoch), Ordering::SeqCst);
@@ -805,6 +870,17 @@ impl CodexAppServerClient {
         }
     }
 
+    /// Records the models Codex offers this account as a `codex/models` event
+    /// (no quota used). Failures leave the picker on "Default".
+    pub fn refresh_models(&self) {
+        if let Ok(res) = self.request("model/list", json!({}), Duration::from_secs(10)) {
+            let models = picker_models(&res);
+            if !models.is_empty() {
+                self.push_local_event(CODEX_MODELS_METHOD, json!({ "models": models }));
+            }
+        }
+    }
+
     /// Reads the plan's rate-limit windows (no quota used) and records them as
     /// a `codex/rateLimits` event. Failures are ignored: the panel just stays empty.
     pub fn refresh_rate_limits(&self) {
@@ -817,6 +893,12 @@ impl CodexAppServerClient {
                 self.push_local_event(CODEX_RATE_LIMITS_METHOD, json!({ "rateLimits": limits }));
             }
         }
+    }
+
+    /// Requests that the running turn stop (`turn/interrupt`). `prompt` then
+    /// returns `stopReason: "cancelled"`.
+    pub fn cancel(&self) {
+        self.cancel_requested.store(true, Ordering::SeqCst);
     }
 
     fn interrupt(&self, thread_id: &str) {
@@ -1095,6 +1177,8 @@ mod tests {
                     &thread,
                     "hello",
                     &[],
+                    None,
+                    None,
                     ApprovalMode::Ask,
                     Duration::from_secs(5),
                 )
@@ -1102,7 +1186,7 @@ mod tests {
             let events = client.events();
             assert_eq!(
                 texts(&events, "agent_message_chunk"),
-                format!("Hello! decision={expected}")
+                format!("Hello! decision={expected} model=default effort=default")
             );
             assert!(events.iter().any(|e| {
                 e.payload.get("update").and_then(|u| s(u, "sessionUpdate")) == Some("tool_call")
@@ -1153,6 +1237,8 @@ mod tests {
                 &thread,
                 "Reply with exactly: OK",
                 &[],
+                std::env::var("NOSTD_LIVE_CODEX_MODEL").ok().as_deref(),
+                std::env::var("NOSTD_LIVE_CODEX_EFFORT").ok().as_deref(),
                 ApprovalMode::Ask,
                 Duration::from_secs(120),
             )
@@ -1161,6 +1247,116 @@ mod tests {
         println!("reply: {reply:?}");
         assert!(reply.contains("OK"));
         client.shutdown();
+    }
+
+    /// Live stop against the installed Codex (uses a little plan usage).
+    /// Run manually: `cargo test live_codex_interrupt -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_codex_interrupt() {
+        let bin = crate::agents::providers::resolve_provider_binary(
+            crate::agents::protocol::Provider::Codex,
+        )
+        .expect("codex installed");
+        let args = vec![
+            "app-server".to_string(),
+            "--listen".into(),
+            "stdio://".into(),
+        ];
+        let cwd = repo_root().join("fixtures/sample-workspace");
+        let client = Arc::new(
+            CodexAppServerClient::spawn(
+                &bin,
+                &args,
+                &cwd,
+                &[],
+                Box::new(|_| PermissionDecision::Deny),
+            )
+            .expect("spawn codex"),
+        );
+        client
+            .initialize("live-test", Duration::from_secs(15))
+            .unwrap();
+        let thread = client
+            .start_thread(&cwd, ApprovalMode::Ask, Duration::from_secs(15))
+            .unwrap();
+        let runner = Arc::clone(&client);
+        let t = thread.clone();
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || {
+            runner.prompt(
+                &t,
+                "Write the numbers from 1 to 400, one per line, with a short fact about each.",
+                &[],
+                None,
+                None,
+                ApprovalMode::Ask,
+                Duration::from_secs(120),
+            )
+        });
+        std::thread::sleep(Duration::from_secs(4));
+        client.cancel();
+        let res = handle.join().unwrap().expect("interrupted turn");
+        println!(
+            "stopReason={} after {:?}",
+            res["stopReason"],
+            started.elapsed()
+        );
+        assert_eq!(res["stopReason"], "cancelled");
+        assert!(started.elapsed() < Duration::from_secs(30));
+        client.shutdown();
+    }
+
+    #[test]
+    fn models_are_listed_and_picked_model_and_effort_reach_codex() {
+        let client = spawn_fake("normal", Box::new(|_| PermissionDecision::AllowOnce));
+        client.initialize("test", Duration::from_secs(5)).unwrap();
+        client.refresh_models();
+        let events = client.events();
+        let models = events
+            .iter()
+            .find(|e| e.method == CODEX_MODELS_METHOD)
+            .expect("codex/models event");
+        let list = models.payload["models"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["id"], "gpt-fast");
+        assert_eq!(list[0]["isDefault"], true);
+        assert_eq!(list[0]["efforts"], json!(["low", "medium", "high"]));
+
+        let thread = client
+            .start_thread(&repo_root(), ApprovalMode::Ask, Duration::from_secs(5))
+            .unwrap();
+        client
+            .prompt(
+                &thread,
+                "hi",
+                &[],
+                Some("gpt-deep"),
+                Some("high"),
+                ApprovalMode::Ask,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert!(
+            texts(&client.events(), "agent_message_chunk").ends_with("model=gpt-deep effort=high")
+        );
+        client.shutdown();
+    }
+
+    #[test]
+    fn default_model_and_effort_are_not_sent() {
+        let p = turn_start_params(
+            "t",
+            vec![],
+            Some("default"),
+            Some("default"),
+            ApprovalMode::Ask,
+        );
+        assert!(p.get("model").is_none() && p.get("effort").is_none());
+        let p = turn_start_params("t", vec![], Some("gpt-x"), Some("low"), ApprovalMode::Auto);
+        assert_eq!(p["model"], "gpt-x");
+        assert_eq!(p["effort"], "low");
+        assert_eq!(p["approvalPolicy"], "on-request");
     }
 
     #[test]
@@ -1183,6 +1379,8 @@ mod tests {
                 &thread,
                 "hi",
                 &[],
+                None,
+                None,
                 ApprovalMode::Ask,
                 Duration::from_secs(5),
             )

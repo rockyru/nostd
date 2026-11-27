@@ -87,6 +87,8 @@ pub struct SessionSnapshot {
 /// transcript is kept for reference only, so usage counters must reset).
 pub const CONTEXT_RESET_METHOD: &str = "nostd/context-reset";
 pub use crate::agents::acp::CONTEXT_COMPACT_METHOD;
+/// Marker event: the user stopped the turn (the reply above it is partial).
+pub const TURN_STOPPED_METHOD: &str = "nostd/turn-stopped";
 
 struct PendingApprovalEntry {
     item: PendingPermissionItem,
@@ -106,6 +108,14 @@ impl SessionBackend {
             Self::Acp(c) => (c.events(), c.stderr_snapshot().0),
             Self::ClaudeCli(c) => (c.events(), c.stderr_snapshot().0),
             Self::Codex(c) => (c.events(), c.stderr_snapshot()),
+        }
+    }
+
+    fn push_local_event(&self, method: &str, payload: Value) {
+        match self {
+            Self::Acp(c) => c.push_local_event(method, payload),
+            Self::ClaudeCli(c) => c.push_local_event(method, payload),
+            Self::Codex(c) => c.push_local_event(method, payload),
         }
     }
 
@@ -140,6 +150,22 @@ pub struct ManagedAcpSession {
 }
 
 impl ManagedAcpSession {
+    fn summary_locked(&self, inner: &ManagedSessionInner) -> AgentSessionSummary {
+        AgentSessionSummary {
+            id: self.id.clone(),
+            provider: self.provider,
+            billing_mode: self.billing_mode,
+            approval_mode: inner.approval_mode,
+            state: inner.state,
+            remote_session_id: inner.remote_session_id.clone(),
+            auth_methods: inner.auth_methods.clone(),
+            agent_name: inner.agent_name.clone(),
+            agent_version: inner.agent_version.clone(),
+            last_error: inner.last_error.clone(),
+            workdir: self.workdir.clone(),
+        }
+    }
+
     fn summary(&self) -> AgentSessionSummary {
         let inner = self.inner.lock().expect("session lock");
         AgentSessionSummary {
@@ -721,6 +747,7 @@ impl AgentManager {
 
         if opened.is_ok() {
             client.refresh_rate_limits();
+            client.refresh_models();
         }
         let (state, remote_session_id, last_error) = match opened {
             Ok(tid) => (SessionState::Ready, Some(tid), None),
@@ -852,6 +879,8 @@ impl AgentManager {
                 &remote_id,
                 text,
                 attachments,
+                model,
+                effort,
                 approval_mode,
                 ACP_PROMPT_TIMEOUT,
             ),
@@ -860,6 +889,17 @@ impl AgentManager {
             .inner
             .lock()
             .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+
+        let prompt_res = if inner.state == SessionState::Canceling {
+            // Stopped by the user: whatever the backend reported, the turn ended.
+            backend.push_local_event(
+                TURN_STOPPED_METHOD,
+                serde_json::json!({ "message": "Stopped by you" }),
+            );
+            Ok(serde_json::json!({ "stopReason": "cancelled" }))
+        } else {
+            prompt_res
+        };
 
         match prompt_res {
             Ok(result) => {
@@ -882,6 +922,43 @@ impl AgentManager {
                 Err(err)
             }
         }
+    }
+
+    /// Stops the running prompt: ACP `session/cancel`, Codex `turn/interrupt`,
+    /// or terminating the Claude process. Pending approvals are denied. The
+    /// blocked `send_prompt` call returns `stopReason: "cancelled"`.
+    pub fn cancel_prompt(&self, session_id: &str) -> Result<AgentSessionSummary, AppError> {
+        let session = self.get_arc(session_id)?;
+        let (backend, remote_id) = {
+            let mut inner = session
+                .inner
+                .lock()
+                .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+            if !matches!(
+                inner.state,
+                SessionState::Running | SessionState::AwaitingApproval
+            ) {
+                return Ok(session.summary_locked(&inner));
+            }
+            inner.state = SessionState::Canceling;
+            for entry in inner.pending_permissions.drain(..) {
+                let _ = entry.tx.send(PermissionDecision::Deny);
+            }
+            let Some(backend) = inner.backend.clone() else {
+                return Err(AppError::AgentError("Agent client is closed".into()));
+            };
+            (backend, inner.remote_session_id.clone())
+        };
+        match &backend {
+            SessionBackend::Acp(client) => {
+                if let Some(rid) = remote_id.as_deref() {
+                    client.cancel(rid)?;
+                }
+            }
+            SessionBackend::ClaudeCli(client) => client.cancel(),
+            SessionBackend::Codex(client) => client.cancel(),
+        }
+        Ok(session.summary())
     }
 
     fn get_arc(&self, session_id: &str) -> Result<Arc<ManagedAcpSession>, AppError> {
@@ -1055,6 +1132,86 @@ mod tests {
             .parent()
             .expect("repo root")
             .to_path_buf()
+    }
+
+    fn wait_for_state(manager: &AgentManager, sid: &str, want: SessionState) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if manager.get_session_detail(sid).unwrap().summary.state == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("session never reached {want:?}");
+    }
+
+    #[test]
+    fn cancel_prompt_stops_acp_and_codex_turns() {
+        let repo = repo_root();
+        // Antigravity (ACP): session/cancel.
+        let manager = Arc::new(AgentManager::new());
+        let args = vec![
+            fake_agent_script().to_string_lossy().to_string(),
+            "--mode".to_string(),
+            "cancellable".to_string(),
+        ];
+        let acp = manager
+            .start_acp_with_program(
+                Provider::Antigravity,
+                &resolve_node(),
+                &args,
+                &repo,
+                |_| {},
+                |_| {},
+            )
+            .expect("acp session");
+        // Codex: turn/interrupt.
+        let codex_args = vec![
+            repo.join("fixtures/fake-agents/fake_codex_app_server.mjs")
+                .to_string_lossy()
+                .to_string(),
+            "--mode".to_string(),
+            "slow".to_string(),
+        ];
+        let codex = manager
+            .start_codex_inner(
+                &resolve_node(),
+                &codex_args,
+                &repo,
+                &[],
+                None,
+                |_| {},
+                |_| {},
+            )
+            .expect("codex session");
+        assert_eq!(codex.state, SessionState::Ready);
+
+        for sid in [acp.id.clone(), codex.id.clone()] {
+            let mgr = Arc::clone(&manager);
+            let s2 = sid.clone();
+            let handle = std::thread::spawn(move || mgr.send_prompt(&s2, "long task"));
+            wait_for_state(&manager, &sid, SessionState::Running);
+            std::thread::sleep(Duration::from_millis(200));
+            manager.cancel_prompt(&sid).expect("cancel");
+            let res = handle
+                .join()
+                .unwrap()
+                .expect("cancelled prompt is not an error");
+            assert_eq!(res.result["stopReason"], "cancelled", "{sid}");
+            assert_eq!(res.state, SessionState::Ready);
+            let detail = manager.get_session_detail(&sid).unwrap();
+            assert!(detail.summary.last_error.is_none());
+            assert!(detail
+                .events
+                .iter()
+                .any(|e| e.method == TURN_STOPPED_METHOD));
+        }
+        // Cancelling an idle session is a no-op.
+        assert_eq!(
+            manager.cancel_prompt(&acp.id).unwrap().state,
+            SessionState::Ready
+        );
+        manager.shutdown_all();
     }
 
     #[test]

@@ -51,6 +51,14 @@ import { claudeContextTokens } from '../../utils/claudeUsage';
 import { CODEX_RATE_LIMITS_METHOD, CODEX_USAGE_METHOD, codexUsage } from '../../utils/codexUsage';
 import { asOfLabel, loadLimits, saveLimits, type CachedLimits } from '../../utils/limitsCache';
 import {
+  CODEX_MODELS_METHOD,
+  codexEffortsFor,
+  codexModelsFromEvents,
+  loadCodexModels,
+  saveCodexModels,
+  type CodexModel,
+} from '../../utils/codexModels';
+import {
   computeTurnTelemetry,
   formatElapsed,
   formatTokenCount,
@@ -77,7 +85,7 @@ interface ChatTimelineItem {
   text: string;
   title?: string;
   status?: string;
-  noticeTone?: 'warn' | 'compact';
+  noticeTone?: 'warn' | 'compact' | 'stopped';
   raw?: unknown;
   attachments?: PromptAttachment[];
   diffs?: ToolDiff[];
@@ -89,6 +97,7 @@ const workspace = useWorkspaceStore();
 
 /** Emitted by the backend when a restored agent could not reopen its context. */
 const CONTEXT_RESET_METHOD = 'nostd/context-reset';
+const TURN_STOPPED_METHOD = 'nostd/turn-stopped';
 
 /** Events since the agent's current context began (after the last reset marker). */
 function eventsInCurrentContext(events: AgentEvent[]): AgentEvent[] {
@@ -179,9 +188,10 @@ async function reviewChangesCard(entries: ChangesEntry[]): Promise<void> {
   }
 }
 
+/** Stops the running reply in place; the conversation and its context stay. */
 async function onInterruptActiveSession(): Promise<void> {
   if (!agents.activeSession) return;
-  await agents.restartSession(agents.activeSession.id);
+  await agents.stopPrompt(agents.activeSession.id);
 }
 
 function openExplorerToAttachContext(): void {
@@ -609,7 +619,8 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
       ev.method === 'acp/models' ||
       ev.method === 'acp/usage' ||
       ev.method === CODEX_USAGE_METHOD ||
-      ev.method === CODEX_RATE_LIMITS_METHOD
+      ev.method === CODEX_RATE_LIMITS_METHOD ||
+      ev.method === CODEX_MODELS_METHOD
     ) {
       continue;
     }
@@ -620,6 +631,15 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
         kind: 'notice',
         noticeTone: 'warn',
         text: typeof reason === 'string' ? reason : 'The agent started a fresh context.',
+      });
+      continue;
+    }
+    if (ev.method === TURN_STOPPED_METHOD) {
+      items.push({
+        id: `stopped-${ev.sequence}`,
+        kind: 'notice',
+        noticeTone: 'stopped',
+        text: 'Stopped by you',
       });
       continue;
     }
@@ -1280,6 +1300,25 @@ const aiOptionItems = computed<AiOptionItem[]>(() => {
       { id: 'claude:fable', provider: 'claude-terminal', model: 'fable', label: 'Claude · Fable', group: 'Claude Code' },
     ];
   }
+  if (active === 'codex') {
+    const defaultModel = codexModels.value.find((m) => m.isDefault);
+    return [
+      {
+        id: 'codex:default',
+        provider: 'codex',
+        model: 'default',
+        label: defaultModel ? `Codex · Default (${defaultModel.displayName})` : 'Codex · Default',
+        group: 'Codex',
+      },
+      ...codexModels.value.map((m) => ({
+        id: `codex:${m.id}`,
+        provider: 'codex' as const,
+        model: m.id,
+        label: `Codex · ${m.displayName}`,
+        group: 'Codex',
+      })),
+    ];
+  }
   if (active === 'antigravity') {
     return acpAvailableModels.value.map((m) => ({
       id: `antigravity:${m.modelId}`,
@@ -1292,7 +1331,38 @@ const aiOptionItems = computed<AiOptionItem[]>(() => {
   return [];
 });
 
+/** Models Codex offers: the active session's list, else the last one seen. */
+const cachedCodexModels = ref<CodexModel[]>(loadCodexModels());
+const codexModels = computed<CodexModel[]>(() => {
+  if (activeChatProvider.value?.provider !== 'codex') return cachedCodexModels.value;
+  return codexModelsFromEvents(agents.activeDetail?.events ?? []) ?? cachedCodexModels.value;
+});
+// Compare by content: the list is re-parsed on every event poll.
+watch(
+  () => JSON.stringify(codexModels.value),
+  () => {
+    const models = codexModels.value;
+    if (models.length > 0 && JSON.stringify(cachedCodexModels.value) !== JSON.stringify(models)) {
+      saveCodexModels(models);
+      cachedCodexModels.value = models;
+    }
+  },
+);
+
+/** Effort choices for the picked Codex model (empty = no effort selector). */
+const codexEffortOptions = computed(() => codexEffortsFor(codexModels.value, agents.codexModel));
+
 const currentAiOptionLabel = computed(() => {
+  if (activeChatProvider.value?.provider === 'codex') {
+    const picked =
+      agents.codexModel === 'default'
+        ? codexModels.value.find((m) => m.isDefault)
+        : codexModels.value.find((m) => m.id === agents.codexModel);
+    if (agents.codexModel === 'default') {
+      return picked ? `Codex · Default (${picked.displayName})` : 'Codex · Default';
+    }
+    return `Codex · ${picked?.displayName ?? agents.codexModel}`;
+  }
   if (activeChatProvider.value?.provider === 'antigravity') {
     const picked = acpAvailableModels.value.find((m) => m.modelId === agents.antigravityModel);
     return picked ? picked.name : 'Antigravity (ACP)';
@@ -1310,6 +1380,12 @@ async function chooseAiOption(item: AiOptionItem): Promise<void> {
   }
   if (item.provider === 'claude-terminal') {
     agents.claudeModel = item.model;
+  } else if (item.provider === 'codex') {
+    agents.codexModel = item.model;
+    // Keep the effort only if the new model supports it.
+    if (!codexEffortsFor(codexModels.value, item.model).includes(agents.codexEffort)) {
+      agents.codexEffort = 'default';
+    }
   } else if (item.provider === 'antigravity') {
     agents.antigravityModel = item.model;
     if (agents.activeSession && agents.activeSession.provider === 'antigravity') {
@@ -1616,7 +1692,7 @@ const inspectorContextSummary = computed<{
       usedLabel: formatTokens(u.contextTokens),
       windowLabel: u.contextWindow ? `${formatTokens(u.contextWindow)} tokens` : 'tokens',
       hasWindow: u.contextWindow !== null,
-      model: currentAiOptionLabel.value === 'Select AI' ? 'Codex default' : currentAiOptionLabel.value,
+      model: currentAiOptionLabel.value,
       metrics: [
         { label: 'Input', value: formatTokens(u.inputTokens) },
         { label: 'Output', value: formatTokens(u.outputTokens) },
@@ -2432,6 +2508,7 @@ async function openChangeDiffInSplit(
             :current-approval-mode="currentApprovalMode"
             :ai-option-items="aiOptionItems"
             :current-ai-option-label="currentAiOptionLabel"
+            :codex-effort-options="codexEffortOptions"
             :slash-command-pool="slashCommandPool"
             :session-state="agents.activeSession?.state ?? null"
             :has-pending-approval="sessionPermissions.length > 0"
@@ -3344,7 +3421,8 @@ async function openChangeDiffInSplit(
   color: var(--warn);
 }
 
-.context-notice.compact .context-notice-text {
+.context-notice.compact .context-notice-text,
+.context-notice.stopped .context-notice-text {
   display: inline-flex;
   align-items: center;
   gap: 6px;

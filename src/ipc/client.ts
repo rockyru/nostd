@@ -545,6 +545,11 @@ export async function agentSendPrompt(
   });
 }
 
+/** Stops the session's running prompt; the pending send resolves as cancelled. */
+export async function agentCancelPrompt(sessionId: string): Promise<AgentSessionSummary> {
+  return invoke<AgentSessionSummary>('agent_cancel_prompt', { sessionId });
+}
+
 export async function agentRespondPermission(
   sessionId: string,
   requestId: unknown,

@@ -44,6 +44,8 @@ const props = defineProps<{
   sessionState?: AgentSessionState | null;
   hasPendingApproval?: boolean;
   statusLabel?: string;
+  /** Reasoning efforts the picked Codex model supports (empty = hide selector). */
+  codexEffortOptions?: string[];
 }>();
 
 const emit = defineEmits<{
@@ -380,6 +382,10 @@ const executionStatus = computed<{
   return { visible: false, tone: 'idle', label: 'Ready' };
 });
 
+const isStopping = computed(
+  () => Boolean(agents.activeSessionId && agents.stoppingSessionIds.includes(agents.activeSessionId)),
+);
+
 function onComposerEscape(): void {
   if (showSlashMenu.value) {
     showSlashMenu.value = false;
@@ -421,7 +427,28 @@ defineExpose({ setDraftAndFocus });
     <div v-if="queuedPrompts.length > 0" class="queued-list">
       <div v-for="(q, idx) in queuedPrompts" :key="q.id" class="queued-item">
         <span class="queued-badge">{{ idx === 0 ? 'Next' : `Queued #${idx + 1}` }}</span>
-        <span class="queued-text">{{ q.text }}</span>
+        <div class="queued-body">
+          <span class="queued-text">{{ q.text }}</span>
+          <div v-if="q.attachments.length > 0" class="queued-attachments">
+            <button
+              v-for="(att, aIdx) in q.attachments"
+              :key="aIdx"
+              type="button"
+              class="file-chip file-chip-view queued-att"
+              :title="`View ${att.name}`"
+              @click="emit('view-attachment', att)"
+            >
+              <img
+                v-if="isImageAttachment(att)"
+                class="file-chip-thumb"
+                :src="attachmentSrc(att)"
+                :alt="att.name"
+              />
+              <span v-else class="file-chip-badge">PDF</span>
+              <span class="file-chip-label">{{ att.name }}</span>
+            </button>
+          </div>
+        </div>
         <button
           type="button"
           class="queued-remove"
@@ -772,7 +799,9 @@ defineExpose({ setDraftAndFocus });
                       activeChatProvider?.provider === item.provider &&
                       (item.provider === 'claude-terminal'
                         ? agents.claudeModel === item.model
-                        : agents.antigravityModel === item.model),
+                        : item.provider === 'codex'
+                          ? agents.codexModel === item.model
+                          : agents.antigravityModel === item.model),
                   }"
                   @click="selectAiOption(item)"
                 >
@@ -802,6 +831,20 @@ defineExpose({ setDraftAndFocus });
             <option value="xhigh">XHigh</option>
             <option value="max">Max</option>
           </select>
+          <select
+            v-else-if="
+              activeChatProvider?.provider === 'codex' && (codexEffortOptions?.length ?? 0) > 0
+            "
+            v-model="agents.codexEffort"
+            class="composer-select"
+            title="Codex reasoning effort"
+            aria-label="Codex reasoning effort"
+          >
+            <option value="default">Effort: Default</option>
+            <option v-for="e in codexEffortOptions" :key="e" :value="e">
+              {{ e.charAt(0).toUpperCase() + e.slice(1) }}
+            </option>
+          </select>
           <span v-else-if="aiOptionItems.length === 0" class="mono-muted">
             No provider
           </span>
@@ -809,8 +852,9 @@ defineExpose({ setDraftAndFocus });
             v-if="agents.loading"
             type="button"
             class="btn stop-btn"
-            title="Interrupt agent (Esc)"
-            aria-label="Interrupt agent"
+            :disabled="isStopping"
+            :title="isStopping ? 'Stopping…' : 'Stop the reply (Esc). The conversation is kept.'"
+            :aria-label="isStopping ? 'Stopping' : 'Stop reply'"
             @click="emit('interrupt')"
           >
             <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
@@ -843,7 +887,7 @@ defineExpose({ setDraftAndFocus });
         <span>⌘↵ Allow once · ⇧⌘↵ Always allow</span>
       </template>
       <template v-else-if="agents.loading">
-        <span>↵ Queue message · Esc Interrupt agent</span>
+        <span>↵ Queue message · Esc Stop reply</span>
       </template>
       <template v-else>
         <span>↵ Send · ⇧↵ New line · / Commands</span>
@@ -981,6 +1025,31 @@ defineExpose({ setDraftAndFocus });
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.queued-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.queued-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.queued-att {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.queued-att:hover {
+  color: var(--text-primary);
 }
 
 .queued-text {

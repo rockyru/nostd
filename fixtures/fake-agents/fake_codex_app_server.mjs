@@ -9,6 +9,8 @@ const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
 
 let nextServerId = 1000;
 const waiting = new Map();
+let pendingInterrupt = null;
+let lastTurnParams = {};
 
 function serverRequest(method, params) {
   const id = nextServerId++;
@@ -19,6 +21,13 @@ function serverRequest(method, params) {
 async function runTurn(threadId) {
   const turn = { id: 'turn-1', items: [], status: 'inProgress' };
   send({ method: 'turn/started', params: { threadId, turn } });
+  if (mode === 'slow') {
+    // Streams one delta, then waits for turn/interrupt.
+    send({ method: 'item/agentMessage/delta', params: { threadId, turnId: turn.id, itemId: 'msg-1', delta: 'Working' } });
+    pendingInterrupt = () =>
+      send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'interrupted' } } });
+    return;
+  }
   if (mode === 'usage-limit') {
     const error = { message: 'You have hit your usage limit', codexErrorInfo: 'usageLimitExceeded' };
     send({ method: 'error', params: { threadId, turnId: turn.id, willRetry: false, error } });
@@ -39,12 +48,13 @@ async function runTurn(threadId) {
     method: 'item/completed',
     params: { threadId, turnId: turn.id, item: { ...cmd, status: decision === 'accept' ? 'completed' : 'declined' } },
   });
-  for (const delta of ['Hello! ', `decision=${decision}`]) {
+  const opts = `model=${lastTurnParams.model ?? 'default'} effort=${lastTurnParams.effort ?? 'default'}`;
+  for (const delta of ['Hello! ', `decision=${decision} `, opts]) {
     send({ method: 'item/agentMessage/delta', params: { threadId, turnId: turn.id, itemId: 'msg-1', delta } });
   }
   send({
     method: 'item/completed',
-    params: { threadId, turnId: turn.id, item: { type: 'agentMessage', id: 'msg-1', text: `Hello! decision=${decision}` } },
+    params: { threadId, turnId: turn.id, item: { type: 'agentMessage', id: 'msg-1', text: `Hello! decision=${decision} ${opts}` } },
   });
   send({
     method: 'thread/tokenUsage/updated',
@@ -105,7 +115,49 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     case 'thread/resume':
       send({ id: msg.id, result: { thread: { id: msg.params.threadId } } });
       break;
+    case 'turn/interrupt':
+      send({ id: msg.id, result: {} });
+      if (pendingInterrupt) {
+        pendingInterrupt();
+        pendingInterrupt = null;
+      }
+      break;
+    case 'model/list':
+      send({
+        id: msg.id,
+        result: {
+          data: [
+            {
+              id: 'gpt-fast',
+              model: 'gpt-fast',
+              displayName: 'GPT Fast',
+              description: 'Quick',
+              hidden: false,
+              isDefault: true,
+              defaultReasoningEffort: 'medium',
+              supportedReasoningEfforts: [
+                { reasoningEffort: 'low', description: 'Low' },
+                { reasoningEffort: 'medium', description: 'Medium' },
+                { reasoningEffort: 'high', description: 'High' },
+              ],
+            },
+            {
+              id: 'gpt-deep',
+              model: 'gpt-deep',
+              displayName: 'GPT Deep',
+              description: 'Thorough',
+              hidden: false,
+              isDefault: false,
+              defaultReasoningEffort: 'high',
+              supportedReasoningEfforts: [{ reasoningEffort: 'high', description: 'High' }],
+            },
+          ],
+          nextCursor: null,
+        },
+      });
+      break;
     case 'turn/start':
+      lastTurnParams = msg.params ?? {};
       send({ id: msg.id, result: { turn: { id: 'turn-1', items: [], status: 'inProgress' } } });
       void runTurn(msg.params.threadId);
       break;

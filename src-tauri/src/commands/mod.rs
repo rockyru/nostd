@@ -923,6 +923,19 @@ pub async fn agent_send_prompt(
     .map_err(|e| AppError::AgentError(format!("Agent prompt task failed: {e}")))?
 }
 
+/// Stops the session's running prompt. Off the main thread: stopping Claude
+/// waits for its process group to exit.
+#[tauri::command]
+pub async fn agent_cancel_prompt(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<AgentSessionSummary, AppError> {
+    let agents = Arc::clone(&state.agents);
+    tauri::async_runtime::spawn_blocking(move || agents.cancel_prompt(&session_id))
+        .await
+        .map_err(|e| AppError::AgentError(format!("Agent cancel task failed: {e}")))?
+}
+
 #[tauri::command]
 pub fn agent_respond_permission(
     state: State<'_, AppState>,
