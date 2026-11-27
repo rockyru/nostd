@@ -908,25 +908,6 @@ function reloadCachedClaudeLimits(): void {
       : null;
 }
 
-watch(
-  () => [
-    activeChatProvider.value?.provider,
-    agents.getActiveProfileId('claude-terminal'),
-    agents.activeSession?.id,
-  ],
-  reloadCachedClaudeLimits,
-  { immediate: true },
-);
-
-// Remember the latest live limits so the next Claude chat can show them first.
-watch(
-  () => (claudeLiveLimits.value ? JSON.stringify(claudeLiveLimits.value.windows) : ''),
-  (key) => {
-    const live = claudeLiveLimits.value;
-    if (!key || !live) return;
-    saveLimits('claude-terminal', agents.getActiveProfileId('claude-terminal'), live);
-  },
-);
 
 /** Subscription rate-limit windows, coloured by how close they are to the limit. */
 const subscriptionMeters = computed<SubscriptionMeter[]>(() => {
@@ -1508,6 +1489,27 @@ const claudeUsage = computed(() => {
     discoveredCommands,
   };
 });
+
+// Declared after claudeUsage: watch getters run during setup.
+watch(
+  () => [
+    activeChatProvider.value?.provider,
+    agents.getActiveProfileId('claude-terminal'),
+    agents.activeSession?.id,
+  ],
+  reloadCachedClaudeLimits,
+  { immediate: true },
+);
+
+// Remember the latest live limits so the next Claude chat can show them first.
+watch(
+  () => (claudeLiveLimits.value ? JSON.stringify(claudeLiveLimits.value.windows) : ''),
+  (key) => {
+    const live = claudeLiveLimits.value;
+    if (!key || !live) return;
+    saveLimits('claude-terminal', agents.getActiveProfileId('claude-terminal'), live);
+  },
+);
 
 const DEFAULT_AGY_COMMANDS: SlashCommandOption[] = [
   { cmd: '/compact', label: 'Antigravity: Compact conversation', native: true },
