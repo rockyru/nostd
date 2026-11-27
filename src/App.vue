@@ -27,6 +27,8 @@ import { requestConfirm } from './utils/confirm';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
 import { useAgentsStore } from './stores/agents';
+import { useReviewStore } from './stores/review';
+import { formatSeveritySummary, reviewMarkersForFile } from './utils/codeReview';
 import { useGitHubStore } from './stores/github';
 import { useOpsStore } from './stores/ops';
 import { useServersStore } from './stores/servers';
@@ -35,6 +37,17 @@ import { useWorkspaceStore, type WorkspaceMode } from './stores/workspace';
 import { isChatProvider } from './features/agents/providerInstall';
 
 const store = useWorkspaceStore();
+const reviewStore = useReviewStore();
+const activeReviewFindings = computed(() => {
+  const tab = store.activeTab;
+  if (!tab) return [];
+  const all = reviewStore.editorFindings(store.workspace?.canonicalPath ?? null);
+  const markers = reviewMarkersForFile(all, tab.relativePath);
+  return all.filter((f) => markers.some((m) => m.id === f.id));
+});
+const activeReviewMarkers = computed(() =>
+  store.activeTab ? reviewMarkersForFile(activeReviewFindings.value, store.activeTab.relativePath) : [],
+);
 const serversStore = useServersStore();
 const githubStore = useGitHubStore();
 const agentsStore = useAgentsStore();
@@ -926,7 +939,7 @@ onBeforeUnmount(() => {
               "
             >
               <div
-                v-if="store.activeTab && (store.activeTab.externalChangeDetected || store.activeTab.recoveredFromBackup || (store.diffMode && store.activeTab.diffLabel))"
+                v-if="store.activeTab && (store.activeTab.externalChangeDetected || store.activeTab.recoveredFromBackup || (store.diffMode && store.activeTab.diffLabel) || activeReviewFindings.length)"
                 class="editor-notices"
               >
                 <div v-if="store.activeTab.externalChangeDetected" class="notice-bar warn">
@@ -954,6 +967,22 @@ onBeforeUnmount(() => {
                 <div v-if="store.diffMode && store.activeTab.diffLabel" class="notice-bar info">
                   <span>Comparing {{ store.activeTab.diffLabel }}</span>
                 </div>
+                <div v-if="activeReviewFindings.length" class="notice-bar info review-findings-bar">
+                  <span>
+                    ◈ Code review: {{ formatSeveritySummary(activeReviewFindings) }} in this file.
+                    Hover the marked lines for details.
+                  </span>
+                  <button
+                    v-for="f in activeReviewFindings.slice(0, 5)"
+                    :key="f.id"
+                    type="button"
+                    class="notice-btn"
+                    :title="f.title"
+                    @click="store.openFile(store.activeTab!.relativePath, f.line ?? 1)"
+                  >
+                    L{{ f.line ?? 1 }}
+                  </button>
+                </div>
               </div>
 
               <div class="editor-area" :class="{ 'split-active': !!store.secondaryTab }">
@@ -972,6 +1001,7 @@ onBeforeUnmount(() => {
                     :diff-original-content="store.activeTab.diffOriginalContent"
                     :reveal-line="store.revealLine"
                     :reveal-seq="store.revealSeq"
+                    :review-markers="activeReviewMarkers"
                     @update:content="(val) => store.updateTabContent(store.activeTab!.relativePath, val)"
                     @save="store.saveActiveTab()"
                     @cursor="(line, col) => store.setCursorPosition(line, col)"

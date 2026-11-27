@@ -12,6 +12,7 @@ import {
 } from '../../ipc/client';
 import type { EditorTab } from '../../stores/workspace';
 import type { ThemeMode } from '../../ipc/types';
+import type { ReviewMarker } from '../../utils/codeReview';
 
 const props = defineProps<{
   tab: EditorTab;
@@ -21,6 +22,8 @@ const props = defineProps<{
   diffOriginalContent?: string | null;
   revealLine?: number | null;
   revealSeq?: number;
+  /** Open code-review findings in this file. */
+  reviewMarkers?: ReviewMarker[];
 }>();
 
 const emit = defineEmits<{
@@ -41,6 +44,47 @@ let applyingExternal = false;
 let lspDocVersion = 1;
 let lspSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let lspServerRunning = false;
+let reviewDecorations: monaco.editor.IEditorDecorationsCollection | null = null;
+
+function reviewMarkerSeverity(sev: ReviewMarker['severity']): monaco.MarkerSeverity {
+  if (sev === 'critical' || sev === 'high') return monaco.MarkerSeverity.Error;
+  if (sev === 'medium') return monaco.MarkerSeverity.Warning;
+  return monaco.MarkerSeverity.Info;
+}
+
+/** Review findings as markers (squiggle, hover, overview ruler) plus a margin stripe. */
+function applyReviewMarkers(): void {
+  const editor = props.diffMode ? diffEditor.value?.getModifiedEditor() : codeEditor.value;
+  const model = props.diffMode ? modifiedModel.value : codeModel.value;
+  if (!editor || !model) return;
+  const markers = (props.reviewMarkers ?? []).map((m) => {
+    const line = Math.min(Math.max(1, m.line), model.getLineCount());
+    return { m, line };
+  });
+  monaco.editor.setModelMarkers(
+    model,
+    'nostd-review',
+    markers.map(({ m, line }) => ({
+      startLineNumber: line,
+      startColumn: model.getLineFirstNonWhitespaceColumn(line) || 1,
+      endLineNumber: line,
+      endColumn: model.getLineMaxColumn(line),
+      message: m.message,
+      severity: reviewMarkerSeverity(m.severity),
+      source: 'nostd review',
+    })),
+  );
+  reviewDecorations?.clear();
+  reviewDecorations = editor.createDecorationsCollection(
+    markers.map(({ m, line }) => ({
+      range: new monaco.Range(line, 1, line, 1),
+      options: {
+        isWholeLine: true,
+        linesDecorationsClassName: `nostd-review-line nostd-review-${m.severity}`,
+      },
+    })),
+  );
+}
 
 function lspServerForLanguage(lang: string): string | null {
   switch (lang) {
@@ -116,6 +160,7 @@ function destroyEditors(): void {
     lspSyncTimer = null;
   }
   lspServerRunning = false;
+  reviewDecorations = null;
   disposeListeners();
 
   if (codeEditor.value) {
@@ -194,6 +239,7 @@ function mountEditor(): void {
     modifiedModel.value = mod;
     diffEditor.value = diff;
     applyReveal(props.revealLine);
+    applyReviewMarkers();
     return;
   }
 
@@ -352,6 +398,7 @@ function mountEditor(): void {
   codeModel.value = model;
   codeEditor.value = editor;
   applyReveal(props.revealLine);
+  applyReviewMarkers();
   void syncLspDiagnostics(true);
 }
 
@@ -410,6 +457,11 @@ watch(
   },
 );
 
+watch(
+  () => JSON.stringify(props.reviewMarkers ?? []),
+  () => applyReviewMarkers(),
+);
+
 onBeforeUnmount(() => {
   destroyEditors();
 });
@@ -418,6 +470,26 @@ onBeforeUnmount(() => {
 <template>
   <div ref="containerEl" class="monaco-host" />
 </template>
+
+<style>
+/* Margin stripe for review findings (Monaco renders outside scoped styles). */
+.nostd-review-line {
+  margin-left: 3px;
+  width: 3px !important;
+  border-radius: 2px;
+}
+.nostd-review-critical,
+.nostd-review-high {
+  background: var(--status-failed, #e5484d);
+}
+.nostd-review-medium {
+  background: var(--status-awaiting, #f5a524);
+}
+.nostd-review-low,
+.nostd-review-info {
+  background: var(--accent, #3b82f6);
+}
+</style>
 
 <style scoped>
 .monaco-host {

@@ -12,6 +12,15 @@ export function ensureMonacoWorkers(): void {
   }
   workersConfigured = true;
 
+  // Monaco rejects pending hover/code-action requests with a "Canceled" error
+  // when an editor is disposed (e.g. switching tabs). That is expected noise.
+  if (typeof window !== 'undefined') {
+    window.addEventListener('unhandledrejection', (ev) => {
+      const reason = ev.reason as { name?: string; message?: string } | null;
+      if (reason && reason.name === 'Canceled' && reason.message === 'Canceled') ev.preventDefault();
+    });
+  }
+
   (
     self as unknown as {
       MonacoEnvironment?: {

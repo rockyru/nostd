@@ -118,3 +118,24 @@ describe('resolveReviewer', () => {
     ).toEqual({ provider: 'claude-terminal', model: null });
   });
 });
+
+describe('reviewMarkersForFile', () => {
+  it('matches normalised paths and builds hover text', async () => {
+    const { reviewMarkersForFile } = await import('../utils/codeReview');
+    const base = { category: 'quality', detail: 'Why', suggestion: 'Do X' };
+    const markers = reviewMarkersForFile(
+      [
+        { ...base, id: 'a', severity: 'high', title: 'A', file: './src/a.ts', line: 4 },
+        { ...base, id: 'b', severity: 'low', title: 'B', file: 'src\\a.ts', line: null },
+        { ...base, id: 'c', severity: 'low', title: 'C', file: 'src/b.ts', line: 1 },
+        { ...base, id: 'd', severity: 'low', title: 'D', file: null, line: 1 },
+      ] as never,
+      'src/a.ts',
+    );
+    expect(markers.map((m) => [m.id, m.line])).toEqual([
+      ['a', 4],
+      ['b', 1],
+    ]);
+    expect(markers[0].message).toBe('nostd review · high: A\n\nWhy\n\nSuggested fix: Do X');
+  });
+});

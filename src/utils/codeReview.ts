@@ -180,3 +180,31 @@ export const BILLING_NOTES: Record<AgentBillingMode, string> = {
 export function reviewStrategyKey(workflow: AgentWorkflowConfig): string {
   return workflow.enabled ? workflow.profile : 'manual';
 }
+
+/** A review finding placed on a line of the open file (Editor margin + hover). */
+export interface ReviewMarker {
+  id: string;
+  line: number;
+  severity: ReviewSeverity;
+  message: string;
+}
+
+/** Normalises "./src/a.ts" and "src\\a.ts" to "src/a.ts" for path comparison. */
+export function normalizeReviewPath(p: string): string {
+  return p.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+}
+
+export function reviewMarkersForFile(
+  findings: readonly ReviewFinding[],
+  relativePath: string,
+): ReviewMarker[] {
+  const target = normalizeReviewPath(relativePath);
+  return findings
+    .filter((f) => f.file && normalizeReviewPath(f.file) === target)
+    .map((f) => {
+      const parts = [`nostd review · ${f.severity}: ${f.title}`];
+      if (f.detail) parts.push(f.detail);
+      if (f.suggestion) parts.push(`Suggested fix: ${f.suggestion}`);
+      return { id: f.id, line: Math.max(1, f.line ?? 1), severity: f.severity, message: parts.join('\n\n') };
+    });
+}
