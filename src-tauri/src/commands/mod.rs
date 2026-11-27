@@ -56,9 +56,9 @@ use crate::ssh::remote_edit::{check_remote_reconnect_conflict, RemoteReconnectCh
 use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
     AgentConversationInput, AgentConversationSummary, AppSettings, DeploymentActionInput,
-    DeploymentRecord, InfraAuditInput, InfraAuditRecord, PersistedTab, RepositoryBinding,
-    ServerProfile, ServerProfileInput, StorageService, WorkspaceGroup, WorkspaceGroupRepoUpdate,
-    WorkspaceRecord, WorkspaceSessionState,
+    DeploymentRecord, InfraAuditInput, InfraAuditRecord, Orchestration, OrchestrationRepoStatus,
+    PersistedTab, RepositoryBinding, ServerProfile, ServerProfileInput, StorageService,
+    WorkspaceGroup, WorkspaceGroupRepoUpdate, WorkspaceRecord, WorkspaceSessionState,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::dependency_graph::DependencyOrder;
@@ -277,6 +277,66 @@ pub fn workspace_group_dependency_order(
     group_id: String,
 ) -> Result<DependencyOrder, AppError> {
     state.storage.workspace_group_dependency_order(&group_id)
+}
+
+/// Records a cross-repository task (W8): one entry per selected repository of
+/// the workspace, layered in dependency order. The task text is redacted.
+#[tauri::command]
+pub fn workspace_orchestration_create(
+    state: State<'_, AppState>,
+    group_id: String,
+    task: String,
+    provider: Provider,
+    profile_id: Option<String>,
+    repo_ids: Vec<String>,
+) -> Result<Orchestration, AppError> {
+    state
+        .storage
+        .create_orchestration(&group_id, &task, provider, profile_id.as_deref(), &repo_ids)
+}
+
+#[tauri::command]
+pub fn workspace_orchestration_list(
+    state: State<'_, AppState>,
+    group_id: String,
+) -> Result<Vec<Orchestration>, AppError> {
+    state.storage.list_orchestrations(&group_id)
+}
+
+#[tauri::command]
+pub fn workspace_orchestration_update_repo(
+    state: State<'_, AppState>,
+    orchestration_id: String,
+    repo_id: String,
+    status: OrchestrationRepoStatus,
+    session_id: Option<String>,
+) -> Result<Orchestration, AppError> {
+    state.storage.update_orchestration_repo(
+        &orchestration_id,
+        &repo_id,
+        status,
+        session_id.as_deref(),
+    )
+}
+
+/// "Continue anyway": lets `layer` start before earlier layers finished.
+#[tauri::command]
+pub fn workspace_orchestration_release_layer(
+    state: State<'_, AppState>,
+    orchestration_id: String,
+    layer: u32,
+) -> Result<Orchestration, AppError> {
+    state
+        .storage
+        .release_orchestration_layer(&orchestration_id, layer)
+}
+
+#[tauri::command]
+pub fn workspace_orchestration_delete(
+    state: State<'_, AppState>,
+    orchestration_id: String,
+) -> Result<(), AppError> {
+    state.storage.delete_orchestration(&orchestration_id)
 }
 
 /// Marks the workspace as current and, optionally, which repository is active.

@@ -5,6 +5,7 @@ import { resolveSessionStatus, type SessionStatus } from '../../utils/sessionSta
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import RepoScopePicker from '../../components/RepoScopePicker.vue';
+import WorkspaceTaskPanel from './WorkspaceTaskPanel.vue';
 import { repoForPath } from '../../utils/repoScope';
 import { isChatProvider, providerShortLabel } from './providerInstall';
 import ProviderIcon from '../../components/ProviderIcon.vue';
@@ -278,6 +279,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
         <span>Start new sessions in their own Git worktree</span>
       </label>
       <RepoScopePicker class="new-session-repo-scope" />
+      <WorkspaceTaskPanel />
 
       <details class="providers-drawer">
         <summary class="providers-summary">

@@ -736,6 +736,8 @@ Each repository of a workspace stores `role`, `defaultBranch` and `dependsOn` (i
 
 A workspace orchestrator plans a cross-repository task, delegates one agent per repository (each in its own worktree, W6), runs per-repository validation, then a cross-repository integration and review step, and finally opens coordinated pull requests. It must understand repository dependencies (W7), API contracts, shared types and implementation order. Delegation only uses provider-supported capabilities; every agent keeps the existing approval model (no auto-approve, no silent API fallback), and publishing PRs still needs explicit human approval per repository.
 
+W8 slice (implemented): a "Workspace task" in Agents mode takes one task, the repositories to involve and a provider/profile, shows the plan as dependency steps, and only on explicit confirm starts one isolated-worktree session per repository with a preamble (repository, role, dependencies, dependents). A step starts when every session of earlier steps has finished its turn, or when the user chooses "Continue anyway"; a failure holds later steps. Orchestrations (redacted task, provider, profile, per-repository layer/status/session id, released step) persist in SQLite (migration v10) and are removed with their workspace. Per-repository validation, the integration/review step and coordinated PRs remain for W9/W11.
+
 ### Roadmap
 
 | Phase | Ticket | Scope | Priority |
