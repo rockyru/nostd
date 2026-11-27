@@ -1272,7 +1272,13 @@ pub fn agent_save_conversation(
     if !prompts.is_array() {
         return Err(AppError::AgentError("prompts must be an array".into()));
     }
-    let workspace_path = workspace_key(&state)?;
+    // File the conversation under the repository it ran in (any repository of
+    // the workspace, or the one a linked worktree belongs to).
+    let roots = agent_repo_roots(&state)?;
+    let workspace_path = match agent_root_for(&roots, std::path::Path::new(&snapshot.workdir))? {
+        Some(root) => root.to_string_lossy().to_string(),
+        None => workspace_key(&state)?,
+    };
     let provider = provider_key(snapshot.provider)?;
     // Transcripts can contain tool output; never persist secrets (AGENTS.md).
     // Only the display copy is redacted; the agent's own context is unaffected.
@@ -1306,8 +1312,32 @@ pub fn agent_save_conversation(
 pub fn agent_list_conversations(
     state: State<'_, AppState>,
 ) -> Result<Vec<AgentConversationSummary>, AppError> {
-    let workspace_path = workspace_key(&state)?;
-    state.storage.list_agent_conversations(&workspace_path)
+    let paths: Vec<String> = conversation_repo_roots(&state)?
+        .iter()
+        .map(|r| r.to_string_lossy().to_string())
+        .collect();
+    state.storage.list_agent_conversations_in(&paths)
+}
+
+/// The focused repository plus the other repositories of every workspace
+/// that contains it: saved conversations from any of them are listed and resumable.
+fn conversation_repo_roots(state: &AppState) -> Result<Vec<PathBuf>, AppError> {
+    let current = state.workspace.current_root()?;
+    let mut roots = vec![current.clone()];
+    let current_str = current.to_string_lossy().to_string();
+    for group in state.storage.list_workspace_groups()? {
+        if !group.repos.iter().any(|r| r.canonical_path == current_str) {
+            continue;
+        }
+        for repo in group.repos {
+            if let Ok(root) = grouped_repo_root(state, &repo.workspace_id) {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+        }
+    }
+    Ok(roots)
 }
 
 #[tauri::command]
@@ -1326,16 +1356,16 @@ pub async fn agent_resume_conversation(
     state: State<'_, AppState>,
     conversation_id: String,
 ) -> Result<ResumedConversation, AppError> {
-    let cwd = state.workspace.current_root()?;
     let record = state
         .storage
         .get_agent_conversation(&conversation_id)?
         .ok_or_else(|| AppError::NotFound("Saved conversation not found".into()))?;
-    if record.workspace_path != cwd.to_string_lossy() {
-        return Err(AppError::AgentError(
-            "Saved conversation belongs to a different workspace".into(),
-        ));
-    }
+    let cwd = conversation_repo_roots(&state)?
+        .into_iter()
+        .find(|root| root.to_string_lossy() == record.workspace_path.as_str())
+        .ok_or_else(|| {
+            AppError::AgentError("Saved conversation belongs to a different workspace".into())
+        })?;
     let provider: Provider =
         serde_json::from_value(serde_json::Value::String(record.summary.provider.clone()))
             .map_err(|_| {

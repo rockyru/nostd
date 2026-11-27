@@ -423,17 +423,28 @@ impl StorageService {
         &self,
         workspace_path: &str,
     ) -> Result<Vec<AgentConversationSummary>, AppError> {
+        self.list_agent_conversations_in(&[workspace_path.to_string()])
+    }
+
+    /// Saved conversations of any of `workspace_paths` (repositories), newest first.
+    pub fn list_agent_conversations_in(
+        &self,
+        workspace_paths: &[String],
+    ) -> Result<Vec<AgentConversationSummary>, AppError> {
+        if workspace_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; workspace_paths.len()].join(", ");
+        let sql = format!(
+            "SELECT id, provider, profile_id, title, created_at_ms, updated_at_ms
+             FROM agent_conversations
+             WHERE workspace_path IN ({placeholders})
+             ORDER BY updated_at_ms DESC, rowid DESC"
+        );
         let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, provider, profile_id, title, created_at_ms, updated_at_ms
-                 FROM agent_conversations
-                 WHERE workspace_path = ?1
-                 ORDER BY updated_at_ms DESC, rowid DESC",
-            )
-            .map_err(map_sqlite_err)?;
+        let mut stmt = conn.prepare(&sql).map_err(map_sqlite_err)?;
         let rows = stmt
-            .query_map(params![workspace_path], |row| {
+            .query_map(rusqlite::params_from_iter(workspace_paths.iter()), |row| {
                 Ok(AgentConversationSummary {
                     id: row.get(0)?,
                     provider: row.get(1)?,
@@ -2472,6 +2483,13 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "First renamed");
         assert!(svc.list_agent_conversations("/other").unwrap().is_empty());
+        assert_eq!(
+            svc.list_agent_conversations_in(&["/other".into(), "/w".into()])
+                .unwrap()
+                .len(),
+            list.len()
+        );
+        assert!(svc.list_agent_conversations_in(&[]).unwrap().is_empty());
 
         let rec = svc.get_agent_conversation("a").unwrap().expect("record");
         assert_eq!(rec.workspace_path, "/w");
