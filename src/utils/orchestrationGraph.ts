@@ -19,6 +19,22 @@ export interface OrchestrationStageNode {
   statusLabel: string;
 }
 
+/** A delegation the provider actually reported (not inferred from stages). */
+export interface OrchestrationSubagent {
+  id: string;
+  title: string;
+  status: OrchestrationStageStatus | 'failed';
+  statusLabel: string;
+}
+
+export interface OrchestrationActivity {
+  running: number;
+  completed: number;
+  queued: number;
+  /** True when the current turn has any observed activity. */
+  active: boolean;
+}
+
 export interface OrchestrationSnapshot {
   modeLabel: string;
   strategyLabel: string;
@@ -27,6 +43,8 @@ export interface OrchestrationSnapshot {
   orchestratorSubtitle: string;
   stages: OrchestrationStageNode[];
   subagentsCount: number;
+  subagents: OrchestrationSubagent[];
+  activity: OrchestrationActivity;
   completedCount: number;
   totalStages: number;
   executionTime: string;
@@ -70,6 +88,33 @@ function statusDisplayLabel(status: OrchestrationStageStatus): string {
   }
 }
 
+const FAILED = new Set(['failed', 'error', 'errored', 'cancelled', 'canceled']);
+
+function toSubagent(item: OrchestrationTimelineItem, running: boolean): OrchestrationSubagent {
+  const raw = (item.status ?? '').toLowerCase();
+  const status: OrchestrationSubagent['status'] = running
+    ? 'running'
+    : FAILED.has(raw)
+      ? 'failed'
+      : 'completed';
+  const title = (item.title ?? '').trim() || 'Delegated task';
+  return {
+    id: item.id,
+    title,
+    status,
+    statusLabel: status === 'failed' ? 'Failed' : statusDisplayLabel(status),
+  };
+}
+
+/** "1 running · 1 completed · 1 queued" — omits zero buckets except when everything is zero. */
+export function formatActivitySummary(activity: OrchestrationActivity): string {
+  const parts: string[] = [];
+  if (activity.running) parts.push(`${activity.running} running`);
+  if (activity.completed) parts.push(`${activity.completed} completed`);
+  if (activity.queued) parts.push(`${activity.queued} queued`);
+  return parts.join(' · ') || 'Idle';
+}
+
 export function computeOrchestrationSnapshot(input: {
   items: readonly OrchestrationTimelineItem[];
   workflow: AgentWorkflowConfig;
@@ -97,7 +142,7 @@ export function computeOrchestrationSnapshot(input: {
   let hasValidation = false;
   let validationRunning = false;
   let hasAssistant = false;
-  let explicitSubagents = 0;
+  const subagents: OrchestrationSubagent[] = [];
 
   for (const item of turnItems) {
     if (item.kind === 'thought') {
@@ -112,7 +157,7 @@ export function computeOrchestrationSnapshot(input: {
 
     const running = input.isLoading && isRunningStatus(item.status);
     if (isDelegationToolStep(item)) {
-      explicitSubagents += 1;
+      subagents.push(toSubagent(item, running));
       hasThoughtOrRead = true;
       if (running) readRunning = true;
     }
@@ -192,7 +237,13 @@ export function computeOrchestrationSnapshot(input: {
 
   const completedCount = stages.filter((s) => s.status === 'completed').length;
   // Only report subagents the provider actually dispatched; never infer them from stage count.
-  const subagentsCount = explicitSubagents;
+  const subagentsCount = subagents.length;
+  const activity: OrchestrationActivity = {
+    running: stages.filter((s) => s.status === 'running').length,
+    completed: completedCount,
+    queued: stages.filter((s) => s.status === 'queued').length,
+    active: hasAnyTurnActivity,
+  };
 
   return {
     modeLabel: !orchestrated ? 'Manual mode' : hasAnyTurnActivity ? 'Live workflow' : 'Active policy',
@@ -204,6 +255,8 @@ export function computeOrchestrationSnapshot(input: {
       : 'Single-pass direct session',
     stages,
     subagentsCount,
+    subagents,
+    activity,
     completedCount,
     totalStages: stages.length,
     executionTime: input.elapsedLabel,

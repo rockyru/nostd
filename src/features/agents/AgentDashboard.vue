@@ -55,7 +55,7 @@ import {
   type ExecutionTimelineItem,
   type ExecutionTimelineSummary,
 } from '../../utils/executionTimeline';
-import { computeOrchestrationSnapshot } from '../../utils/orchestrationGraph';
+import { computeOrchestrationSnapshot, formatActivitySummary } from '../../utils/orchestrationGraph';
 import { resolveSessionStatus } from '../../utils/sessionStatus';
 import { claudeContextTokens } from '../../utils/claudeUsage';
 import { CODEX_RATE_LIMITS_METHOD, CODEX_USAGE_METHOD, codexUsage } from '../../utils/codexUsage';
@@ -122,6 +122,21 @@ function eventsInCurrentContext(events: AgentEvent[]): AgentEvent[] {
 }
 const showInspector = ref(true);
 const inspectorTab = ref<'context' | 'orchestration' | 'terminal'>('context');
+const ORCH_PIN_KEY = 'nostd.agents.orchestrationPinned';
+const orchestrationPinned = ref(localStorage.getItem(ORCH_PIN_KEY) === '1');
+watch(orchestrationPinned, (v) => localStorage.setItem(ORCH_PIN_KEY, v ? '1' : '0'));
+const orchestrationCanvasOpen = ref(false);
+function onCanvasKeydown(ev: KeyboardEvent): void {
+  if (ev.key === 'Escape' && orchestrationCanvasOpen.value) {
+    ev.stopPropagation();
+    orchestrationCanvasOpen.value = false;
+  }
+}
+watch(orchestrationCanvasOpen, (open) => {
+  if (open) window.addEventListener('keydown', onCanvasKeydown, true);
+  else window.removeEventListener('keydown', onCanvasKeydown, true);
+});
+onBeforeUnmount(() => window.removeEventListener('keydown', onCanvasKeydown, true));
 const inspectorWidth = ref(310);
 let inspectorResizeCleanup: (() => void) | null = null;
 
@@ -1991,6 +2006,12 @@ const orchestrationSnapshot = computed(() => {
     elapsedLabel,
   });
 });
+const orchestrationActivityLabel = computed(() =>
+  formatActivitySummary(orchestrationSnapshot.value.activity),
+);
+const orchestrationRunning = computed(
+  () => agents.loading && orchestrationSnapshot.value.activity.running > 0,
+);
 </script>
 
 <template>
@@ -2953,6 +2974,11 @@ const orchestrationSnapshot = computed(() => {
             @click="inspectorTab = 'orchestration'"
           >
             Orchestration
+            <span
+              v-if="orchestrationRunning"
+              class="insp-tab-dot"
+              aria-label="Orchestration running"
+            />
           </button>
           <button
             type="button"
@@ -2966,7 +2992,30 @@ const orchestrationSnapshot = computed(() => {
           </button>
         </div>
 
+        <div
+          v-if="inspectorTab !== 'orchestration' && orchestrationSnapshot.activity.active"
+          class="insp-orch-strip"
+        >
+          <button
+            type="button"
+            class="insp-orch-strip-btn"
+            title="Show orchestration"
+            @click="inspectorTab = 'orchestration'"
+          >
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="5.5" r="2.2" /><circle cx="5.5" cy="17.5" r="2" /><circle cx="18.5" cy="17.5" r="2" />
+              <path d="M12 7.7v3.8M5.5 11.5h13M5.5 11.5v4M18.5 11.5v4" />
+            </svg>
+            <span data-testid="orch-activity-summary">{{ orchestrationActivityLabel }}</span>
+          </button>
+        </div>
+
         <div v-show="inspectorTab === 'context'" class="insp-scroll">
+          <AgentOrchestrationView
+            v-if="orchestrationPinned"
+            :snapshot="orchestrationSnapshot"
+            @expand="orchestrationCanvasOpen = true"
+          />
           <section class="insp-section">
             <div class="insp-title">CONTEXT WINDOW</div>
             <div v-if="!inspectorContextSummary" class="insp-empty">
@@ -3242,7 +3291,14 @@ const orchestrationSnapshot = computed(() => {
         </div>
 
         <div v-show="inspectorTab === 'orchestration'" class="insp-scroll">
-          <AgentOrchestrationView :snapshot="orchestrationSnapshot" />
+          <AgentOrchestrationView
+            :snapshot="orchestrationSnapshot"
+            @expand="orchestrationCanvasOpen = true"
+          />
+          <label class="orch-pin-toggle">
+            <input v-model="orchestrationPinned" type="checkbox" />
+            Pin to Context tab
+          </label>
           <p class="orch-inspector-note">
             Active strategy: <strong>{{ orchestrationSnapshot.strategyLabel }}</strong>. Same-provider
             execution keeps subagents, reasoning effort, and context compaction within your chosen provider.
@@ -3263,6 +3319,29 @@ const orchestrationSnapshot = computed(() => {
           />
         </div>
       </aside>
+
+      <Teleport to="body">
+        <div
+          v-if="orchestrationCanvasOpen"
+          class="orch-canvas-backdrop"
+          @click.self="orchestrationCanvasOpen = false"
+        >
+          <div class="orch-canvas" role="dialog" aria-modal="true" aria-label="Orchestration canvas">
+            <button
+              type="button"
+              class="orch-canvas-close"
+              aria-label="Close orchestration canvas"
+              title="Close (Esc)"
+              @click="orchestrationCanvasOpen = false"
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </button>
+            <AgentOrchestrationView :snapshot="orchestrationSnapshot" expanded />
+          </div>
+        </div>
+      </Teleport>
     </div>
     <AttachmentViewer :attachment="viewingAttachment" @close="viewingAttachment = null" />
   </div>
@@ -5287,6 +5366,102 @@ const orchestrationSnapshot = computed(() => {
 .insp-tab.active {
   color: var(--text-primary);
   border-bottom-color: var(--accent);
+}
+
+.insp-tab {
+  position: relative;
+}
+
+.insp-tab-dot {
+  position: absolute;
+  top: 6px;
+  right: -7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-running);
+}
+
+.insp-orch-strip {
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.insp-orch-strip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.insp-orch-strip-btn svg {
+  color: var(--accent);
+}
+
+.insp-orch-strip-btn:hover {
+  color: var(--text-primary);
+}
+
+.orch-pin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.orch-canvas-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.orch-canvas {
+  position: relative;
+  width: min(880px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 24px 28px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.orch-canvas-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.orch-canvas-close:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.orch-canvas :deep(.orch-head) {
+  padding-right: 34px;
 }
 
 .insp-scroll {

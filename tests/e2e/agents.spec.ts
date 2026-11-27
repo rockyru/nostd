@@ -47,6 +47,19 @@ test.describe('agents workspace and provider picker', () => {
     await expect(orchView).toContainText('Implementation');
     await expect(orchView).toContainText('Validation');
     await expect(orchView).toContainText('Consolidated results');
+
+    // Subagents view only lists provider-reported delegations
+    await orchView.getByRole('tab', { name: /Subagents/ }).click();
+    await expect(orchView).toContainText('No subagents reported this turn');
+    await orchView.getByRole('tab', { name: 'Workflow' }).click();
+
+    // Full-screen canvas opens and closes with Escape
+    await orchView.getByRole('button', { name: 'Open orchestration canvas' }).first().click();
+    const canvas = page.getByRole('dialog', { name: 'Orchestration canvas' });
+    await expect(canvas).toBeVisible();
+    await expect(canvas).toContainText('Validation');
+    await page.keyboard.press('Escape');
+    await expect(canvas).toBeHidden();
     await page.getByRole('tab', { name: 'Context' }).click();
 
     // Send a standard prompt and verify user message + mocked reply
