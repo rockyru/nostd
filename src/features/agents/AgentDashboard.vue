@@ -4,6 +4,7 @@ import NostdLogo from '../../components/NostdLogo.vue';
 import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
 import ProviderIcon from '../../components/ProviderIcon.vue';
 import { isChatProvider } from './providerInstall';
+import { resolveTerminalTheme } from '../terminal/terminalThemes';
 import type {
   AgentApprovalMode,
   AgentEvent,
@@ -2792,7 +2793,7 @@ async function openChangeDiffInSplit(
             v-else
             :workspace-path="workspace.workspace.canonicalPath"
             :visible="inspectorTab === 'terminal'"
-            :theme="workspace.settings.theme"
+            :theme="resolveTerminalTheme(workspace.settings.terminalTheme, workspace.settings.theme)"
             :font-size="workspace.settings.terminalFontSize"
             embedded
           />

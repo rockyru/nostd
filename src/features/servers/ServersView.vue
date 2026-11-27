@@ -262,8 +262,8 @@ async function onRemoveProfile(id: string, profileName: string): Promise<void> {
   padding: 6px 14px;
   border: none;
   border-radius: 6px;
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--brand-accent);
+  color: var(--on-brand);
   font: inherit;
   font-size: 12px;
   cursor: pointer;

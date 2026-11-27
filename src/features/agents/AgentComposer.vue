@@ -1103,7 +1103,7 @@ defineExpose({ setDraftAndFocus });
 }
 
 .composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  border-color: var(--accent-border);
 }
 
 .composer-attachments {
@@ -1176,9 +1176,11 @@ defineExpose({ setDraftAndFocus });
   border-color: var(--border-strong);
 }
 
+/* Auto-allow grants unrestricted tool use: amber, not a success colour. */
 .auto-mode-select {
-  color: var(--accent);
-  border-color: var(--accent);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  background-color: color-mix(in srgb, var(--warn) 10%, var(--bg-elevated));
 }
 
 .ai-picker-wrap {
@@ -1566,8 +1568,9 @@ defineExpose({ setDraftAndFocus });
   height: 26px;
   padding: 0 10px;
   border-radius: 7px;
-  background: var(--accent-muted);
+  background: var(--brand-accent);
   border-color: transparent;
+  color: var(--on-brand);
   font-weight: 700;
 }
 

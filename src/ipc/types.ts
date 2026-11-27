@@ -33,6 +33,8 @@ export interface WorkspaceSessionState {
 }
 
 export type ThemeMode = 'dark' | 'light';
+/** Terminal colours: follow the app theme, or force dark / light. */
+export type TerminalThemeSetting = 'match' | 'dark' | 'light';
 export type SidebarPanelId = 'explorer' | 'search' | 'git' | 'github' | 'agents' | 'servers' | 'settings';
 
 export type ServerEnvironment = 'development' | 'staging' | 'production' | 'custom';
@@ -126,6 +128,7 @@ export interface AppSettings {
   showTerminal: boolean;
   sidebarPanel: SidebarPanelId;
   lastWorkspacePath: string | null;
+  terminalTheme: TerminalThemeSetting;
 }
 
 export interface DirEntry {

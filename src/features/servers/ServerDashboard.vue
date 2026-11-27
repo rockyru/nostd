@@ -515,9 +515,9 @@ async function confirmRename(): Promise<void> {
 }
 
 .mini-btn.accent {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
+  border-color: var(--brand-accent);
+  background: var(--brand-accent);
+  color: var(--on-brand);
   font-weight: 600;
 }
 

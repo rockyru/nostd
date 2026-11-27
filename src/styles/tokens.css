@@ -17,6 +17,10 @@
   --accent: #b5fa48;
   --on-accent: #0a0a0a;
   --accent-muted: rgba(181, 250, 72, 0.14);
+  --accent-border: rgba(181, 250, 72, 0.45);
+  --brand-accent: #b5fa48;
+  --on-brand: #0a0a0a;
+  --info: #7dd3fc;
   --warn: #e5b567;
   --danger: #ba1a1a;
   --ok: #22c55e;
@@ -38,38 +42,62 @@
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --bg-canvas: #fafafa;
-  --bg-sidebar: #f3f4f6;
+  /* Neutral surfaces with a slightly warm canvas; each layer is distinct. */
+  --bg-canvas: #fafaf9;
+  --bg-sidebar: #f2f3f4;
   --bg-surface: #ffffff;
-  --bg-elevated: #f4f5f6;
-  --bg-hover: #eaecef;
+  --bg-elevated: #edeef0;
+  --bg-hover: #e4e5e8;
   --bg-app: var(--bg-canvas);
   --bg-input: var(--bg-surface);
-  --border-subtle: #e5e7eb;
-  --border-strong: #d1d5db;
-  --text-primary: #101010;
-  --text-secondary: #525252;
-  --text-muted: #737373;
+  --border-subtle: #dcdddf;
+  --border-strong: #c4c5c9;
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  /* Neon lime stays for brand fills; darker green for text, icons, indicators. */
   --phosphor: #b5fa48;
-  --on-phosphor: #0a0a0a;
-  --accent: #65a30d;
+  --on-phosphor: #18181b;
+  --brand-accent: #b5fa48;
+  --on-brand: #18181b;
+  --accent: #4d7c0f;
   --on-accent: #ffffff;
-  --accent-muted: rgba(181, 250, 72, 0.24);
-  --warn: #d97706;
-  --danger: #dc2626;
-  --ok: #16a34a;
-  --status-running: #65a30d;
-  --status-ready: #9ca3af;
-  --status-awaiting: #d97706;
+  --accent-muted: #eff7e4;
+  --accent-border: #b8d68e;
+  --warn: #b45309;
+  --danger: #b91c1c;
+  --ok: #15803d;
+  --info: #0369a1;
+  --status-running: #4d7c0f;
+  --status-ready: #a1a1aa;
+  --status-awaiting: #b45309;
   --status-completed: #0f766e;
-  --status-failed: #dc2626;
+  --status-failed: #b91c1c;
   /* Darker syntax colors so code stays readable on light backgrounds. */
   --code-kw: #7c3aed;
   --code-str: #3f6212;
   --code-num: #c2410c;
   --code-com: #6b7280;
   --code-type: #1d4ed8;
-  --select-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' width='12' height='12'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%23525252' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --select-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' width='12' height='12'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%2352525b' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+/*
+ * Semantic theme tokens. Components should use these (or the --bg-*, --text-*
+ * tokens they alias) instead of hard-coded colors, so both themes adapt.
+ */
+:root {
+  --surface-canvas: var(--bg-canvas);
+  --surface-sidebar: var(--bg-sidebar);
+  --surface-card: var(--bg-surface);
+  --surface-elevated: var(--bg-elevated);
+  --border-default: var(--border-subtle);
+  --accent-foreground: var(--accent);
+  --accent-subtle: var(--accent-muted);
+  --status-success: var(--ok);
+  --status-warning: var(--warn);
+  --status-error: var(--danger);
+  --status-info: var(--info);
 }
 
 *,
