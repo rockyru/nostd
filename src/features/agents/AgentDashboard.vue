@@ -44,6 +44,7 @@ import {
   type ToolGroupSummary,
 } from '../../utils/turnSummary';
 import { resolveSessionStatus } from '../../utils/sessionStatus';
+import { claudeContextTokens } from '../../utils/claudeUsage';
 import {
   computeTurnTelemetry,
   formatElapsed,
@@ -1370,10 +1371,9 @@ const claudeUsage = computed(() => {
 
   let model = '';
   let version = '';
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let cacheReadTokens = 0;
-  let cacheCreationTokens = 0;
+  const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = claudeContextTokens(
+    usageEvents.map((e) => (e.payload ?? {}) as Record<string, unknown>),
+  );
   let contextWindow = 0;
   let fiveHourPct: number | null = null;
   let sevenDayPct: number | null = null;
@@ -1395,13 +1395,6 @@ const claudeUsage = computed(() => {
       }
     }
 
-    const u = p.usage as Record<string, unknown> | undefined;
-    if (u && typeof u === 'object') {
-      inputTokens = Number(u.input_tokens ?? inputTokens);
-      outputTokens = Number(u.output_tokens ?? outputTokens);
-      cacheReadTokens = Number(u.cache_read_input_tokens ?? cacheReadTokens);
-      cacheCreationTokens = Number(u.cache_creation_input_tokens ?? cacheCreationTokens);
-    }
 
     const mu = p.modelUsage as Record<string, Record<string, unknown>> | undefined;
     if (mu && typeof mu === 'object') {
