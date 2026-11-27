@@ -464,7 +464,18 @@ export const useAgentsStore = defineStore('agents', () => {
 
   async function startAcpSession(
     provider: AgentProviderId,
-    options: { workdir?: string | null; forceAsk?: boolean } = {},
+    options: {
+      workdir?: string | null;
+      forceAsk?: boolean;
+      /** Workspace repository to run in (overrides the "Run in" pick). */
+      repoId?: string | null;
+      /** Isolated worktree (overrides the global toggle). */
+      isolate?: boolean;
+      /** Account profile (overrides the provider's active profile). */
+      profileId?: string | null;
+      /** Open the new session (default true). */
+      focus?: boolean;
+    } = {},
   ): Promise<AgentSessionSummary | null> {
     const desc = providers.value.find((p) => p.provider === provider);
     if (desc && !desc.enabled) {
@@ -475,13 +486,16 @@ export const useAgentsStore = defineStore('agents', () => {
       clearError();
       loading.value = true;
       await initListeners();
-      const profileId = getActiveProfileId(provider);
+      const profileId =
+        options.profileId !== undefined
+          ? (options.profileId ?? 'default')
+          : getActiveProfileId(provider);
       let summary = await agentStartAcpSession(
         provider,
         profileId !== 'default' ? profileId : null,
-        options.workdir ? false : isolateNewSessions.value,
+        options.workdir ? false : (options.isolate ?? isolateNewSessions.value),
         options.workdir ?? null,
-        options.workdir ? null : newSessionRepoId.value,
+        options.workdir ? null : options.repoId !== undefined ? options.repoId : newSessionRepoId.value,
       );
       if (approvalMode.value === 'auto' && !options.forceAsk) {
         try {
@@ -508,6 +522,7 @@ export const useAgentsStore = defineStore('agents', () => {
       }
       sessionProfiles.set(summary.id, profileId !== 'default' ? profileId : null);
       upsertSessionSummary(summary);
+      if (options.focus === false) return summary;
       activeSessionId.value = summary.id;
       showDashboard.value = true;
       await refreshActiveSession();
@@ -866,6 +881,48 @@ export const useAgentsStore = defineStore('agents', () => {
     }
   }
 
+  /**
+   * Sends one prompt to a session in the background (it need not be the open
+   * one). Resolves true when the turn finished, false when it failed or was
+   * cancelled. Used by workspace tasks; permissions still go through the
+   * normal approval flow.
+   */
+  async function sendPromptToSession(sid: string, text: string): Promise<boolean> {
+    const lastSeq =
+      activeSessionId.value === sid
+        ? (activeDetail.value?.events[activeDetail.value.events.length - 1]?.sequence ?? 0)
+        : 0;
+    userPrompts.value = [
+      ...userPrompts.value,
+      {
+        id: `${sid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        sessionId: sid,
+        text,
+        attachments: [],
+        afterSequence: lastSeq,
+      },
+    ];
+    promptStartedAt.value = { ...promptStartedAt.value, [sid]: Date.now() };
+    let ok = false;
+    try {
+      await initListeners();
+      const res = await agentSendPrompt(sid, text, null, null, []);
+      ok = (res.result as { stopReason?: unknown } | null)?.stopReason !== 'cancelled';
+    } catch (err) {
+      error.value = formatIpcError(err);
+    } finally {
+      const nextStarts = { ...promptStartedAt.value };
+      delete nextStarts[sid];
+      promptStartedAt.value = nextStarts;
+      if (!isViewingSession(sid) && !isFinishedUnseen(sid)) {
+        finishedUnseenIds.value = [...finishedUnseenIds.value, sid];
+      }
+      if (activeSessionId.value === sid) void refreshActiveSession(false, true);
+    }
+    void persistSession(sid);
+    return ok;
+  }
+
   async function respondPermission(
     sessionId: string,
     requestId: unknown,
@@ -1156,6 +1213,7 @@ export const useAgentsStore = defineStore('agents', () => {
     launchInteractivePtyProvider,
     refreshActiveSession,
     sendPrompt,
+    sendPromptToSession,
     respondPermission,
     closeSession,
     openSession,

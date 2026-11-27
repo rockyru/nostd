@@ -212,4 +212,98 @@ test.describe('multi-repository workspaces', () => {
 
     expect(tracker.errors).toEqual([]);
   });
+  test('plans a workspace task in dependency order and starts sessions layer by layer', async ({
+    page,
+  }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    // demo-repo + pulse-api + pulse-web, where pulse-web depends on pulse-api.
+    const trigger = page.getByTestId('workspace-switcher');
+    const panel = page.getByTestId('workspace-panel');
+    for (const folder of ['/tmp/pulse-api', '/tmp/pulse-web']) {
+      await page.evaluate((f) => {
+        (window as unknown as { __nextPickedFolder: string }).__nextPickedFolder = f;
+      }, folder);
+      await trigger.click();
+      await panel.getByTestId('add-repository').click();
+    }
+    await trigger.click();
+    await panel.getByRole('button', { name: 'Manage workspaces' }).click();
+    await panel
+      .getByTestId('repository-row')
+      .filter({ has: page.locator('.ws-row-name', { hasText: 'pulse-web' }) })
+      .getByTestId('edit-dependencies')
+      .click();
+    await panel.getByTestId('dependency-editor').getByLabel('pulse-api').check();
+    await panel.getByTestId('save-dependencies').click();
+    await expect(panel.getByTestId('dependency-order')).toHaveText('Order: demo-repo + pulse-api → pulse-web');
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    const tasks = page.getByTestId('workspace-tasks');
+    await tasks.getByTestId('workspace-task-new').click();
+    const compose = tasks.getByTestId('workspace-task-compose');
+    await compose.getByLabel('Workspace task').fill('slow: rename userId to accountId');
+    await expect(compose.getByRole('checkbox')).toHaveCount(3);
+    await compose.getByRole('button', { name: 'Plan' }).click();
+    await expect(compose.getByTestId('workspace-task-plan').locator('li')).toHaveText([
+      /Step 1\s*demo-repo, pulse-api/,
+      /Step 2\s*pulse-web/,
+    ]);
+
+    const starts = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }> };
+          }
+        ).__NOSTD_E2E__.invokedCommands
+          .filter((c) => c.cmd === 'agent_start_acp_session')
+          .map((c) => ({ repoId: c.args.repoId, isolate: c.args.isolate })),
+      );
+    expect(await starts()).toEqual([]);
+
+    await compose.getByTestId('workspace-task-confirm').click();
+    const task = tasks.getByTestId('workspace-task');
+    await expect(task).toHaveCount(1);
+    const repoRow = (name: string) => task.locator('.wt-task-repo', { hasText: name });
+    await expect(repoRow('demo-repo')).toContainText('Running');
+    await expect(repoRow('pulse-api')).toContainText('Running');
+    await expect(repoRow('pulse-web')).toContainText('Pending');
+    // Only the first layer started, each in its own isolated worktree.
+    expect(await starts()).toEqual([
+      { repoId: expect.any(String), isolate: true },
+      { repoId: 'w-/tmp/pulse-api', isolate: true },
+    ]);
+    const prompts = await page.evaluate(
+      () => (window as unknown as { __nostdSentPrompts: Array<{ prompt: string }> }).__nostdSentPrompts,
+    );
+    expect(prompts.map((p) => p.prompt).join('\n')).toContain(
+      'Your repository: pulse-api. Only change files in this repository.',
+    );
+    expect(prompts[0].prompt).toContain('Shared task:\nslow: rename userId to accountId');
+    expect(prompts.some((p) => p.prompt.includes('Repositories that depend on it: pulse-web'))).toBe(true);
+
+    // Finish both turns: the dependent layer starts next.
+    await page.evaluate(() => {
+      const w = window as unknown as { __nostdFinishPrompt: (sid: string) => boolean };
+      for (let i = 0; i < 20; i++) w.__nostdFinishPrompt(`sess-e2e-${i}`);
+    });
+    await expect(repoRow('demo-repo')).toContainText('Done');
+    await expect(repoRow('pulse-web')).toContainText('Running');
+    await expect.poll(async () => (await starts()).length).toBe(3);
+    expect((await starts())[2]).toEqual({ repoId: 'w-/tmp/pulse-web', isolate: true });
+    // No session was switched to auto-approve.
+    const autoApprove = await page.evaluate(() =>
+      (
+        window as unknown as { __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string }> } }
+      ).__NOSTD_E2E__.invokedCommands.some((c) => c.cmd === 'agent_set_approval_mode'),
+    );
+    expect(autoApprove).toBe(false);
+    await expect(repoRow('pulse-web').getByRole('button', { name: 'Open' })).toBeVisible();
+
+    expect(tracker.errors).toEqual([]);
+  });
 });

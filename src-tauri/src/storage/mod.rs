@@ -13,6 +13,9 @@ use crate::ssh::validation::{validate_hostname, validate_port, validate_username
 use crate::workspace::dependency_graph::{dependency_order, DependencyOrder, GraphError, RepoNode};
 use crate::workspace::MAX_FILE_BYTES;
 
+mod orchestration;
+pub use orchestration::{Orchestration, OrchestrationRepo, OrchestrationRepoStatus};
+
 const DEFAULT_SETTINGS_KEY: &str = "workbench";
 const MAX_REPO_SLUG_PART_LEN: usize = 100;
 
@@ -2108,6 +2111,51 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v10: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 10",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v10.is_none() {
+        // Cross-repository orchestrations (W8): redacted task, provider and
+        // per-repository layer/status/session. Removed with their workspace.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workspace_orchestrations (
+                id TEXT PRIMARY KEY,
+                group_id TEXT NOT NULL REFERENCES workspace_groups(id) ON DELETE CASCADE,
+                task TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                profile_id TEXT,
+                released_layer INTEGER NOT NULL DEFAULT -1,
+                created_ms INTEGER NOT NULL,
+                updated_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_workspace_orchestrations_group
+                ON workspace_orchestrations(group_id, created_ms DESC);
+            CREATE TABLE IF NOT EXISTS workspace_orchestration_repos (
+                orchestration_id TEXT NOT NULL
+                    REFERENCES workspace_orchestrations(id) ON DELETE CASCADE,
+                repo_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                layer INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'done', 'failed')),
+                session_id TEXT,
+                PRIMARY KEY (orchestration_id, repo_id)
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (10, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

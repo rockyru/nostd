@@ -188,6 +188,30 @@ export async function installTauriMock(
 
       const invokedCommands: Array<{ cmd: string; args: unknown }> = [];
 
+      // Test hook: finish a "slow" prompt's turn (end_turn) for a session.
+      (window as unknown as { __nostdFinishPrompt: (sid: string) => boolean }).__nostdFinishPrompt = (sid) => {
+        const sess = sessions.get(sid);
+        const resolver = sess?.pendingPromptResolve;
+        if (!sess || !resolver) return false;
+        sess.pendingPromptResolve = null;
+        sess.summary.state = 'ready';
+        resolver({ sessionId: sid, state: 'ready', result: { stopReason: 'end_turn' } });
+        return true;
+      };
+      // Workspace tasks (W8), persisted in memory for the page.
+      let orchSeq = 0;
+      const orchestrations: Array<{
+        id: string;
+        groupId: string;
+        task: string;
+        provider: string;
+        profileId: string | null;
+        releasedLayer: number;
+        repos: Array<{ repoId: string; layer: number; status: string; sessionId: string | null }>;
+        createdMs: number;
+        updatedMs: number;
+      }> = [];
+
       let groupClock = 0;
       // Worktrees per repository path (W6); only the second repository has agent worktrees.
       const repoWorktreeState: Record<string, Array<Record<string, unknown>>> = {
@@ -302,6 +326,54 @@ export async function installTauriMock(
             if (args.workspaceId) g.activeRepoId = String(args.workspaceId);
             g.lastOpenedMs = ++groupClock;
             return structuredClone(g);
+          }
+          case 'workspace_orchestration_create': {
+            const g = workspaceGroups.find((x) => x.id === args.groupId)!;
+            const pick = new Set(args.repoIds as string[]);
+            const placed = new Set<string>();
+            const repos: Array<{ repoId: string; layer: number; status: string; sessionId: string | null }> = [];
+            let layer = 0;
+            while (placed.size < g.repos.length) {
+              const ready = g.repos.filter(
+                (r) => !placed.has(r.workspaceId) && r.dependsOn.every((d) => placed.has(d)),
+              );
+              ready.forEach((r) => placed.add(r.workspaceId));
+              const sel = ready.filter((r) => pick.has(r.workspaceId));
+              sel.forEach((r) => repos.push({ repoId: r.workspaceId, layer, status: 'pending', sessionId: null }));
+              if (sel.length) layer += 1;
+            }
+            const o = {
+              id: `orch-${++orchSeq}`,
+              groupId: g.id,
+              task: String(args.task).trim(),
+              provider: String(args.provider),
+              profileId: (args.profileId as string | null) ?? null,
+              releasedLayer: -1,
+              repos,
+              createdMs: orchSeq,
+              updatedMs: orchSeq,
+            };
+            orchestrations.unshift(o);
+            return structuredClone(o);
+          }
+          case 'workspace_orchestration_list':
+            return structuredClone(orchestrations.filter((o) => o.groupId === args.groupId));
+          case 'workspace_orchestration_update_repo': {
+            const o = orchestrations.find((x) => x.id === args.orchestrationId)!;
+            const r = o.repos.find((x) => x.repoId === args.repoId)!;
+            r.status = String(args.status);
+            if (args.sessionId) r.sessionId = String(args.sessionId);
+            return structuredClone(o);
+          }
+          case 'workspace_orchestration_release_layer': {
+            const o = orchestrations.find((x) => x.id === args.orchestrationId)!;
+            o.releasedLayer = Math.max(o.releasedLayer, Number(args.layer));
+            return structuredClone(o);
+          }
+          case 'workspace_orchestration_delete': {
+            const i = orchestrations.findIndex((x) => x.id === args.orchestrationId);
+            if (i !== -1) orchestrations.splice(i, 1);
+            return null;
           }
           case 'workspace_group_update_repo': {
             const g = workspaceGroups.find((x) => x.id === args.groupId)!;

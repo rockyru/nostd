@@ -33,6 +33,32 @@ export interface DependencyOrder {
   layers: string[][];
 }
 
+/** Persisted per-repository progress of a workspace task (W8). */
+export type OrchestrationRepoStatus = 'pending' | 'running' | 'done' | 'failed';
+
+export interface OrchestrationRepo {
+  repoId: string;
+  /** Dependency layer; layer n starts after layers < n are done. */
+  layer: number;
+  status: OrchestrationRepoStatus;
+  sessionId: string | null;
+}
+
+/** A cross-repository task: one isolated agent session per repository. */
+export interface Orchestration {
+  id: string;
+  groupId: string;
+  /** Redacted task text. */
+  task: string;
+  provider: AgentProviderId;
+  profileId: string | null;
+  /** Layers up to this one were released with "continue anyway" (-1 = none). */
+  releasedLayer: number;
+  repos: OrchestrationRepo[];
+  createdMs: number;
+  updatedMs: number;
+}
+
 /** A named workspace: an ordered group of repositories, one of them active. */
 export interface WorkspaceGroup {
   id: string;

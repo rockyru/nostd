@@ -74,6 +74,8 @@ import type {
   WorkspaceGroup,
   WorkspaceGroupRepoUpdate,
   DependencyOrder,
+  Orchestration,
+  OrchestrationRepoStatus,
   WorkspaceRecord,
   WorkspaceSessionState,
 } from './types';
@@ -179,6 +181,51 @@ export async function updateWorkspaceGroupRepo(
 
 export async function workspaceGroupDependencyOrder(groupId: string): Promise<DependencyOrder> {
   return invoke<DependencyOrder>('workspace_group_dependency_order', { groupId });
+}
+
+export async function createOrchestration(
+  groupId: string,
+  task: string,
+  provider: AgentProviderId,
+  profileId: string | null,
+  repoIds: string[],
+): Promise<Orchestration> {
+  return invoke<Orchestration>('workspace_orchestration_create', {
+    groupId,
+    task,
+    provider,
+    profileId,
+    repoIds,
+  });
+}
+
+export async function listOrchestrations(groupId: string): Promise<Orchestration[]> {
+  return invoke<Orchestration[]>('workspace_orchestration_list', { groupId });
+}
+
+export async function updateOrchestrationRepo(
+  orchestrationId: string,
+  repoId: string,
+  status: OrchestrationRepoStatus,
+  sessionId: string | null = null,
+): Promise<Orchestration> {
+  return invoke<Orchestration>('workspace_orchestration_update_repo', {
+    orchestrationId,
+    repoId,
+    status,
+    sessionId,
+  });
+}
+
+export async function releaseOrchestrationLayer(
+  orchestrationId: string,
+  layer: number,
+): Promise<Orchestration> {
+  return invoke<Orchestration>('workspace_orchestration_release_layer', { orchestrationId, layer });
+}
+
+export async function deleteOrchestration(orchestrationId: string): Promise<void> {
+  await invoke('workspace_orchestration_delete', { orchestrationId });
 }
 
 export async function activateWorkspaceGroup(
