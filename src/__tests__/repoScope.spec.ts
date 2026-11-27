@@ -6,6 +6,8 @@ const repo = (name: string, canonicalPath: string) => ({
   name,
   canonicalPath,
   role: null,
+  defaultBranch: null,
+  dependsOn: [],
 });
 
 describe('repoForPath', () => {

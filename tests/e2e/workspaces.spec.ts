@@ -48,6 +48,49 @@ test.describe('multi-repository workspaces', () => {
     expect(tracker.errors).toEqual([]);
   });
 
+  test('declares repository dependencies and shows the resulting order', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    const trigger = page.getByTestId('workspace-switcher');
+    const panel = page.getByTestId('workspace-panel');
+    for (const folder of ['/tmp/pulse-web', '/tmp/pulse-api']) {
+      await page.evaluate((f) => {
+        (window as unknown as { __nextPickedFolder: string }).__nextPickedFolder = f;
+      }, folder);
+      await trigger.click();
+      await panel.getByTestId('add-repository').click();
+    }
+    await trigger.click();
+    await expect(panel.getByTestId('repository-row')).toHaveText([/demo-repo/, /pulse-web/, /pulse-api/]);
+    await expect(panel.getByTestId('dependency-order')).toHaveCount(0);
+
+    await panel.getByRole('button', { name: 'Manage workspaces' }).click();
+    const row = (name: string) =>
+      panel.getByTestId('repository-row').filter({ has: page.locator('.ws-row-name', { hasText: name }) });
+
+    // pulse-web depends on pulse-api.
+    await row('pulse-web').getByTestId('edit-dependencies').click();
+    const editor = panel.getByTestId('dependency-editor');
+    await editor.getByLabel('pulse-api').check();
+    await editor.getByLabel('Role').fill('frontend');
+    await editor.getByTestId('save-dependencies').click();
+    await expect(editor).toHaveCount(0);
+    await expect(row('pulse-web')).toContainText('depends on pulse-api');
+    await expect(row('pulse-web')).toContainText('frontend');
+    await expect(panel.getByTestId('dependency-order')).toHaveText('Order: demo-repo + pulse-api → pulse-web');
+
+    // pulse-api cannot depend back on pulse-web (would be a cycle).
+    await row('pulse-api').getByTestId('edit-dependencies').click();
+    await expect(editor.getByLabel('pulse-web')).toBeDisabled();
+    await editor.getByLabel('demo-repo').check();
+    await editor.getByTestId('save-dependencies').click();
+    await expect(panel.getByTestId('dependency-order')).toHaveText('Order: demo-repo → pulse-api → pulse-web');
+
+    expect(tracker.errors).toEqual([]);
+  });
+
   test('shows every repository in the explorer, search and source control', async ({ page }) => {
     const tracker = trackPageErrors(page);
     await installTauriMock(page, { openWorkspace: true });

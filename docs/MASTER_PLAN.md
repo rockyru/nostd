@@ -728,6 +728,10 @@ Owner direction (2026-11-27): nostd evolves from `Workspace → Repository → A
 | Context Engine | Shared and repository-specific context |
 | Settings | Workspace defaults with repository overrides |
 
+### Dependency graph (W7)
+
+Each repository of a workspace stores `role`, `defaultBranch` and `dependsOn` (ids of repositories in the same workspace) locally in SQLite. Self-dependencies, cross-workspace ids and cycles are rejected. `workspace_group_dependency_order` returns a dependencies-first `order` and parallel `layers` (stable by workspace position) that orchestration (W8) and release sequencing (W11) reuse.
+
 ### Orchestration (W8/W9)
 
 A workspace orchestrator plans a cross-repository task, delegates one agent per repository (each in its own worktree, W6), runs per-repository validation, then a cross-repository integration and review step, and finally opens coordinated pull requests. It must understand repository dependencies (W7), API contracts, shared types and implementation order. Delegation only uses provider-supported capabilities; every agent keeps the existing approval model (no auto-approve, no silent API fallback), and publishing PRs still needs explicit human approval per repository.

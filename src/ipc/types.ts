@@ -16,6 +16,21 @@ export interface WorkspaceGroupRepo {
   name: string;
   canonicalPath: string;
   role: string | null;
+  defaultBranch: string | null;
+  /** Ids of repositories of the same workspace this one depends on. */
+  dependsOn: string[];
+}
+
+export interface WorkspaceGroupRepoUpdate {
+  role: string | null;
+  defaultBranch: string | null;
+  dependsOn: string[];
+}
+
+/** Dependencies-first repository order; `layers[n]` only depends on earlier layers. */
+export interface DependencyOrder {
+  order: string[];
+  layers: string[][];
 }
 
 /** A named workspace: an ordered group of repositories, one of them active. */

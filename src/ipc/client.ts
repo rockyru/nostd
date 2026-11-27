@@ -72,6 +72,8 @@ import type {
   WorkspaceFsEventPayload,
   WorkspaceInfo,
   WorkspaceGroup,
+  WorkspaceGroupRepoUpdate,
+  DependencyOrder,
   WorkspaceRecord,
   WorkspaceSessionState,
 } from './types';
@@ -165,6 +167,18 @@ export async function removeRepoFromWorkspaceGroup(
   workspaceId: string,
 ): Promise<WorkspaceGroup> {
   return invoke<WorkspaceGroup>('workspace_group_remove_repo', { groupId, workspaceId });
+}
+
+export async function updateWorkspaceGroupRepo(
+  groupId: string,
+  workspaceId: string,
+  update: WorkspaceGroupRepoUpdate,
+): Promise<WorkspaceGroup> {
+  return invoke<WorkspaceGroup>('workspace_group_update_repo', { groupId, workspaceId, update });
+}
+
+export async function workspaceGroupDependencyOrder(groupId: string): Promise<DependencyOrder> {
+  return invoke<DependencyOrder>('workspace_group_dependency_order', { groupId });
 }
 
 export async function activateWorkspaceGroup(

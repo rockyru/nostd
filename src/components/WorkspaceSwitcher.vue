@@ -2,8 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useWorkspaceStore } from '../stores/workspace';
 import { useAgentsStore } from '../stores/agents';
-import type { AgentSessionState, WorkspaceGroup } from '../ipc/types';
+import type { AgentSessionState, WorkspaceGroup, WorkspaceGroupRepo } from '../ipc/types';
 import { repoForPath } from '../utils/repoScope';
+import { dependencyOrder, wouldCreateCycle } from '../utils/repoDependencies';
 
 const emit = defineEmits<{ (e: 'switched'): void }>();
 
@@ -18,6 +19,10 @@ const renamingId = ref<string | null>(null);
 const renameValue = ref('');
 const confirmDeleteId = ref<string | null>(null);
 const rootEl = ref<HTMLElement | null>(null);
+const editingRepoId = ref<string | null>(null);
+const draftDeps = ref<string[]>([]);
+const draftRole = ref('');
+const draftBranch = ref('');
 const createInput = ref<HTMLInputElement | null>(null);
 
 const ACTIVE_STATES: AgentSessionState[] = [
@@ -53,8 +58,58 @@ const otherRecent = computed(() => {
   return store.recentWorkspaces.filter((w) => !inGroup.has(w.canonicalPath)).slice(0, 5);
 });
 
+const repoNames = computed(
+  () => new Map(store.activeGroup?.repos.map((r) => [r.workspaceId, r.name]) ?? []),
+);
+
+/** Dependencies-first order of the active workspace, shown once any dependency is declared. */
+const orderLabel = computed(() => {
+  const repos = store.activeGroup?.repos ?? [];
+  if (!repos.some((r) => r.dependsOn.length)) return null;
+  const o = dependencyOrder(repos);
+  return o ? o.layers.map((l) => l.map((id) => repoNames.value.get(id) ?? id).join(' + ')).join(' → ') : null;
+});
+
+function startEditDeps(r: WorkspaceGroupRepo): void {
+  if (editingRepoId.value === r.workspaceId) {
+    editingRepoId.value = null;
+    return;
+  }
+  editingRepoId.value = r.workspaceId;
+  draftDeps.value = [...r.dependsOn];
+  draftRole.value = r.role ?? '';
+  draftBranch.value = r.defaultBranch ?? '';
+}
+
+/** Ticking this would close a cycle given the current draft. */
+function blocksCycle(repoId: string, candidateId: string): boolean {
+  if (draftDeps.value.includes(candidateId)) return false;
+  const repos = (store.activeGroup?.repos ?? []).map((r) =>
+    r.workspaceId === repoId ? { ...r, dependsOn: draftDeps.value } : r,
+  );
+  return wouldCreateCycle(repos, repoId, candidateId);
+}
+
+function toggleDep(id: string): void {
+  draftDeps.value = draftDeps.value.includes(id)
+    ? draftDeps.value.filter((d) => d !== id)
+    : [...draftDeps.value, id];
+}
+
+async function saveDeps(): Promise<void> {
+  const id = editingRepoId.value;
+  if (!id) return;
+  const ok = await store.updateRepository(id, {
+    role: draftRole.value.trim() || null,
+    defaultBranch: draftBranch.value.trim() || null,
+    dependsOn: draftDeps.value,
+  });
+  if (ok) editingRepoId.value = null;
+}
+
 function close(): void {
   open.value = false;
+  editingRepoId.value = null;
   managing.value = false;
   creating.value = false;
   renamingId.value = null;
@@ -241,7 +296,12 @@ onBeforeUnmount(() => {
             :title="r.canonicalPath"
             @click="pickRepo(r.workspaceId, r.canonicalPath)"
           >
-            <span class="ws-row-name">{{ r.name }}</span>
+            <span class="ws-row-name">
+              {{ r.name }}<span v-if="r.role" class="ws-role">{{ r.role }}</span>
+            </span>
+            <span v-if="r.dependsOn.length" class="ws-row-meta" data-testid="repository-depends-on">
+              depends on {{ r.dependsOn.map((d) => repoNames.get(d) ?? d).join(', ') }}
+            </span>
             <span v-if="store.repoStatuses[r.workspaceId]?.isRepo" class="ws-row-meta">
               ⑂ {{ store.repoStatuses[r.workspaceId]?.branch ?? 'detached' }}
               <span :class="changesOf(r.workspaceId) ? 'ws-changes' : 'ws-clean'">
@@ -252,12 +312,64 @@ onBeforeUnmount(() => {
           <button
             v-if="managing"
             type="button"
+            class="ws-link"
+            data-testid="edit-dependencies"
+            :aria-expanded="editingRepoId === r.workspaceId"
+            @click="startEditDeps(r)"
+          >
+            Dependencies
+          </button>
+          <button
+            v-if="managing"
+            type="button"
             class="ws-link danger"
             title="Remove from this workspace (the folder is not touched)"
             @click="store.removeRepository(r.workspaceId)"
           >
             Remove
           </button>
+        </div>
+        <form
+          v-if="managing && editingRepoId"
+          class="ws-deps"
+          data-testid="dependency-editor"
+          @submit.prevent="saveDeps"
+        >
+          <div class="ws-section-title subtle">
+            {{ repoNames.get(editingRepoId) }} depends on
+          </div>
+          <template v-for="o in store.activeGroup.repos" :key="o.workspaceId">
+            <label
+              v-if="o.workspaceId !== editingRepoId"
+              class="ws-dep"
+              :title="blocksCycle(editingRepoId, o.workspaceId) ? 'Would create a dependency cycle' : ''"
+            >
+              <input
+                type="checkbox"
+                :checked="draftDeps.includes(o.workspaceId)"
+                :disabled="blocksCycle(editingRepoId, o.workspaceId)"
+                @change="toggleDep(o.workspaceId)"
+              />
+              {{ o.name }}
+            </label>
+          </template>
+          <div class="ws-dep-fields">
+            <input v-model="draftRole" class="ws-input" placeholder="Role (e.g. api)" aria-label="Role" maxlength="40" />
+            <input
+              v-model="draftBranch"
+              class="ws-input"
+              placeholder="Default branch"
+              aria-label="Default branch"
+              maxlength="200"
+            />
+          </div>
+          <div class="ws-dep-actions">
+            <button type="submit" class="ws-link" data-testid="save-dependencies">Save</button>
+            <button type="button" class="ws-link" @click="editingRepoId = null">Cancel</button>
+          </div>
+        </form>
+        <div v-if="orderLabel" class="ws-order" data-testid="dependency-order" title="Dependencies first; repositories joined by + can run in parallel">
+          Order: {{ orderLabel }}
         </div>
         <button type="button" class="ws-action" data-testid="add-repository" @click="addRepo">
           + Add repository
@@ -489,6 +601,49 @@ onBeforeUnmount(() => {
 
 .ws-create .ws-input {
   margin: 0;
+}
+
+.ws-role {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-hover, rgb(127 127 127 / 12%));
+}
+
+.ws-deps {
+  margin: 4px 0;
+  padding: 4px 0 6px;
+  border-radius: 6px;
+  background: var(--bg-hover, rgb(127 127 127 / 8%));
+}
+
+.ws-dep {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.ws-dep-fields {
+  display: flex;
+}
+
+.ws-dep-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 8px;
+}
+
+.ws-order {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .ws-empty {
