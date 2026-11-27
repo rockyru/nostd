@@ -83,6 +83,42 @@ describe('agents store', () => {
     expect(store.pendingProviderTerminal?.provider).toBe('codex');
   });
 
+  it('starts new sessions in the chosen workspace repository, but never overrides an explicit workdir', async () => {
+    const store = useAgentsStore();
+    const summary = {
+      id: 'sess-r',
+      provider: 'antigravity' as const,
+      billingMode: 'subscription' as const,
+      state: 'ready' as const,
+      remoteSessionId: 'remote-r',
+      authMethods: [],
+      agentName: null,
+      agentVersion: null,
+      lastError: null,
+    };
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValue(summary);
+
+    store.setNewSessionRepoId('w-api');
+    await store.startAcpSession('antigravity');
+    expect(vi.mocked(ipcClient.agentStartAcpSession).mock.calls.at(-1)?.slice(2)).toEqual([
+      store.isolateNewSessions,
+      null,
+      'w-api',
+    ]);
+
+    // A reviewer reusing a session's workdir stays in that directory.
+    await store.startAcpSession('antigravity', { workdir: '/src/pulse-web' });
+    expect(vi.mocked(ipcClient.agentStartAcpSession).mock.calls.at(-1)?.slice(2)).toEqual([
+      false,
+      '/src/pulse-web',
+      null,
+    ]);
+
+    store.setNewSessionRepoId(null);
+    await store.startAcpSession('antigravity');
+    expect(vi.mocked(ipcClient.agentStartAcpSession).mock.calls.at(-1)?.[4]).toBeNull();
+  });
+
   it('starts ACP session, tracks pending approvals, and delivers explicit allow/deny', async () => {
     const store = useAgentsStore();
     vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce({
@@ -471,7 +507,7 @@ describe('agents store', () => {
     });
 
     await store.startAcpSession('claude-terminal');
-    expect(ipcClient.agentStartAcpSession).toHaveBeenCalledWith('claude-terminal', 'work-max-1234', false, null);
+    expect(ipcClient.agentStartAcpSession).toHaveBeenCalledWith('claude-terminal', 'work-max-1234', false, null, null);
   });
 
   it('switches approval mode between ask and auto and clears pending approvals on auto', async () => {

@@ -451,7 +451,12 @@ export async function installTauriMock(
               agentName: desc?.displayName ?? provider,
               agentVersion: '1.0.0',
               lastError: null,
-              workdir: typeof args.workdir === 'string' && args.workdir ? args.workdir : workspacePath,
+              workdir:
+                typeof args.workdir === 'string' && args.workdir
+                  ? args.workdir
+                  : (workspaceGroups
+                      .flatMap((g) => g.repos)
+                      .find((r) => r.workspaceId === args.repoId)?.canonicalPath ?? workspacePath),
             };
             const events =
               provider === 'local'

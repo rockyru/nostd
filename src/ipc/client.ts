@@ -602,12 +602,14 @@ export async function agentStartAcpSession(
   profileId?: string | null,
   isolate = false,
   workdir: string | null = null,
+  repoId: string | null = null,
 ): Promise<AgentSessionSummary> {
   return invoke<AgentSessionSummary>('agent_start_acp_session', {
     provider,
     profileId: profileId ?? null,
     isolate,
     workdir,
+    repoId,
   });
 }
 

@@ -285,6 +285,36 @@ fn grouped_repo_root(state: &AppState, workspace_id: &str) -> Result<PathBuf, Ap
     Ok(canonical)
 }
 
+/// Repository roots an agent may work in: the open folder plus every
+/// repository registered in a workspace (W5). Stale entries are skipped.
+fn agent_repo_roots(state: &AppState) -> Result<Vec<PathBuf>, AppError> {
+    let mut roots = Vec::new();
+    if let Ok(root) = state.workspace.current_root() {
+        roots.push(root);
+    }
+    for group in state.storage.list_workspace_groups()? {
+        for repo in group.repos {
+            if let Ok(root) = grouped_repo_root(state, &repo.workspace_id) {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+        }
+    }
+    Ok(roots)
+}
+
+/// The repository root that `dir` belongs to: `dir` must be one of the
+/// allowed roots or a registered linked worktree of one. Never an arbitrary folder.
+fn agent_root_for(roots: &[PathBuf], dir: &std::path::Path) -> Result<Option<PathBuf>, AppError> {
+    for root in roots {
+        if git::allowed_agent_dir(root, dir)?.is_some() {
+            return Ok(Some(root.clone()));
+        }
+    }
+    Ok(None)
+}
+
 /// Read-only listing of any repository in a workspace (multi-root explorer).
 #[tauri::command]
 pub fn repo_list_directory(
@@ -1031,8 +1061,14 @@ pub async fn agent_start_acp_session(
     profile_id: Option<String>,
     isolate: Option<bool>,
     workdir: Option<String>,
+    repo_id: Option<String>,
 ) -> Result<AgentSessionSummary, AppError> {
-    let root = state.workspace.current_root()?;
+    // Repository-scoped sessions (W5) run in a workspace repository other than
+    // the one the editor is focused on; otherwise use the open folder.
+    let root = match repo_id.as_deref() {
+        Some(id) => grouped_repo_root(&state, id)?,
+        None => state.workspace.current_root()?,
+    };
     let cwd = if let Some(wd) = workdir {
         // The workspace root (e.g. a reviewer of a non-isolated session) or an
         // existing linked worktree (e.g. a PR checkout); never an arbitrary directory.
@@ -1180,10 +1216,13 @@ pub async fn agent_session_environment(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<AgentSessionEnvironment, AppError> {
-    let root = state.workspace.current_root()?;
+    let roots = agent_repo_roots(&state)?;
     let workdir = state.agents.session_workdir(&session_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let workdir_path = PathBuf::from(&workdir);
+        let root = agent_root_for(&roots, &workdir_path)?
+            .or_else(|| roots.first().cloned())
+            .ok_or(AppError::WorkspaceNotOpen)?;
         let isolated = workdir_path != root
             && git::registered_linked_worktree(&root, &workdir_path)?.is_some();
         let status = git::git_status(&workdir_path)?;
@@ -1308,11 +1347,16 @@ pub async fn agent_resume_conversation(
         .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
     // Resume inside the session's isolated worktree only if it is still a
     // registered worktree of this repository; otherwise use the workspace root.
+    let roots = agent_repo_roots(&state)?;
     let cwd = match record.workdir.as_deref() {
-        Some(wd) => match git::registered_linked_worktree(&cwd, std::path::Path::new(wd))? {
-            Some(wt) => std::path::PathBuf::from(wt.path),
-            None => cwd,
-        },
+        Some(wd) => {
+            let wd = std::path::Path::new(wd);
+            match agent_root_for(&roots, wd)? {
+                // The root itself (any workspace repository) or a linked worktree of it.
+                Some(root) => git::allowed_agent_dir(&root, wd)?.unwrap_or(cwd),
+                None => cwd,
+            }
+        }
         None => cwd,
     };
 
@@ -1716,18 +1760,17 @@ pub async fn agent_build_review(
     workdir: Option<String>,
     input: ReviewRequestInput,
 ) -> Result<ReviewRequest, AppError> {
-    let root = state.workspace.current_root()?;
+    let roots = agent_repo_roots(&state)?;
     // A session's workdir, or an explicit worktree (pull request review);
-    // either must be the root or a registered linked worktree (checked below).
+    // either must be a workspace repository or a registered linked worktree of one.
     let dir = match (source_session_id.as_deref(), workdir) {
         (Some(id), _) => PathBuf::from(state.agents.session_workdir(id)?),
         (None, Some(w)) => PathBuf::from(w),
-        (None, None) => root.clone(),
+        (None, None) => state.workspace.current_root()?,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if git::allowed_agent_dir(&root, &dir)?.is_none() {
-            return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
-        }
+        let root = agent_root_for(&roots, &dir)?
+            .ok_or_else(|| AppError::PathEscape(dir.to_string_lossy().to_string()))?;
         // Repo policy can only add excludes; a malformed nostd.yaml is ignored here.
         let policy = std::fs::read_to_string(root.join("nostd.yaml"))
             .ok()
@@ -1756,13 +1799,13 @@ pub async fn agent_review_commit(
     approved_tree: String,
     message: String,
 ) -> Result<git::ReviewCommitResult, AppError> {
-    let root = state.workspace.current_root()?;
+    let roots = agent_repo_roots(&state)?;
     let dir = match source_session_id.as_deref() {
         Some(id) => PathBuf::from(state.agents.session_workdir(id)?),
-        None => root.clone(),
+        None => state.workspace.current_root()?,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if git::allowed_agent_dir(&root, &dir)?.is_none() {
+        if agent_root_for(&roots, &dir)?.is_none() {
             return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
         }
         git::git_commit_approved(&dir, scope, &approved_tree, &message)
@@ -1783,13 +1826,13 @@ pub async fn agent_review_publish(
     body: String,
     draft: bool,
 ) -> Result<git::ReviewPublishResult, AppError> {
-    let root = state.workspace.current_root()?;
+    let roots = agent_repo_roots(&state)?;
     let dir = match source_session_id.as_deref() {
         Some(id) => PathBuf::from(state.agents.session_workdir(id)?),
-        None => root.clone(),
+        None => state.workspace.current_root()?,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if git::allowed_agent_dir(&root, &dir)?.is_none() {
+        if agent_root_for(&roots, &dir)?.is_none() {
             return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
         }
         git::publish_approved_commit(&dir, &approved_sha, &base, &title, &body, draft)
@@ -1969,5 +2012,72 @@ mod url_tests {
         assert!(validate_github_web_url("https://example.com/").is_err());
         assert!(validate_github_web_url("https://github.com/a b").is_err());
         assert!(validate_github_web_url("-a https://github.com/").is_err());
+    }
+}
+
+#[cfg(test)]
+mod agent_root_tests {
+    use super::agent_root_for;
+    use std::path::Path;
+    use std::process::Command;
+    use tempfile::tempdir;
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "-c",
+                "user.name=nostd-test",
+                "-c",
+                "user.email=test@nostd.local",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn new_repo() -> tempfile::TempDir {
+        let d = tempdir().expect("tempdir");
+        run_git(d.path(), &["init", "-q"]);
+        run_git(d.path(), &["commit", "-q", "--allow-empty", "-m", "init"]);
+        d
+    }
+
+    #[test]
+    fn agent_dirs_resolve_to_their_own_workspace_repository_only() {
+        let api = new_repo();
+        let web = new_repo();
+        let api_root = std::fs::canonicalize(api.path()).unwrap();
+        let web_root = std::fs::canonicalize(web.path()).unwrap();
+        let roots = vec![api_root.clone(), web_root.clone()];
+
+        // A session in the second repository resolves to that repository.
+        assert_eq!(
+            agent_root_for(&roots, &web_root).unwrap(),
+            Some(web_root.clone())
+        );
+
+        // So does its isolated worktree.
+        let wt_parent = tempdir().unwrap();
+        let wt = wt_parent.path().join("wt");
+        run_git(
+            &web_root,
+            &["worktree", "add", "-q", "-b", "wt", wt.to_str().unwrap()],
+        );
+        assert_eq!(agent_root_for(&roots, &wt).unwrap(), Some(web_root));
+
+        // A folder outside every repository is refused, as is a worktree of a
+        // repository that is not in the allowed set.
+        let stray = tempdir().unwrap();
+        assert_eq!(agent_root_for(&roots, stray.path()).unwrap(), None);
+        assert_eq!(agent_root_for(&[api_root], &wt).unwrap(), None);
     }
 }

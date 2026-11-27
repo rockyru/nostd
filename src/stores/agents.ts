@@ -216,6 +216,15 @@ export const useAgentsStore = defineStore('agents', () => {
   const promptStartedAt = ref<Record<string, number>>({});
   /** Start new sessions in their own git worktree + branch. */
   const isolateNewSessions = ref<boolean>(loadStoredIsolatePref());
+  /**
+   * Workspace repository new sessions run in (W5). Null means the repository
+   * the editor is focused on.
+   */
+  const newSessionRepoId = ref<string | null>(null);
+
+  function setNewSessionRepoId(id: string | null): void {
+    newSessionRepoId.value = id;
+  }
 
   function setIsolateNewSessions(value: boolean): void {
     isolateNewSessions.value = value;
@@ -472,6 +481,7 @@ export const useAgentsStore = defineStore('agents', () => {
         profileId !== 'default' ? profileId : null,
         options.workdir ? false : isolateNewSessions.value,
         options.workdir ?? null,
+        options.workdir ? null : newSessionRepoId.value,
       );
       if (approvalMode.value === 'auto' && !options.forceAsk) {
         try {
@@ -1100,6 +1110,8 @@ export const useAgentsStore = defineStore('agents', () => {
     markSessionSeen,
     promptStartedAt,
     isolateNewSessions,
+    newSessionRepoId,
+    setNewSessionRepoId,
     setIsolateNewSessions,
     activeDetail,
     pendingPermissions,
