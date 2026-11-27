@@ -153,6 +153,100 @@ pub fn git_review_diff(
     })
 }
 
+/// Result of committing an approved change set.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewCommitResult {
+    pub sha: String,
+    pub branch: Option<String>,
+}
+
+const MAX_COMMIT_MESSAGE_CHARS: usize = 5_000;
+
+fn git_with_index(root: &Path, index: &Path, args: &[&str]) -> Result<String, AppError> {
+    let out = Command::new(git_bin())
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_INDEX_FILE", index)
+        .args(args)
+        .output()
+        .map_err(|e| AppError::GitError(format!("Failed executing git: {e}")))?;
+    if !out.status.success() {
+        return Err(AppError::GitError(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn index_path(root: &Path) -> Result<std::path::PathBuf, AppError> {
+    let out = run_git(root, &["rev-parse", "--git-path", "index"])?;
+    let rel = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let p = Path::new(&rel);
+    Ok(if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    })
+}
+
+/// Git tree id of exactly what a commit of `scope` would contain right now,
+/// computed without touching the real index. Any edit after the review
+/// changes it, so an approval can be bound to the reviewed change set.
+pub fn review_tree_id(root: &Path, scope: ReviewDiffScope) -> Result<String, AppError> {
+    let index = index_path(root)?;
+    if scope == ReviewDiffScope::Staged {
+        return git_with_index(root, &index, &["write-tree"]);
+    }
+    let tmp = index.with_extension(format!("nostd-review-{}", std::process::id()));
+    if index.exists() {
+        fs::copy(&index, &tmp)?;
+    }
+    let result = git_with_index(root, &tmp, &["add", "-A"])
+        .and_then(|_| git_with_index(root, &tmp, &["write-tree"]));
+    let _ = fs::remove_file(&tmp);
+    result
+}
+
+/// Commits the change set only if it is still the one the user approved.
+/// Runs a normal `git commit`, so hooks and signing config apply.
+pub fn git_commit_approved(
+    root: &Path,
+    scope: ReviewDiffScope,
+    approved_tree: &str,
+    message: &str,
+) -> Result<ReviewCommitResult, AppError> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(AppError::GitError("The commit message is empty.".into()));
+    }
+    if message.chars().count() > MAX_COMMIT_MESSAGE_CHARS || message.contains('\0') {
+        return Err(AppError::GitError("The commit message is too long.".into()));
+    }
+    if !approved_tree.chars().all(|c| c.is_ascii_hexdigit()) || approved_tree.len() < 40 {
+        return Err(AppError::GitError("Invalid approval fingerprint.".into()));
+    }
+    if review_tree_id(root, scope)? != approved_tree {
+        return Err(AppError::GitError(
+            "The changes were edited after the review. Run the review again before committing."
+                .into(),
+        ));
+    }
+    if scope == ReviewDiffScope::WorkingTree {
+        run_git(root, &["add", "-A"])?;
+    }
+    run_git(root, &["commit", "-q", "-m", message])?;
+    let sha_out = run_git(root, &["rev-parse", "HEAD"])?;
+    let branch_out = run_git(root, &["branch", "--show-current"])?;
+    let branch = String::from_utf8_lossy(&branch_out.stdout)
+        .trim()
+        .to_string();
+    Ok(ReviewCommitResult {
+        sha: String::from_utf8_lossy(&sha_out.stdout).trim().to_string(),
+        branch: (!branch.is_empty()).then_some(branch),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +318,43 @@ mod tests {
         assert!(glob_matches("*.min.js", "dist/app.min.js"));
         assert!(glob_matches("vendor/**", "vendor/x/y.rs"));
         assert!(!glob_matches("vendor/**", "src/vendor.rs"));
+    }
+
+    #[test]
+    fn approved_commit_is_bound_to_the_reviewed_tree() {
+        let dir = tempdir().expect("tempdir");
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.name", "nostd-test"]);
+        git(repo, &["config", "user.email", "test@nostd.local"]);
+        git(repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(repo, &["add", "a.txt"]);
+        git(repo, &["commit", "-q", "-m", "init"]);
+
+        fs::write(repo.join("a.txt"), "two\n").unwrap();
+        fs::write(repo.join("new.txt"), "new\n").unwrap();
+        let tree = review_tree_id(repo, ReviewDiffScope::WorkingTree).unwrap();
+        // Fingerprinting must not stage anything.
+        let staged = run_git(repo, &["diff", "--cached", "--name-only"]).unwrap();
+        assert!(staged.stdout.is_empty());
+        assert_eq!(
+            tree,
+            review_tree_id(repo, ReviewDiffScope::WorkingTree).unwrap()
+        );
+
+        fs::write(repo.join("a.txt"), "three\n").unwrap();
+        let err =
+            git_commit_approved(repo, ReviewDiffScope::WorkingTree, &tree, "msg").unwrap_err();
+        assert!(err.to_string().contains("edited after the review"));
+
+        fs::write(repo.join("a.txt"), "two\n").unwrap();
+        let res = git_commit_approved(repo, ReviewDiffScope::WorkingTree, &tree, "Reviewed change")
+            .unwrap();
+        assert_eq!(res.sha.len(), 40);
+        assert_eq!(res.branch.as_deref(), Some("main"));
+        let status = run_git(repo, &["status", "--porcelain"]).unwrap();
+        assert!(status.stdout.is_empty());
+        assert!(git_commit_approved(repo, ReviewDiffScope::WorkingTree, "zz", "m").is_err());
     }
 }

@@ -1604,10 +1604,37 @@ pub async fn agent_build_review(
         if diff.files.is_empty() {
             return Err(AppError::GitError("There are no changes to review.".into()));
         }
-        Ok(build_review_request(&diff, &input))
+        let mut request = build_review_request(&diff, &input);
+        request.tree_id = git::review_tree_id(&dir, input.scope).ok();
+        Ok(request)
     })
     .await
     .map_err(|e| AppError::AgentError(format!("Review task failed: {e}")))?
+}
+
+/// Commits the reviewed changes after the user clicks "Approve & commit".
+/// Never called automatically; refuses if the files changed since the review.
+#[tauri::command]
+pub async fn agent_review_commit(
+    state: State<'_, AppState>,
+    source_session_id: Option<String>,
+    scope: git::ReviewDiffScope,
+    approved_tree: String,
+    message: String,
+) -> Result<git::ReviewCommitResult, AppError> {
+    let root = state.workspace.current_root()?;
+    let dir = match source_session_id.as_deref() {
+        Some(id) => PathBuf::from(state.agents.session_workdir(id)?),
+        None => root.clone(),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if dir != root && git::registered_linked_worktree(&root, &dir)?.is_none() {
+            return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
+        }
+        git::git_commit_approved(&dir, scope, &approved_tree, &message)
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Commit task failed: {e}")))?
 }
 
 #[tauri::command]

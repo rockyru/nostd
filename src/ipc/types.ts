@@ -837,6 +837,13 @@ export interface ReviewRequest {
   files: string[];
   diffBytes: number;
   truncated: boolean;
+  /** Git tree id of the full change set; binds an approval to what was reviewed. */
+  treeId: string | null;
+}
+
+export interface ReviewCommitResult {
+  sha: string;
+  branch: string | null;
 }
 
 export interface ReviewFinding {

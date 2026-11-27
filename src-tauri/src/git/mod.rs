@@ -9,7 +9,10 @@ use crate::error::AppError;
 use crate::workspace::{normalize_relative, path_to_slash, MAX_FILE_BYTES};
 
 mod review;
-pub use review::{git_review_diff, ReviewDiff, ReviewDiffScope};
+pub use review::{
+    git_commit_approved, git_review_diff, review_tree_id, ReviewCommitResult, ReviewDiff,
+    ReviewDiffScope,
+};
 
 fn git_bin() -> std::path::PathBuf {
     crate::platform::resolve_git_binary()

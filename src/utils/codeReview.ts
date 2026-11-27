@@ -120,3 +120,28 @@ export function atOrAboveSeverity(severity: ReviewSeverity, min: string | null |
   if (minIdx === -1) return true;
   return SEVERITY_ORDER.indexOf(severity) <= minIdx;
 }
+
+interface ApprovalRunLike {
+  sourceTitle: string;
+  depth: ReviewDepth;
+  round: number;
+  dismissedIds: readonly string[];
+  report: { findings: readonly ReviewFinding[] } | null;
+}
+
+/** Default commit message for an approved review chain (rounds oldest first). */
+export function buildApprovalCommitMessage(chain: readonly ApprovalRunLike[]): string {
+  const last = chain[chain.length - 1];
+  if (!last) return '';
+  const title = last.sourceTitle.trim().split('\n')[0].slice(0, 72) || 'Reviewed changes';
+  const dismissed = last.dismissedIds.length;
+  const fixed = chain
+    .slice(0, -1)
+    .reduce((n, r) => n + (r.report?.findings.length ?? 0) - r.dismissedIds.length, 0);
+  const lines = [
+    `Reviewed by nostd: ${REVIEW_DEPTH_LABELS[last.depth].label.toLowerCase()} review, ${last.round} round${last.round === 1 ? '' : 's'}.`,
+  ];
+  if (fixed > 0) lines.push(`Findings addressed in earlier rounds: ${fixed}.`);
+  if (dismissed > 0) lines.push(`Findings dismissed by the approver: ${dismissed}.`);
+  return `${title}\n\n${lines.join('\n')}`;
+}

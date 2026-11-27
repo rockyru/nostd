@@ -157,4 +157,39 @@ test.describe('agents workspace and provider picker', () => {
 
     tracker.assertClean();
   });
+  test('commits only after a clean review and an explicit human approval', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+
+    const composer = page.getByPlaceholder('Ask anything about this project...');
+    await composer.fill('add a bounded queue');
+    await page.getByRole('button', { name: '↑' }).click();
+    await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
+
+    await page.getByRole('tab', { name: 'Review' }).click();
+    const panel = page.getByRole('region', { name: 'Code review' });
+    await panel.getByRole('button', { name: 'Review changes' }).click();
+    await expect(panel).toContainText('Changes requested');
+    // Open findings: no approval step yet.
+    await expect(panel.getByRole('button', { name: 'Approve & commit' })).toHaveCount(0);
+
+    await panel.getByRole('button', { name: 'Dismiss all' }).click();
+    const message = panel.getByLabel('Commit message');
+    await expect(message).toHaveValue(/Findings dismissed by the approver: 2\./);
+    await message.fill('Bound the agent event queue');
+    await panel.getByRole('button', { name: 'Approve & commit' }).click();
+
+    await expect(panel.getByTestId('review-approved')).toContainText('c0ffee00');
+    await expect(panel.getByTestId('review-approved')).toContainText('feat/e2e-demo');
+
+    // The approval survives a reload.
+    await page.reload();
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    const runs = await page.evaluate(() => JSON.parse(localStorage.getItem('nostd.review.runs') ?? '[]'));
+    expect(runs.at(-1).approval.message).toBe('Bound the agent event queue');
+
+    tracker.assertClean();
+  });
 });
