@@ -12,6 +12,7 @@ import {
   repoListDirectory,
   repoSearch,
   removeRepoFromWorkspaceGroup,
+  updateWorkspaceGroupRepo,
   renameWorkspaceGroup as ipcRenameWorkspaceGroup,
   clearDirtyBuffer,
   createDirectory,
@@ -54,6 +55,7 @@ import type {
   SidebarPanelId,
   WorkspaceFsEventPayload,
   WorkspaceGroup,
+  WorkspaceGroupRepoUpdate,
   WorkspaceInfo,
   WorkspaceRecord,
 } from '../ipc/types';
@@ -468,6 +470,23 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       }
     } catch (err) {
       setError(err);
+    }
+  }
+
+  /** Saves role, default branch and dependencies; returns false when rejected (e.g. a cycle). */
+  async function updateRepository(
+    workspaceId: string,
+    update: WorkspaceGroupRepoUpdate,
+  ): Promise<boolean> {
+    const gid = activeGroupId.value;
+    if (!gid) return false;
+    try {
+      clearError();
+      replaceGroup(await updateWorkspaceGroupRepo(gid, workspaceId, update));
+      return true;
+    } catch (err) {
+      setError(err);
+      return false;
     }
   }
 
@@ -1135,6 +1154,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   return {
+    updateRepository,
     workspace,
     workspaceId,
     recentWorkspaces,

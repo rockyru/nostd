@@ -57,10 +57,11 @@ use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
     AgentConversationInput, AgentConversationSummary, AppSettings, DeploymentActionInput,
     DeploymentRecord, InfraAuditInput, InfraAuditRecord, PersistedTab, RepositoryBinding,
-    ServerProfile, ServerProfileInput, StorageService, WorkspaceGroup, WorkspaceRecord,
-    WorkspaceSessionState,
+    ServerProfile, ServerProfileInput, StorageService, WorkspaceGroup, WorkspaceGroupRepoUpdate,
+    WorkspaceRecord, WorkspaceSessionState,
 };
 use crate::terminal::PtyManager;
+use crate::workspace::dependency_graph::DependencyOrder;
 use crate::workspace::search::{self, SearchResponse};
 use crate::workspace::watcher::WorkspaceWatcher;
 use crate::workspace::{
@@ -253,6 +254,29 @@ pub fn workspace_group_remove_repo(
     state
         .storage
         .remove_repo_from_workspace_group(&group_id, &workspace_id)
+}
+
+/// Sets a repository's role, default branch and `dependsOn` (repositories of
+/// the same workspace). Cycles and self-dependencies are rejected.
+#[tauri::command]
+pub fn workspace_group_update_repo(
+    state: State<'_, AppState>,
+    group_id: String,
+    workspace_id: String,
+    update: WorkspaceGroupRepoUpdate,
+) -> Result<WorkspaceGroup, AppError> {
+    state
+        .storage
+        .update_workspace_group_repo(&group_id, &workspace_id, &update)
+}
+
+/// Dependencies-first order and parallel layers of a workspace's repositories.
+#[tauri::command]
+pub fn workspace_group_dependency_order(
+    state: State<'_, AppState>,
+    group_id: String,
+) -> Result<DependencyOrder, AppError> {
+    state.storage.workspace_group_dependency_order(&group_id)
 }
 
 /// Marks the workspace as current and, optionally, which repository is active.

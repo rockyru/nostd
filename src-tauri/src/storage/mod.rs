@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::error::AppError;
 use crate::ssh::metrics::{DiskMount, LinuxMetricsSnapshot};
 use crate::ssh::validation::{validate_hostname, validate_port, validate_username};
+use crate::workspace::dependency_graph::{dependency_order, DependencyOrder, GraphError, RepoNode};
 use crate::workspace::MAX_FILE_BYTES;
 
 const DEFAULT_SETTINGS_KEY: &str = "workbench";
@@ -93,6 +94,19 @@ pub struct WorkspaceGroupRepo {
     pub name: String,
     pub canonical_path: String,
     pub role: Option<String>,
+    pub default_branch: Option<String>,
+    /// Ids of repositories in the same workspace this one depends on (W7).
+    pub depends_on: Vec<String>,
+}
+
+/// Editable metadata of a repository inside a workspace.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGroupRepoUpdate {
+    pub role: Option<String>,
+    pub default_branch: Option<String>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
 }
 
 /// A named workspace: an ordered group of repositories, one of them active.
@@ -650,9 +664,18 @@ impl StorageService {
 
         let mut repo_stmt = conn
             .prepare(
-                "SELECT w.id, w.name, w.canonical_path, r.role
+                "SELECT w.id, w.name, w.canonical_path, r.role, r.default_branch
                  FROM workspace_group_repos r JOIN workspaces w ON w.id = r.workspace_id
                  WHERE r.group_id = ?1 ORDER BY r.position ASC",
+            )
+            .map_err(map_sqlite_err)?;
+        let mut dep_stmt = conn
+            .prepare(
+                "SELECT d.workspace_id, d.depends_on_id
+                 FROM workspace_group_repo_deps d
+                 JOIN workspace_group_repos r
+                   ON r.group_id = d.group_id AND r.workspace_id = d.depends_on_id
+                 WHERE d.group_id = ?1 ORDER BY r.position ASC",
             )
             .map_err(map_sqlite_err)?;
         let mut out = Vec::with_capacity(groups.len());
@@ -664,11 +687,25 @@ impl StorageService {
                         name: row.get(1)?,
                         canonical_path: row.get(2)?,
                         role: row.get(3)?,
+                        default_branch: row.get(4)?,
+                        depends_on: Vec::new(),
                     })
                 })
                 .map_err(map_sqlite_err)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(map_sqlite_err)?;
+            let edges = dep_stmt
+                .query_map(params![g.id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(map_sqlite_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_sqlite_err)?;
+            for (from, to) in edges {
+                if let Some(r) = g.repos.iter_mut().find(|r| r.workspace_id == from) {
+                    r.depends_on.push(to);
+                }
+            }
             out.push(g);
         }
         Ok(out)
@@ -795,6 +832,112 @@ impl StorageService {
         .map_err(map_sqlite_err)?;
         drop(conn);
         self.get_workspace_group(group_id)
+    }
+
+    /// Sets a repository's role, default branch and same-workspace dependencies.
+    /// Rejects self-dependencies, repositories outside the workspace and cycles;
+    /// nothing is written when validation fails.
+    pub fn update_workspace_group_repo(
+        &self,
+        group_id: &str,
+        workspace_id: &str,
+        update: &WorkspaceGroupRepoUpdate,
+    ) -> Result<WorkspaceGroup, AppError> {
+        let group = self.get_workspace_group(group_id)?;
+        if !group.repos.iter().any(|r| r.workspace_id == workspace_id) {
+            return Err(AppError::NotFound(format!(
+                "Repository {workspace_id} in workspace {group_id}"
+            )));
+        }
+        let role = validate_repo_role(update.role.as_deref())?;
+        let default_branch = validate_default_branch(update.default_branch.as_deref())?;
+        let mut depends_on: Vec<String> = Vec::new();
+        for d in &update.depends_on {
+            if !depends_on.contains(d) {
+                depends_on.push(d.clone());
+            }
+        }
+
+        let name_of = |id: &str| {
+            group
+                .repos
+                .iter()
+                .find(|r| r.workspace_id == id)
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| id.to_string())
+        };
+        let nodes: Vec<RepoNode> = group
+            .repos
+            .iter()
+            .map(|r| RepoNode {
+                id: r.workspace_id.clone(),
+                depends_on: if r.workspace_id == workspace_id {
+                    depends_on.clone()
+                } else {
+                    r.depends_on.clone()
+                },
+            })
+            .collect();
+        dependency_order(&nodes).map_err(|e| {
+            AppError::InvalidInput(match e {
+                GraphError::SelfDependency(id) => {
+                    format!("{} cannot depend on itself", name_of(&id))
+                }
+                GraphError::UnknownRepository { dependency, .. } => format!(
+                    "{dependency} is not a repository of workspace {}",
+                    group.name
+                ),
+                GraphError::Cycle(path) => format!(
+                    "Dependency cycle: {}",
+                    path.iter()
+                        .map(|id| name_of(id))
+                        .collect::<Vec<_>>()
+                        .join(" -> ")
+                ),
+            })
+        })?;
+
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(map_sqlite_err)?;
+        tx.execute(
+            "UPDATE workspace_group_repos SET role = ?1, default_branch = ?2
+             WHERE group_id = ?3 AND workspace_id = ?4",
+            params![role, default_branch, group_id, workspace_id],
+        )
+        .map_err(map_sqlite_err)?;
+        tx.execute(
+            "DELETE FROM workspace_group_repo_deps WHERE group_id = ?1 AND workspace_id = ?2",
+            params![group_id, workspace_id],
+        )
+        .map_err(map_sqlite_err)?;
+        for d in &depends_on {
+            tx.execute(
+                "INSERT INTO workspace_group_repo_deps (group_id, workspace_id, depends_on_id)
+                 VALUES (?1, ?2, ?3)",
+                params![group_id, workspace_id, d],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        tx.commit().map_err(map_sqlite_err)?;
+        drop(conn);
+        self.get_workspace_group(group_id)
+    }
+
+    /// Dependencies-first order and layers of a workspace's repositories.
+    pub fn workspace_group_dependency_order(
+        &self,
+        group_id: &str,
+    ) -> Result<DependencyOrder, AppError> {
+        let group = self.get_workspace_group(group_id)?;
+        let nodes: Vec<RepoNode> = group
+            .repos
+            .iter()
+            .map(|r| RepoNode {
+                id: r.workspace_id.clone(),
+                depends_on: r.depends_on.clone(),
+            })
+            .collect();
+        dependency_order(&nodes).map_err(|e| AppError::InvalidInput(e.to_string()))
     }
 
     /// Marks a workspace as the most recently used and sets its active repository.
@@ -1935,8 +2078,78 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
         .map_err(map_sqlite_err)?;
     }
 
+    let has_v9: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 9",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v9.is_none() {
+        // Repository dependency graph (W7): default branch per repository and
+        // same-workspace `dependsOn` edges, removed with either endpoint.
+        tx.execute_batch(
+            "ALTER TABLE workspace_group_repos ADD COLUMN default_branch TEXT;
+            CREATE TABLE IF NOT EXISTS workspace_group_repo_deps (
+                group_id TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                depends_on_id TEXT NOT NULL,
+                PRIMARY KEY (group_id, workspace_id, depends_on_id),
+                FOREIGN KEY (group_id, workspace_id)
+                    REFERENCES workspace_group_repos(group_id, workspace_id) ON DELETE CASCADE,
+                FOREIGN KEY (group_id, depends_on_id)
+                    REFERENCES workspace_group_repos(group_id, workspace_id) ON DELETE CASCADE,
+                CHECK (workspace_id <> depends_on_id)
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
     tx.commit().map_err(map_sqlite_err)?;
     Ok(())
+}
+
+const MAX_ROLE_LEN: usize = 40;
+const MAX_BRANCH_LEN: usize = 200;
+
+fn validate_repo_role(role: Option<&str>) -> Result<Option<String>, AppError> {
+    let Some(role) = role.map(str::trim).filter(|r| !r.is_empty()) else {
+        return Ok(None);
+    };
+    if role.chars().count() > MAX_ROLE_LEN || role.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput(format!(
+            "Role must be at most {MAX_ROLE_LEN} printable characters"
+        )));
+    }
+    Ok(Some(role.to_string()))
+}
+
+/// Accepts a conservative subset of git branch names.
+fn validate_default_branch(branch: Option<&str>) -> Result<Option<String>, AppError> {
+    let Some(b) = branch.map(str::trim).filter(|b| !b.is_empty()) else {
+        return Ok(None);
+    };
+    let ok = b.len() <= MAX_BRANCH_LEN
+        && b.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        && !b.starts_with(['-', '/', '.'])
+        && !b.ends_with(['/', '.'])
+        && !b.ends_with(".lock")
+        && !b.contains("..")
+        && !b.contains("//")
+        && !b.contains("/.");
+    if !ok {
+        return Err(AppError::InvalidInput(format!("Invalid branch name: {b}")));
+    }
+    Ok(Some(b.to_string()))
 }
 
 fn row_to_server_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<ServerProfile> {
@@ -2195,6 +2408,90 @@ mod tests {
             .expect("list ws")
             .iter()
             .any(|w| w.id == api));
+    }
+
+    #[test]
+    fn repo_dependencies_validate_order_and_cascade() {
+        let svc = StorageService::open_in_memory().expect("in-memory db");
+        let g = svc.create_workspace_group("W").expect("create");
+        for name in ["web", "api", "shared"] {
+            svc.add_repo_to_workspace_group(&g.id, &format!("/tmp/{name}"), name)
+                .expect("add");
+        }
+        let other = svc.create_workspace_group("Other").expect("other");
+        let other = svc
+            .add_repo_to_workspace_group(&other.id, "/tmp/elsewhere", "elsewhere")
+            .expect("add other");
+        let g = svc.list_workspace_groups().expect("list");
+        let g = g.iter().find(|x| x.name == "W").unwrap().clone();
+        let id = |n: &str| {
+            g.repos
+                .iter()
+                .find(|r| r.name == n)
+                .unwrap()
+                .workspace_id
+                .clone()
+        };
+        let (web, api, shared) = (id("web"), id("api"), id("shared"));
+        let set = |repo: &str, deps: &[&String]| {
+            svc.update_workspace_group_repo(
+                &g.id,
+                repo,
+                &WorkspaceGroupRepoUpdate {
+                    role: Some(" frontend ".into()),
+                    default_branch: Some("main".into()),
+                    depends_on: deps.iter().map(|s| s.to_string()).collect(),
+                },
+            )
+        };
+
+        let updated = set(&web, &[&api, &api]).expect("web -> api");
+        let w = updated
+            .repos
+            .iter()
+            .find(|r| r.workspace_id == web)
+            .unwrap();
+        assert_eq!(w.depends_on, vec![api.clone()]);
+        assert_eq!(w.role.as_deref(), Some("frontend"));
+        assert_eq!(w.default_branch.as_deref(), Some("main"));
+        set(&api, &[&shared]).expect("api -> shared");
+
+        let order = svc.workspace_group_dependency_order(&g.id).expect("order");
+        assert_eq!(order.order, vec![shared.clone(), api.clone(), web.clone()]);
+        assert_eq!(order.layers.len(), 3);
+
+        // Cycle, self and cross-workspace dependencies are rejected unchanged.
+        let err = set(&shared, &[&web]).unwrap_err().to_string();
+        assert!(
+            err.contains("Dependency cycle: web -> api -> shared -> web"),
+            "{err}"
+        );
+        assert!(set(&api, &[&api])
+            .unwrap_err()
+            .to_string()
+            .contains("itself"));
+        let elsewhere = other.repos[0].workspace_id.clone();
+        assert!(set(&api, &[&elsewhere]).is_err());
+        assert!(svc
+            .update_workspace_group_repo(
+                &g.id,
+                &api,
+                &WorkspaceGroupRepoUpdate {
+                    default_branch: Some("bad..branch".into()),
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        let order2 = svc.workspace_group_dependency_order(&g.id).expect("order");
+        assert_eq!(order2, order);
+
+        // Removing a repository drops edges pointing at it.
+        svc.remove_repo_from_workspace_group(&g.id, &api)
+            .expect("remove");
+        let g2 = svc.list_workspace_groups().expect("list");
+        let g2 = g2.iter().find(|x| x.id == g.id).unwrap();
+        assert!(g2.repos.iter().all(|r| r.depends_on.is_empty()));
+        svc.delete_workspace_group(&g.id).expect("delete");
     }
 
     #[test]

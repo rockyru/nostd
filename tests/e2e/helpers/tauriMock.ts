@@ -274,7 +274,14 @@ export async function installTauriMock(
               name: String(args.name ?? '').trim(),
               activeRepoId: null as string | null,
               lastOpenedMs: ++groupClock,
-              repos: [] as Array<{ workspaceId: string; name: string; canonicalPath: string; role: null }>,
+              repos: [] as Array<{
+                workspaceId: string;
+                name: string;
+                canonicalPath: string;
+                role: string | null;
+                defaultBranch: string | null;
+                dependsOn: string[];
+              }>,
             };
             workspaceGroups.push(g);
             return structuredClone(g);
@@ -284,7 +291,7 @@ export async function installTauriMock(
             const path = String(args.path);
             const repoId = path === workspacePath ? workspaceId : `w-${path}`;
             if (!g.repos.some((r) => r.workspaceId === repoId)) {
-              g.repos.push({ workspaceId: repoId, name: path.split('/').pop() ?? path, canonicalPath: path, role: null });
+              g.repos.push({ workspaceId: repoId, name: path.split('/').pop() ?? path, canonicalPath: path, role: null, defaultBranch: null, dependsOn: [] });
             }
             g.activeRepoId = repoId;
             g.lastOpenedMs = ++groupClock;
@@ -296,6 +303,15 @@ export async function installTauriMock(
             g.lastOpenedMs = ++groupClock;
             return structuredClone(g);
           }
+          case 'workspace_group_update_repo': {
+            const g = workspaceGroups.find((x) => x.id === args.groupId)!;
+            const r = g.repos.find((x) => x.workspaceId === args.workspaceId)!;
+            const u = args.update as { role: string | null; defaultBranch: string | null; dependsOn: string[] };
+            r.role = u.role;
+            r.defaultBranch = u.defaultBranch;
+            r.dependsOn = [...new Set(u.dependsOn)];
+            return structuredClone(g);
+          }
           case 'workspace_group_rename': {
             const g = workspaceGroups.find((x) => x.id === args.groupId)!;
             g.name = String(args.name);
@@ -304,6 +320,7 @@ export async function installTauriMock(
           case 'workspace_group_remove_repo': {
             const g = workspaceGroups.find((x) => x.id === args.groupId)!;
             g.repos = g.repos.filter((r) => r.workspaceId !== args.workspaceId);
+            g.repos.forEach((r) => (r.dependsOn = r.dependsOn.filter((d) => d !== args.workspaceId)));
             if (g.activeRepoId === args.workspaceId) g.activeRepoId = g.repos[0]?.workspaceId ?? null;
             return structuredClone(g);
           }

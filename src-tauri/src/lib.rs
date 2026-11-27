@@ -76,6 +76,8 @@ pub fn run() {
             commands::workspace_group_add_repo,
             commands::workspace_group_remove_repo,
             commands::workspace_group_activate,
+            commands::workspace_group_update_repo,
+            commands::workspace_group_dependency_order,
             commands::repo_list_directory,
             commands::repo_search,
             commands::repo_git_status,

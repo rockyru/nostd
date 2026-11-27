@@ -33,8 +33,8 @@ vi.mock('../ipc/client', async (importOriginal) => {
   };
 });
 
-const api = { workspaceId: 'w-api', name: 'pulse-api', canonicalPath: '/src/pulse-api', role: null };
-const web = { workspaceId: 'w-web', name: 'pulse-web', canonicalPath: '/src/pulse-web', role: null };
+const api = { workspaceId: 'w-api', name: 'pulse-api', canonicalPath: '/src/pulse-api', role: null, defaultBranch: null, dependsOn: [] };
+const web = { workspaceId: 'w-web', name: 'pulse-web', canonicalPath: '/src/pulse-web', role: null, defaultBranch: null, dependsOn: [] };
 
 function group(over: Partial<WorkspaceGroup> = {}): WorkspaceGroup {
   return {
