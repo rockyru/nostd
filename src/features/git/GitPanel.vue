@@ -245,12 +245,24 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
   font-weight: 600;
 }
 
+.repo-line-name {
+  flex-shrink: 0;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .repo-line-meta {
-  margin-left: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
   font-size: 10.5px;
   font-weight: 400;
   color: var(--text-muted);
-  white-space: nowrap;
 }
 
 .repo-line-meta.dirty {

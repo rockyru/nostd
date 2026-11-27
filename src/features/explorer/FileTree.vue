@@ -157,7 +157,9 @@ async function submitCreate(): Promise<void> {
           >
             <span class="chev">{{ isRootOpen(repo.workspaceId) ? '▾' : '▸' }}</span>
             <span class="repo-root-name">{{ repo.name }}</span>
-            <span class="repo-root-meta">{{ rootMeta(repo.workspaceId) }}</span>
+            <span class="repo-root-meta" :title="rootMeta(repo.workspaceId)">{{
+              rootMeta(repo.workspaceId)
+            }}</span>
           </button>
           <template v-if="isRootOpen(repo.workspaceId)">
             <template v-if="repo.workspaceId === store.focusedRepoId">
@@ -357,17 +359,25 @@ async function submitCreate(): Promise<void> {
 }
 
 .repo-root-name {
+  flex-shrink: 0;
+  max-width: 70%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* Branch and changes give way first, truncating on the right. */
 .repo-root-meta {
-  margin-left: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
   font-weight: 400;
   font-size: 10.5px;
   color: var(--text-muted);
-  white-space: nowrap;
 }
 
 .empty {
