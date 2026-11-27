@@ -9,11 +9,17 @@ import type { AgentProviderId, ProviderDescriptor } from '../../ipc/types';
 export const PROVIDER_INSTALL_COMMANDS: Partial<Record<AgentProviderId, string>> = {
   'claude-terminal': 'curl -fsSL https://claude.ai/install.sh | bash',
   antigravity: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+  // Homebrew links the cask binary into /opt/homebrew/bin (allowlisted).
+  codex: 'brew install --cask codex',
 };
 
-/** Providers the chat picker can use (stream-json Claude Code or ACP v1). */
-export function isChatProvider(p: ProviderDescriptor): boolean {
-  return p.provider === 'claude-terminal' || p.transport === 'acp-v1';
+/** Providers the chat picker can use (Claude Code stream-json, ACP v1, Codex App Server). */
+export function isChatProvider(p: Pick<ProviderDescriptor, 'provider' | 'transport'>): boolean {
+  return (
+    p.provider === 'claude-terminal' ||
+    p.transport === 'acp-v1' ||
+    p.transport === 'codex-app-server'
+  );
 }
 
 /** Chat providers with a known installer, installed or not (missing ones first). */

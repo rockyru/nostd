@@ -4,6 +4,7 @@ import type { AgentSessionSummary, ProviderDescriptor } from '../../ipc/types';
 import { resolveSessionStatus, type SessionStatus } from '../../utils/sessionStatus';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { isChatProvider } from './providerInstall';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
@@ -79,7 +80,7 @@ function startNewAgentSession(): void {
 
 function onLaunchProvider(desc: ProviderDescriptor): void {
   if (!desc.enabled) return;
-  if (desc.transport === 'acp-v1' || desc.provider === 'claude-terminal') {
+  if (isChatProvider(desc)) {
     void agents.startAcpSession(desc.provider);
   } else if (desc.transport === 'interactive-pty') {
     agents.launchInteractivePtyProvider(desc.provider);

@@ -4,6 +4,7 @@ import type { AgentProviderId } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import ProviderIcon from '../../components/ProviderIcon.vue';
 import OpsIcon from './OpsIcon.vue';
+import { isChatProvider } from '../agents/providerInstall';
 
 const props = defineProps<{
   label: string;
@@ -32,9 +33,7 @@ function onOutside(ev: MouseEvent): void {
 
 /** Chat-capable providers that are installed and enabled. */
 const providers = computed(() =>
-  agents.providers.filter(
-    (p) => p.enabled && (p.provider === 'claude-terminal' || p.transport === 'acp-v1'),
-  ),
+  agents.providers.filter((p) => p.enabled && isChatProvider(p)),
 );
 
 function providerLabel(id: AgentProviderId): string {

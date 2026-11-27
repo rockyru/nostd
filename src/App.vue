@@ -31,6 +31,7 @@ import { useOpsStore } from './stores/ops';
 import { useServersStore } from './stores/servers';
 import { resolveSessionStatus } from './utils/sessionStatus';
 import { useWorkspaceStore, type WorkspaceMode } from './stores/workspace';
+import { isChatProvider } from './features/agents/providerInstall';
 
 const store = useWorkspaceStore();
 const serversStore = useServersStore();
@@ -292,9 +293,7 @@ const topbarAgentStatus = computed(() => {
   const failed = count('failed');
   const completed = count('completed');
   if (live.length === 0) {
-    const anyProvider = agentsStore.providers.some(
-      (p) => (p.provider === 'claude-terminal' || p.transport === 'acp-v1') && p.enabled,
-    );
+    const anyProvider = agentsStore.providers.some((p) => isChatProvider(p) && p.enabled);
     return {
       label: 'No agents running',
       detail: anyProvider ? 'Start one from Agents' : 'No agent CLI installed',
