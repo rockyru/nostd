@@ -1,11 +1,89 @@
 import type { AgentWorkflowConfig, AgentWorkflowProfile } from '../ipc/types';
 
-export function workflowPreset(profile: AgentWorkflowProfile): AgentWorkflowConfig {
-  switch (profile) {
+export type CanonicalExecutionStrategyId =
+  | 'performance'
+  | 'balanced'
+  | 'economy'
+  | 'precision'
+  | 'manual';
+
+export interface ExecutionStrategyOption {
+  id: CanonicalExecutionStrategyId;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const EXECUTION_STRATEGIES: readonly ExecutionStrategyOption[] = [
+  {
+    id: 'performance',
+    label: 'Performance',
+    shortLabel: 'Performance',
+    description: 'Prioritize speed and parallel execution.',
+  },
+  {
+    id: 'balanced',
+    label: 'Balanced · Default',
+    shortLabel: 'Balanced',
+    description: 'Optimize model selection, context and task delegation.',
+  },
+  {
+    id: 'economy',
+    label: 'Economy',
+    shortLabel: 'Economy',
+    description: 'Minimize token consumption and subscription usage.',
+  },
+  {
+    id: 'precision',
+    label: 'Precision',
+    shortLabel: 'Precision',
+    description: 'Prioritize reasoning, validation and code quality.',
+  },
+  {
+    id: 'manual',
+    label: 'Manual',
+    shortLabel: 'Manual',
+    description: 'Disable automatic model routing and delegation.',
+  },
+];
+
+function canonicalProfile(rawProfile: string | undefined): AgentWorkflowConfig['profile'] {
+  switch (rawProfile) {
     case 'max-savings':
+    case 'economy':
+      return 'economy';
+    case 'max-capability':
+    case 'precision':
+      return 'precision';
+    case 'performance':
+    case 'balanced':
+    case 'manual':
+    case 'custom':
+      return rawProfile;
+    default:
+      return 'balanced';
+  }
+}
+
+export function workflowPreset(profile: AgentWorkflowProfile): AgentWorkflowConfig {
+  switch (canonicalProfile(profile)) {
+    case 'performance':
       return {
         enabled: true,
-        profile: 'max-savings',
+        profile: 'performance',
+        antigravityPreferOrchestrator: true,
+        antigravityModelHint: 'flash',
+        claudeSubagentHints: true,
+        claudeFallbackModel: null,
+        adaptiveEffort: true,
+        httpMaxHistoryMessages: 16,
+        httpConciseSystemPrompt: true,
+        compactSuggestPct: 70,
+      };
+    case 'economy':
+      return {
+        enabled: true,
+        profile: 'economy',
         antigravityPreferOrchestrator: true,
         antigravityModelHint: 'orchestrator',
         claudeSubagentHints: true,
@@ -15,10 +93,10 @@ export function workflowPreset(profile: AgentWorkflowProfile): AgentWorkflowConf
         httpConciseSystemPrompt: true,
         compactSuggestPct: 60,
       };
-    case 'max-capability':
+    case 'precision':
       return {
         enabled: true,
-        profile: 'max-capability',
+        profile: 'precision',
         antigravityPreferOrchestrator: true,
         antigravityModelHint: 'orchestrator',
         claudeSubagentHints: true,
@@ -26,6 +104,19 @@ export function workflowPreset(profile: AgentWorkflowProfile): AgentWorkflowConf
         adaptiveEffort: true,
         httpMaxHistoryMessages: 40,
         httpConciseSystemPrompt: true,
+        compactSuggestPct: 85,
+      };
+    case 'manual':
+      return {
+        enabled: false,
+        profile: 'manual',
+        antigravityPreferOrchestrator: false,
+        antigravityModelHint: 'orchestrator',
+        claudeSubagentHints: false,
+        claudeFallbackModel: null,
+        adaptiveEffort: false,
+        httpMaxHistoryMessages: 0,
+        httpConciseSystemPrompt: false,
         compactSuggestPct: 85,
       };
     case 'custom':
@@ -82,14 +173,9 @@ export function normalizeAgentWorkflowConfig(
   if (!raw || typeof raw !== 'object') {
     return { ...base };
   }
-  const rawProfile = raw.profile;
-  const profile: AgentWorkflowProfile =
-    rawProfile === 'balanced' ||
-    rawProfile === 'max-savings' ||
-    rawProfile === 'max-capability' ||
-    rawProfile === 'custom'
-      ? rawProfile
-      : 'balanced';
+  const profile = canonicalProfile(raw.profile);
+  const enabled =
+    profile === 'manual' ? false : typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled;
 
   const cleanedHint = Array.from(
     (typeof raw.antigravityModelHint === 'string' ? raw.antigravityModelHint : '').trim(),
@@ -112,7 +198,7 @@ export function normalizeAgentWorkflowConfig(
     : base.compactSuggestPct;
 
   return {
-    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
+    enabled,
     profile,
     antigravityPreferOrchestrator:
       typeof raw.antigravityPreferOrchestrator === 'boolean'
@@ -133,6 +219,32 @@ export function normalizeAgentWorkflowConfig(
         : base.httpConciseSystemPrompt,
     compactSuggestPct,
   };
+}
+
+export function activeExecutionStrategyLabel(cfg: AgentWorkflowConfig): string {
+  if (!cfg.enabled || cfg.profile === 'manual') return 'Manual';
+  if (cfg.profile === 'custom') return 'Custom';
+  const match = EXECUTION_STRATEGIES.find((s) => s.id === canonicalProfile(cfg.profile));
+  return match ? match.shortLabel : 'Balanced';
+}
+
+export function describeProviderStrategySupport(provider: string | null | undefined): string {
+  switch (provider) {
+    case 'antigravity':
+      return 'Antigravity applies model routing, orchestrator selection and /compact hints within your ACP session.';
+    case 'claude-terminal':
+      return 'Claude Code applies adaptive reasoning effort, parallel subagent exploration hints and /compact thresholds.';
+    case 'codex':
+      return 'Codex adjusts adaptive reasoning effort (intersected with your selected model capabilities).';
+    case 'local':
+      return 'Ollama applies sliding history windowing and concise system prompts locally.';
+    case 'openrouter':
+    case 'openai-api':
+    case 'anthropic-api':
+      return 'Metered API providers apply bounded history windows and concise prompts to reduce per-turn token usage.';
+    default:
+      return 'Available optimizations adapt automatically to each provider’s native capabilities.';
+  }
 }
 
 const COMPLEX_KEYWORDS = [
@@ -188,10 +300,11 @@ export function classifyPromptEffort(
     !trimmed.includes('\n') &&
     !CODING_VERBS.some((kw) => lower.includes(kw));
 
-  if (profile === 'max-savings') {
+  const normalized = canonicalProfile(profile);
+  if (normalized === 'economy' || normalized === 'performance') {
     return isComplex ? 'medium' : 'low';
   }
-  if (profile === 'max-capability') {
+  if (normalized === 'precision') {
     return isSimple ? 'medium' : 'high';
   }
   if (isComplex) return 'high';

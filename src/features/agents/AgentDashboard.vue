@@ -34,6 +34,7 @@ import AgentComposer, {
   type SlashCommandOption,
 } from './AgentComposer.vue';
 import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
+import AgentOrchestrationView from './AgentOrchestrationView.vue';
 import ToolDiffView from './ToolDiffView.vue';
 import AttachmentViewer from './AttachmentViewer.vue';
 import QuestionCard from './QuestionCard.vue';
@@ -46,11 +47,15 @@ import { extractToolDiffs, type ToolDiff } from '../../utils/toolDiff';
 import {
   shortFilePath,
   summarizeDiffGroup,
-  summarizeToolGroup,
   type ChangesEntry,
   type ChangesGroupSummary,
-  type ToolGroupSummary,
 } from '../../utils/turnSummary';
+import {
+  summarizeExecutionTimeline,
+  type ExecutionTimelineItem,
+  type ExecutionTimelineSummary,
+} from '../../utils/executionTimeline';
+import { computeOrchestrationSnapshot } from '../../utils/orchestrationGraph';
 import { resolveSessionStatus } from '../../utils/sessionStatus';
 import { claudeContextTokens } from '../../utils/claudeUsage';
 import { CODEX_RATE_LIMITS_METHOD, CODEX_USAGE_METHOD, codexUsage } from '../../utils/codexUsage';
@@ -116,7 +121,7 @@ function eventsInCurrentContext(events: AgentEvent[]): AgentEvent[] {
   return events;
 }
 const showInspector = ref(true);
-const inspectorTab = ref<'context' | 'terminal'>('context');
+const inspectorTab = ref<'context' | 'orchestration' | 'terminal'>('context');
 const inspectorWidth = ref(310);
 let inspectorResizeCleanup: (() => void) | null = null;
 
@@ -164,9 +169,11 @@ const composerRef = ref<InstanceType<typeof AgentComposer> | null>(null);
 const openToolGroups = ref<Record<string, boolean>>({});
 const openDiffKeys = ref<Record<string, boolean>>({});
 
-function onToggleToolGroup(blockId: string, ev: Event): void {
-  const isOpen = (ev.target as HTMLDetailsElement).open;
-  openToolGroups.value = { ...openToolGroups.value, [blockId]: isOpen };
+function toggleToolGroup(blockId: string): void {
+  openToolGroups.value = {
+    ...openToolGroups.value,
+    [blockId]: !openToolGroups.value[blockId],
+  };
 }
 
 function toggleDiffEntry(key: string): void {
@@ -831,12 +838,13 @@ const turnTelemetry = computed(() =>
 );
 const telemetryExpanded = ref(false);
 const telemetryNow = ref(Date.now());
+const lastTurnElapsedBySession = ref<Record<string, string>>({});
 let telemetryTimer: ReturnType<typeof setInterval> | null = null;
 let telemetryFallbackStart: number | null = null;
 
 watch(
   () => agents.loading,
-  (loading) => {
+  (loading, prevLoading) => {
     if (loading) {
       telemetryNow.value = Date.now();
       telemetryFallbackStart = Date.now();
@@ -846,6 +854,16 @@ watch(
         }, 1000);
       }
     } else {
+      const sid = agents.activeSessionId;
+      if (prevLoading && sid) {
+        const startedAt = agents.promptStartedAt[sid] || telemetryFallbackStart;
+        if (startedAt) {
+          lastTurnElapsedBySession.value = {
+            ...lastTurnElapsedBySession.value,
+            [sid]: formatElapsed(Date.now() - startedAt),
+          };
+        }
+      }
       telemetryFallbackStart = null;
       telemetryExpanded.value = false;
       if (telemetryTimer) {
@@ -981,17 +999,27 @@ const telemetryStats = computed(() => {
 });
 
 type DraftTimelineBlock =
-  | { kind: 'item'; id: string; item: ChatTimelineItem }
-  | { kind: 'tools'; id: string; items: ChatTimelineItem[] }
-  | { kind: 'changes'; id: string; items: ChatTimelineItem[] };
+  | { kind: 'item'; id: string; item: ChatTimelineItem; afterLastUser: boolean }
+  | { kind: 'tools'; id: string; items: ExecutionTimelineItem[]; afterLastUser: boolean }
+  | { kind: 'changes'; id: string; items: ChatTimelineItem[]; afterLastUser: boolean };
 
 type TimelineBlock =
-  | { kind: 'item'; id: string; item: ChatTimelineItem }
-  | { kind: 'tools'; id: string; items: ChatTimelineItem[]; summary: ToolGroupSummary }
+  | { kind: 'item'; id: string; item: ChatTimelineItem; afterLastUser: boolean }
+  | {
+      kind: 'tools';
+      id: string;
+      items: ExecutionTimelineItem[];
+      summary: ExecutionTimelineSummary;
+      isLive: boolean;
+    }
   | { kind: 'changes'; id: string; items: ChatTimelineItem[]; summary: ChangesGroupSummary };
 
-function isPlainToolStep(item: ChatTimelineItem): boolean {
+function isPlainToolStep(item: ChatTimelineItem): item is ChatTimelineItem & { kind: 'tool' } {
   return item.kind === 'tool' && !item.questions?.length && !item.diffs?.length;
+}
+
+function isActivityStep(item: ChatTimelineItem): item is ChatTimelineItem & ExecutionTimelineItem {
+  return item.kind === 'thought' || isPlainToolStep(item);
 }
 
 function isDiffToolStep(item: ChatTimelineItem): boolean {
@@ -999,13 +1027,25 @@ function isDiffToolStep(item: ChatTimelineItem): boolean {
 }
 
 /**
- * Consecutive plain tool steps collapse into one summary activity card, and
- * consecutive file-diff steps group into one compact Changes card.
+ * Consecutive reasoning thoughts and plain tool steps consolidate into one
+ * expandable execution timeline card, and consecutive file-diff steps group
+ * into one compact Changes card.
  */
 const timelineBlocks = computed<TimelineBlock[]>(() => {
+  const rawItems = chatTimeline.value;
+  let lastUserIdx = -1;
+  for (let i = rawItems.length - 1; i >= 0; i -= 1) {
+    if (rawItems[i].kind === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
   const draftBlocks: DraftTimelineBlock[] = [];
   let prevItem: ChatTimelineItem | null = null;
-  for (const item of chatTimeline.value) {
+  for (let idx = 0; idx < rawItems.length; idx += 1) {
+    const item = rawItems[idx];
+    const afterLastUser = idx > lastUserIdx;
     // ACP echoes ask_question prompts as a bulleted `[1] ...` assistant message right after the tool call.
     if (
       item.kind === 'assistant' &&
@@ -1015,35 +1055,77 @@ const timelineBlocks = computed<TimelineBlock[]>(() => {
       continue;
     }
     prevItem = item;
-    if (isPlainToolStep(item)) {
+    if (isActivityStep(item)) {
       const last = draftBlocks[draftBlocks.length - 1];
       if (last && last.kind === 'tools') {
         last.items.push(item);
+        last.afterLastUser = last.afterLastUser || afterLastUser;
       } else {
-        draftBlocks.push({ kind: 'tools', id: `tools-${item.id}`, items: [item] });
+        draftBlocks.push({
+          kind: 'tools',
+          id: `tools-${item.id}`,
+          items: [item],
+          afterLastUser,
+        });
       }
     } else if (isDiffToolStep(item)) {
       const last = draftBlocks[draftBlocks.length - 1];
       if (last && last.kind === 'changes') {
         last.items.push(item);
+        last.afterLastUser = last.afterLastUser || afterLastUser;
       } else {
-        draftBlocks.push({ kind: 'changes', id: `changes-${item.id}`, items: [item] });
+        draftBlocks.push({
+          kind: 'changes',
+          id: `changes-${item.id}`,
+          items: [item],
+          afterLastUser,
+        });
       }
     } else {
-      draftBlocks.push({ kind: 'item', id: item.id, item });
+      draftBlocks.push({ kind: 'item', id: item.id, item, afterLastUser });
     }
   }
 
   const root = workspace.workspace?.canonicalPath;
-  return draftBlocks.map((block) => {
+  const lastIdx = draftBlocks.length - 1;
+  return draftBlocks.map((block, bIdx) => {
     if (block.kind === 'tools') {
-      return { ...block, summary: summarizeToolGroup(block.items, root) };
+      const isLive = agents.loading && bIdx === lastIdx && block.afterLastUser;
+      return {
+        kind: 'tools',
+        id: block.id,
+        items: block.items,
+        isLive,
+        summary: summarizeExecutionTimeline(block.items, { workspaceRoot: root, isLive }),
+      };
     }
     if (block.kind === 'changes') {
-      return { ...block, summary: summarizeDiffGroup(block.items, root) };
+      return {
+        kind: 'changes',
+        id: block.id,
+        items: block.items,
+        summary: summarizeDiffGroup(block.items, root),
+      };
     }
     return block;
   });
+});
+
+const sessionEditedFilesCount = computed(() => {
+  const editedKeys = new Set<string>();
+  for (const block of timelineBlocks.value) {
+    if (block.kind === 'changes') {
+      for (const entry of block.summary.entries) {
+        editedKeys.add(entry.openPath || entry.key);
+      }
+    }
+  }
+  return editedKeys.size;
+});
+
+const hideDuplicateTelemetryCard = computed(() => {
+  const tail = timelineBlocks.value[timelineBlocks.value.length - 1];
+  return Boolean(tail && tail.kind === 'tools' && tail.isLive);
 });
 
 const virtualWindow = computed(() => {
@@ -1051,7 +1133,7 @@ const virtualWindow = computed(() => {
   void measuredVersion.value;
   const descriptors: VirtualBlockEstimateInput[] = timelineBlocks.value.map((block) => {
     if (block.kind === 'tools') {
-      return { id: block.id, kind: 'tools' };
+      return { id: block.id, kind: 'tools', phaseCount: block.summary.phases.length };
     }
     if (block.kind === 'changes') {
       return { id: block.id, kind: 'changes', fileCount: block.summary.fileCount };
@@ -1078,13 +1160,13 @@ function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
-function toolInput(item: ChatTimelineItem): Record<string, unknown> | null {
+function toolInput(item: { raw?: unknown }): Record<string, unknown> | null {
   const raw = asRecord(item.raw);
   return asRecord(raw?.rawInput) ?? asRecord(raw?.args) ?? asRecord(raw?.input);
 }
 
 /** One-line preview of what the tool acted on (command, shortened path, pattern...). */
-function toolDetail(item: ChatTimelineItem): string {
+function toolDetail(item: { title?: string; raw?: unknown }): string {
   const input = toolInput(item);
   if (!input) return '';
   const root = workspace.workspace?.canonicalPath;
@@ -1103,7 +1185,7 @@ function toolDetail(item: ChatTimelineItem): string {
 }
 
 /** Text output of a tool call, if the agent reported any. */
-function toolOutput(item: ChatTimelineItem): string {
+function toolOutput(item: { raw?: unknown }): string {
   const raw = asRecord(item.raw);
   if (!raw) return '';
   const parts: string[] = [];
@@ -1892,6 +1974,23 @@ function onTriggerCompactSuggestion(): void {
   }
   startNewChatForActiveProvider();
 }
+
+const orchestrationSnapshot = computed(() => {
+  const sid = agents.activeSessionId;
+  const elapsedLabel = agents.loading
+    ? telemetryElapsed.value
+    : (sid && lastTurnElapsedBySession.value[sid]) || '00:00';
+  const providerLabel = activeChatProvider.value
+    ? providerShortLabel(activeChatProvider.value.provider)
+    : (agents.activeSession?.provider ?? 'Agent');
+  return computeOrchestrationSnapshot({
+    items: chatTimeline.value,
+    workflow: workflowConfig.value,
+    providerLabel,
+    isLoading: agents.loading,
+    elapsedLabel,
+  });
+});
 </script>
 
 <template>
@@ -2108,6 +2207,14 @@ function onTriggerCompactSuggestion(): void {
                   {{ item.label }}
                 </button>
               </div>
+              <label v-if="workspace.gitSummary?.isRepo" class="welcome-worktree-toggle">
+                <input
+                  type="checkbox"
+                  :checked="agents.isolateNewSessions"
+                  @change="agents.setIsolateNewSessions(($event.target as HTMLInputElement).checked)"
+                />
+                <span>Start new session in an isolated Git worktree</span>
+              </label>
             </div>
 
             <div
@@ -2126,146 +2233,247 @@ function onTriggerCompactSuggestion(): void {
                 workspace.workspace?.canonicalPath ?? '',
                 agents.loading && virtualWindow.startIndex + vIdx === timelineBlocks.length - 1,
                 block.kind === 'tools'
-                  ? `${Boolean(openToolGroups[block.id])}:${block.items.length}:${block.items.map((s) => `${s.title ?? ''}:${s.status ?? ''}:${Boolean(openRawEvents[s.id])}`).join(',')}`
+                  ? `${Boolean(openToolGroups[block.id])}:${block.isLive ? telemetryElapsed : ''}:${block.items.length}:${block.items.map((s) => `${s.kind}:${s.title ?? ''}:${s.status ?? ''}:${s.text?.length ?? 0}:${Boolean(openRawEvents[s.id])}`).join(',')}`
                   : block.kind === 'changes'
                     ? `${block.summary.entries.length}:${block.summary.totalAdded}:${block.summary.totalRemoved}:${block.summary.entries.map((e) => `${e.key}:${e.editCount}:${e.status ?? ''}:${Boolean(openDiffKeys[e.key])}:${e.operations.map((o) => Boolean(openRawEvents[o.stepId])).join(';')}`).join(',')}`
                     : `${block.item.text.length}:${block.item.status ?? ''}:${block.item.noticeTone ?? ''}:${answeredQuestionIds.has(block.item.id)}:${Boolean(openRawEvents[block.item.id])}:${canSendPrompt}`,
               ]"
               class="timeline-block"
             >
-              <details
+              <div
                 v-if="block.kind === 'tools'"
-                class="tool-group"
-                :open="Boolean(openToolGroups[block.id])"
-                @toggle="onToggleToolGroup(block.id, $event)"
+                class="exec-timeline-card"
+                :class="`is-${block.summary.status}`"
               >
-                <summary class="tool-group-summary">
-                  <span class="tool-group-summary-inner">
+                <div class="exec-head">
+                  <div class="exec-head-left">
                     <span
-                      class="tool-status"
-                      :class="block.summary.status"
-                      :title="block.summary.status"
+                      v-if="block.summary.status === 'run'"
+                      class="exec-status-spinner"
+                      aria-hidden="true"
                     >
-                      <svg
-                        v-if="block.summary.status === 'ok'"
-                        viewBox="0 0 16 16"
-                        width="10"
-                        height="10"
-                        aria-hidden="true"
-                      >
+                      <svg viewBox="0 0 16 16" width="14" height="14">
                         <path
-                          d="M3.5 8.5l3 3 6-7"
+                          d="M8 1.5v2.3M8 12.2v2.3M1.5 8h2.3M12.2 8h2.3M3.4 3.4l1.6 1.6M11 11l1.6 1.6M12.6 3.4L11 5M5 11l-1.6 1.6"
                           fill="none"
                           stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-                      <svg
-                        v-else-if="block.summary.status === 'fail'"
-                        viewBox="0 0 16 16"
-                        width="10"
-                        height="10"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M4 4l8 8M12 4l-8 8"
-                          stroke="currentColor"
-                          stroke-width="2"
+                          stroke-width="1.6"
                           stroke-linecap="round"
                         />
                       </svg>
                     </span>
-                    <span class="tool-group-main">
-                      <span class="tool-group-headline">{{ block.summary.headline }}</span>
-                      <span v-if="block.summary.preview" class="tool-group-preview">
-                        {{ block.summary.preview }}
-                      </span>
-                    </span>
-                    <span class="tool-group-chevron" aria-hidden="true">
-                      <svg viewBox="0 0 16 16" width="10" height="10">
+                    <span
+                      v-else-if="block.summary.status === 'fail'"
+                      class="exec-status-circle fail"
+                      aria-hidden="true"
+                    >
+                      <svg viewBox="0 0 16 16" width="12" height="12">
                         <path
-                          d="M6 3.5L10.5 8 6 12.5"
+                          d="M4.5 4.5l7 7M11.5 4.5l-7 7"
+                          stroke="currentColor"
+                          stroke-width="1.8"
+                          stroke-linecap="round"
+                        />
+                      </svg>
+                    </span>
+                    <span
+                      v-else
+                      class="exec-status-circle ok"
+                      aria-hidden="true"
+                    >
+                      <svg viewBox="0 0 16 16" width="12" height="12">
+                        <path
+                          d="M3.75 8.25l2.75 2.75 5.75-6"
                           fill="none"
                           stroke="currentColor"
-                          stroke-width="1.75"
+                          stroke-width="1.8"
                           stroke-linecap="round"
                           stroke-linejoin="round"
                         />
                       </svg>
                     </span>
+                    <span class="exec-headline" :class="block.summary.status">
+                      {{ block.summary.headline }}
+                    </span>
+                  </div>
+                  <span class="exec-elapsed mono">
+                    {{
+                      block.isLive
+                        ? telemetryElapsed
+                        : `${block.items.length} ${block.items.length === 1 ? 'step' : 'steps'}`
+                    }}
                   </span>
-                </summary>
-                <div v-if="openToolGroups[block.id]" class="tool-group-steps">
-                  <details v-for="step in block.items" :key="step.id" class="tool-step">
-                    <summary class="tool-step-row">
-                      <span class="tool-step-inner">
-                        <span
-                          class="tool-status"
-                          :class="toolStatusClass(step.status)"
-                          :title="step.status ?? 'pending'"
-                        >
-                          <svg
-                            v-if="toolStatusClass(step.status) === 'ok'"
-                            viewBox="0 0 16 16"
-                            width="10"
-                            height="10"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M3.5 8.5l3 3 6-7"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            />
-                          </svg>
-                          <svg
-                            v-else-if="toolStatusClass(step.status) === 'fail'"
-                            viewBox="0 0 16 16"
-                            width="10"
-                            height="10"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M4 4l8 8M12 4l-8 8"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="round"
-                            />
-                          </svg>
-                        </span>
-                        <span class="tool-main">
-                          <span class="tool-name">{{ step.title }}</span>
-                          <span v-if="toolDetail(step)" class="tool-detail">{{ toolDetail(step) }}</span>
-                        </span>
-                        <span class="tool-chevron" aria-hidden="true">
-                          <svg viewBox="0 0 16 16" width="10" height="10">
-                            <path
-                              d="M6 3.5L10.5 8 6 12.5"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="1.75"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            />
-                          </svg>
-                        </span>
-                      </span>
-                    </summary>
-                    <div class="tool-body">
-                      <pre v-if="toolDetail(step)" class="tool-pre tool-pre-input">{{ toolDetail(step) }}</pre>
-                      <pre v-if="toolOutput(step)" class="tool-pre">{{ toolOutput(step) }}</pre>
-                      <details class="tool-raw" @toggle="onToggleRawEvent(step.id, $event)">
-                        <summary>Raw event</summary>
-                        <pre v-if="openRawEvents[step.id]" class="tool-pre">{{ JSON.stringify(step.raw, null, 2) }}</pre>
-                      </details>
-                    </div>
-                  </details>
                 </div>
-              </details>
+
+                <div v-if="block.summary.metricsLabel" class="exec-metrics">
+                  {{ block.summary.metricsLabel }}
+                </div>
+
+                <div v-if="block.summary.phases.length > 0" class="exec-phases">
+                  <div
+                    v-for="(phase, pIdx) in block.summary.phases"
+                    :key="phase.id"
+                    class="exec-phase-row"
+                  >
+                    <div class="exec-phase-rail" aria-hidden="true">
+                      <span
+                        v-if="phase.status === 'run'"
+                        class="exec-phase-spinner"
+                      >
+                        <svg viewBox="0 0 16 16" width="13" height="13">
+                          <path
+                            d="M8 1.5v2.3M8 12.2v2.3M1.5 8h2.3M12.2 8h2.3M3.4 3.4l1.6 1.6M11 11l1.6 1.6M12.6 3.4L11 5M5 11l-1.6 1.6"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.6"
+                            stroke-linecap="round"
+                          />
+                        </svg>
+                      </span>
+                      <span
+                        v-else-if="phase.status === 'fail'"
+                        class="exec-phase-circle fail"
+                      >
+                        <svg viewBox="0 0 16 16" width="11" height="11">
+                          <path
+                            d="M4.5 4.5l7 7M11.5 4.5l-7 7"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                          />
+                        </svg>
+                      </span>
+                      <span v-else class="exec-phase-circle ok">
+                        <svg viewBox="0 0 16 16" width="11" height="11">
+                          <path
+                            d="M3.75 8.25l2.75 2.75 5.75-6"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      </span>
+                      <span
+                        v-if="pIdx < block.summary.phases.length - 1"
+                        class="exec-phase-line"
+                      />
+                    </div>
+                    <div class="exec-phase-body">
+                      <div class="exec-phase-label">{{ phase.label }}</div>
+                      <div v-if="phase.detail" class="exec-phase-detail mono">{{ phase.detail }}</div>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  class="exec-details-btn"
+                  :aria-expanded="Boolean(openToolGroups[block.id])"
+                  @click="toggleToolGroup(block.id)"
+                >
+                  <span>
+                    {{
+                      openToolGroups[block.id]
+                        ? 'Hide execution details'
+                        : 'View execution details'
+                    }}
+                  </span>
+                  <svg
+                    class="exec-details-chev"
+                    :class="{ open: Boolean(openToolGroups[block.id]) }"
+                    viewBox="0 0 16 16"
+                    width="12"
+                    height="12"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M4 6l4 4 4-4"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </button>
+
+                <div v-if="openToolGroups[block.id]" class="exec-details-body">
+                  <template v-for="step in block.items" :key="step.id">
+                    <div v-if="step.kind === 'thought'" class="exec-thought-item">
+                      <span class="exec-thought-badge">Thought process</span>
+                      <div class="thought-text">{{ step.text }}</div>
+                    </div>
+                    <details v-else class="tool-step">
+                      <summary class="tool-step-row">
+                        <span class="tool-step-inner">
+                          <span
+                            class="tool-status"
+                            :class="toolStatusClass(step.status)"
+                            :title="step.status ?? 'pending'"
+                          >
+                            <svg
+                              v-if="toolStatusClass(step.status) === 'ok'"
+                              viewBox="0 0 16 16"
+                              width="10"
+                              height="10"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M3.5 8.5l3 3 6-7"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            </svg>
+                            <svg
+                              v-else-if="toolStatusClass(step.status) === 'fail'"
+                              viewBox="0 0 16 16"
+                              width="10"
+                              height="10"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M4 4l8 8M12 4l-8 8"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                              />
+                            </svg>
+                          </span>
+                          <span class="tool-main">
+                            <span class="tool-name">{{ step.title }}</span>
+                            <span v-if="toolDetail(step)" class="tool-detail">{{ toolDetail(step) }}</span>
+                          </span>
+                          <span class="tool-chevron" aria-hidden="true">
+                            <svg viewBox="0 0 16 16" width="10" height="10">
+                              <path
+                                d="M6 3.5L10.5 8 6 12.5"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.75"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            </svg>
+                          </span>
+                        </span>
+                      </summary>
+                      <div class="tool-body">
+                        <pre v-if="toolDetail(step)" class="tool-pre tool-pre-input">{{ toolDetail(step) }}</pre>
+                        <pre v-if="toolOutput(step)" class="tool-pre">{{ toolOutput(step) }}</pre>
+                        <details class="tool-raw" @toggle="onToggleRawEvent(step.id, $event)">
+                          <summary>Raw event</summary>
+                          <pre v-if="openRawEvents[step.id]" class="tool-pre">{{ JSON.stringify(step.raw, null, 2) }}</pre>
+                        </details>
+                      </div>
+                    </details>
+                  </template>
+                </div>
+              </div>
               <div v-else-if="block.kind === 'changes'" class="changes-card">
                 <div class="changes-head">
                   <div class="changes-head-left">
@@ -2574,7 +2782,7 @@ function onTriggerCompactSuggestion(): void {
             />
 
             <div
-              v-if="agents.loading && sessionPermissions.length === 0"
+              v-if="agents.loading && sessionPermissions.length === 0 && !hideDuplicateTelemetryCard"
               class="telemetry-card"
               role="status"
               aria-live="polite"
@@ -2739,6 +2947,16 @@ function onTriggerCompactSuggestion(): void {
           <button
             type="button"
             role="tab"
+            :aria-selected="inspectorTab === 'orchestration'"
+            class="insp-tab"
+            :class="{ active: inspectorTab === 'orchestration' }"
+            @click="inspectorTab = 'orchestration'"
+          >
+            Orchestration
+          </button>
+          <button
+            type="button"
+            role="tab"
             :aria-selected="inspectorTab === 'terminal'"
             class="insp-tab"
             :class="{ active: inspectorTab === 'terminal' }"
@@ -2871,10 +3089,16 @@ function onTriggerCompactSuggestion(): void {
                   {{ sessionEnv.isolated ? `Git worktree (${sessionWorkdirLabel})` : 'Shared working tree' }}
                 </span>
               </div>
-              <div v-if="sessionEnv.isRepo" class="insp-row">
-                <span class="insp-key">Changes</span>
+              <div class="insp-row">
+                <span class="insp-key">Session edits</span>
                 <span class="insp-val">
-                  {{ sessionEnv.changedFiles }} file{{ sessionEnv.changedFiles === 1 ? '' : 's' }}
+                  {{ sessionEditedFilesCount }} {{ sessionEditedFilesCount === 1 ? 'file' : 'files' }}
+                </span>
+              </div>
+              <div v-if="sessionEnv.isRepo" class="insp-row">
+                <span class="insp-key">{{ sessionEnv.isolated ? 'Worktree status' : 'Working tree' }}</span>
+                <span class="insp-val">
+                  {{ sessionEnv.changedFiles }} uncommitted{{ sessionEnv.isolated ? '' : ' in repo' }}
                 </span>
               </div>
             </template>
@@ -2907,19 +3131,17 @@ function onTriggerCompactSuggestion(): void {
               Isolated from main working tree
             </div>
             <div
+              v-else-if="sessionEnv?.isRepo && sessionEditedFilesCount === 0 && sessionEnv.changedFiles > 0"
+              class="session-env-note muted"
+            >
+              0 files edited in this session · {{ sessionEnv.changedFiles }} uncommitted changes already in shared repo
+            </div>
+            <div
               v-else-if="sessionEnv?.isRepo && concurrentSharedSessions > 1"
               class="session-env-note warn"
             >
               {{ concurrentSharedSessions }} sessions share this working tree; their changes mix.
             </div>
-            <label v-if="workspace.gitSummary?.isRepo" class="session-env-toggle">
-              <input
-                type="checkbox"
-                :checked="agents.isolateNewSessions"
-                @change="agents.setIsolateNewSessions(($event.target as HTMLInputElement).checked)"
-              />
-              <span>Start new sessions in their own Git worktree</span>
-            </label>
           </section>
 
           <section class="insp-section insp-divider-top">
@@ -2954,7 +3176,9 @@ function onTriggerCompactSuggestion(): void {
 
           <details class="insp-section insp-divider-top insp-working-tree">
             <summary class="insp-wt-summary">
-              <span class="insp-section-heading">Working tree</span>
+              <span class="insp-section-heading">
+                {{ sessionEnv?.isolated ? 'Worktree changes' : 'Repo working tree' }}
+              </span>
               <span
                 class="insp-wt-count"
                 :class="{ dirty: (workspace.gitSummary?.entries.length ?? 0) > 0 }"
@@ -3015,6 +3239,14 @@ function onTriggerCompactSuggestion(): void {
               <AgentDiagnosticsBox />
             </div>
           </details>
+        </div>
+
+        <div v-show="inspectorTab === 'orchestration'" class="insp-scroll">
+          <AgentOrchestrationView :snapshot="orchestrationSnapshot" />
+          <p class="orch-inspector-note">
+            Active strategy: <strong>{{ orchestrationSnapshot.strategyLabel }}</strong>. Same-provider
+            execution keeps subagents, reasoning effort, and context compaction within your chosen provider.
+          </p>
         </div>
 
         <div v-show="inspectorTab === 'terminal'" class="insp-term-pane">
@@ -3289,6 +3521,11 @@ function onTriggerCompactSuggestion(): void {
   outline: none;
 }
 
+.provider-search::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .provider-search:focus {
   border-color: var(--accent);
 }
@@ -3476,6 +3713,30 @@ function onTriggerCompactSuggestion(): void {
   justify-content: center;
   gap: 8px;
   margin-top: 6px;
+}
+
+.welcome-worktree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.welcome-worktree-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.welcome-worktree-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .user-bubble {
@@ -4015,93 +4276,241 @@ function onTriggerCompactSuggestion(): void {
   word-break: break-word;
 }
 
-.tool-group {
+.exec-timeline-card {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg-surface);
   overflow: hidden;
 }
 
-.tool-group-summary {
-  display: block;
-  list-style: none;
-  cursor: pointer;
-}
-
-.tool-group-summary::-webkit-details-marker {
-  display: none;
-}
-
-.tool-group-summary::marker {
-  content: '';
-}
-
-.tool-group-summary:hover {
-  background: var(--bg-hover);
-}
-
-.tool-group-summary-inner {
+.exec-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px 4px;
+}
+
+.exec-head-left {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
-  min-height: 32px;
-  padding: 6px 10px;
-  font-size: 12px;
-  line-height: 1.4;
   min-width: 0;
-  box-sizing: border-box;
 }
 
-.tool-group-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 8px;
-  row-gap: 2px;
+.exec-status-spinner {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  animation: tool-spin 1.4s linear infinite;
 }
 
-.tool-group-headline {
+.exec-status-circle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+}
+
+.exec-status-circle.ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+}
+
+.exec-status-circle.fail {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+}
+
+.exec-headline {
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
 }
 
-.tool-group-preview {
-  flex: 1 1 140px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 11px;
+.exec-headline.run {
+  color: var(--accent);
+}
+
+.exec-headline.fail {
+  color: var(--status-failed);
+}
+
+.exec-elapsed {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.exec-metrics {
+  padding: 0 14px 10px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
-.tool-group-chevron {
+.exec-phases {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 14px 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.exec-phase-row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+}
+
+.exec-phase-rail {
+  flex: none;
+  width: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.exec-phase-spinner {
   flex: none;
   display: grid;
   place-items: center;
-  width: 14px;
-  height: 14px;
-  margin-left: auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  color: var(--accent);
+  animation: tool-spin 1.4s linear infinite;
+}
+
+.exec-phase-circle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+}
+
+.exec-phase-circle.ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.exec-phase-circle.fail {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.exec-phase-line {
+  flex: 1;
+  width: 1.5px;
+  min-height: 14px;
+  margin: 3px 0;
+  background: var(--border-strong);
+  border-radius: 1px;
+}
+
+.exec-phase-body {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.exec-phase-row:last-child .exec-phase-body {
+  padding-bottom: 2px;
+}
+
+.exec-phase-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.exec-phase-detail {
+  font-size: 11.5px;
   color: var(--text-muted);
-  transition: transform 0.15s ease;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.tool-group[open] .tool-group-chevron {
-  transform: rotate(90deg);
+.exec-details-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 9px 14px;
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
-.tool-group-steps {
+.exec-details-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.exec-details-chev {
+  flex: none;
+  color: var(--text-muted);
+  transition: transform 140ms ease;
+}
+
+.exec-details-chev.open {
+  transform: rotate(180deg);
+}
+
+.exec-details-body {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   border-top: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.exec-thought-item {
+  padding: 8px 12px;
+  border-left: 2px solid var(--border-strong);
+  margin: 6px 10px;
+  background: var(--bg-surface);
+  border-radius: 0 6px 6px 0;
+}
+
+.exec-thought-badge {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .exec-status-spinner,
+  .exec-phase-spinner {
+    animation: none;
+  }
 }
 
 .changes-card {
@@ -5363,19 +5772,20 @@ function onTriggerCompactSuggestion(): void {
   color: var(--status-awaiting);
 }
 
-.session-env-toggle {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 6px;
-  font-size: 11px;
-  color: var(--text-secondary);
-  cursor: pointer;
+.session-env-note.muted {
+  color: var(--text-muted);
+  line-height: 1.4;
 }
 
-.session-env-toggle input {
-  margin: 1px 0 0;
-  accent-color: var(--accent);
+.orch-inspector-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.orch-inspector-note strong {
+  color: var(--text-secondary);
 }
 
 .usage-meter-head {

@@ -28,6 +28,7 @@ import type {
 } from '../../ipc/types';
 import { useAgentsStore, type QueuedPrompt } from '../../stores/agents';
 import ProviderIcon from '../../components/ProviderIcon.vue';
+import ExecutionStrategyPicker from '../../components/ExecutionStrategyPicker.vue';
 import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
 import { requestConfirm } from '../../utils/confirm';
 import { useChatAttachments } from './useChatAttachments';
@@ -900,6 +901,7 @@ defineExpose({ setDraftAndFocus });
               </div>
             </div>
           </div>
+          <ExecutionStrategyPicker :provider="activeChatProvider?.provider ?? null" />
           <select
             v-if="activeChatProvider?.provider === 'claude-terminal'"
             v-model="agents.claudeEffort"
@@ -1272,6 +1274,12 @@ defineExpose({ setDraftAndFocus });
   gap: 6px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.composer-textarea::placeholder,
+.ai-picker-search::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
 }
 
 .composer-textarea {

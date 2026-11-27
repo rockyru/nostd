@@ -50,11 +50,13 @@ const modeTabs: Array<{ id: WorkspaceMode; label: string; shortcut: string }> = 
             <path d="m16 7 5 5-5 5" />
             <path d="m13.5 4-3 16" />
           </template>
-          <!-- Agents: bot -->
+          <!-- Agents: geometric orchestration symbol -->
           <template v-else-if="m.id === 'agents'">
-            <path d="M12 4v3M9.5 4h5" />
-            <rect x="4" y="7" width="16" height="12" rx="3" />
-            <path d="M2 12v3M22 12v3M9 12v1.5M15 12v1.5M9.5 16h5" />
+            <circle cx="12" cy="5.5" r="2.2" />
+            <circle cx="5.5" cy="17.5" r="2" />
+            <circle cx="12" cy="17.5" r="2" />
+            <circle cx="18.5" cy="17.5" r="2" />
+            <path d="M12 7.7v3.8M5.5 11.5h13M5.5 11.5v4M12 11.5v4M18.5 11.5v4" />
           </template>
           <!-- Ops: server stack -->
           <template v-else>

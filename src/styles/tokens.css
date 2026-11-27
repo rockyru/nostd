@@ -10,8 +10,8 @@
   --border-subtle: #2d2d2d;
   --border-strong: #3a3a3a;
   --text-primary: #ededed;
-  --text-secondary: #a1a1a1;
-  --text-muted: #737373;
+  --text-secondary: #b0b0b6;
+  --text-muted: #8b8b94;
   --phosphor: #b5fa48;
   --on-phosphor: #0a0a0a;
   --accent: #b5fa48;
@@ -53,8 +53,8 @@
   --border-subtle: #dcdddf;
   --border-strong: #c4c5c9;
   --text-primary: #18181b;
-  --text-secondary: #52525b;
-  --text-muted: #71717a;
+  --text-secondary: #3f3f46;
+  --text-muted: #5b5b64;
   /* Neon lime stays for brand fills; darker green for text, icons, indicators. */
   --phosphor: #b5fa48;
   --on-phosphor: #18181b;

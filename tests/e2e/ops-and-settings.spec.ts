@@ -36,7 +36,7 @@ test.describe('ops workspace and settings panel', () => {
     const aiWorkflow = page.getByRole('region', { name: 'AI Workflow' });
     await expect(aiWorkflow).toBeVisible();
     await expect(aiWorkflow.locator('.badge')).toHaveText('Active');
-    await aiWorkflow.getByLabel('Workflow preset').selectOption('max-savings');
+    await aiWorkflow.getByLabel('Workflow preset').selectOption('economy');
     await expect(aiWorkflow.getByLabel('Max HTTP history messages')).toHaveValue('12');
     await expect(aiWorkflow.getByLabel('Suggest compact threshold percent')).toHaveValue('60');
 

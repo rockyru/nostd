@@ -343,7 +343,7 @@ environments:
     #[test]
     fn exports_and_parses_agent_workflow_section_roundtrip() {
         let wf = AgentWorkflowConfig {
-            profile: "max-savings".into(),
+            profile: "economy".into(),
             claude_fallback_model: Some("haiku".into()),
             http_max_history_messages: 12,
             compact_suggest_pct: 60,
@@ -357,9 +357,17 @@ environments:
         );
         let reparsed = parse_project_config_yaml(&exported).expect("workflow roundtrip");
         let parsed_wf = reparsed.agent_workflow.expect("agent_workflow present");
-        assert_eq!(parsed_wf.profile, "max-savings");
+        assert_eq!(parsed_wf.profile, "economy");
         assert_eq!(parsed_wf.claude_fallback_model.as_deref(), Some("haiku"));
         assert_eq!(parsed_wf.http_max_history_messages, 12);
         assert_eq!(parsed_wf.compact_suggest_pct, 60);
+
+        let legacy_yaml = exported.replace("profile: \"economy\"", "profile: \"max-savings\"");
+        let reparsed_legacy =
+            parse_project_config_yaml(&legacy_yaml).expect("legacy profile normalizes");
+        assert_eq!(
+            reparsed_legacy.agent_workflow.expect("workflow").profile,
+            "economy"
+        );
     }
 }

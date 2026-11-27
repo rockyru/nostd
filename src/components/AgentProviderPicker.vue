@@ -345,6 +345,11 @@ onBeforeUnmount(() => {
   border-color: var(--accent);
 }
 
+.provider-search::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .provider-list {
   max-height: 220px;
   overflow-y: auto;

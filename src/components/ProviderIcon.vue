@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useId } from 'vue';
 import type { AgentProviderId } from '../ipc/types';
 
 withDefaults(
@@ -8,6 +9,8 @@ withDefaults(
   }>(),
   { size: 14 },
 );
+
+const gradId = `nostd-agy-${useId()}`;
 
 // Claude spark: 12 rays of alternating length radiating from the centre.
 const CLAUDE_RAYS = Array.from({ length: 12 }, (_, i) => ({
@@ -44,7 +47,7 @@ const CODEX_PETALS = [0, 60, 120, 180, 240, 300];
     </template>
 
     <template v-else-if="provider === 'codex' || provider === 'openai-api'">
-      <g fill="none" stroke="currentColor" stroke-width="1.6">
+      <g fill="none" stroke="#10A37F" stroke-width="1.6">
         <rect
           v-for="deg in CODEX_PETALS"
           :key="deg"
@@ -60,7 +63,7 @@ const CODEX_PETALS = [0, 60, 120, 180, 240, 300];
 
     <template v-else-if="provider === 'antigravity'">
       <defs>
-        <linearGradient id="nostd-antigravity-grad" x1="0" y1="0" x2="1" y2="0">
+        <linearGradient :id="gradId" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0" stop-color="#4285F4" />
           <stop offset="0.38" stop-color="#EA4335" />
           <stop offset="0.68" stop-color="#FBBC04" />
@@ -70,7 +73,7 @@ const CODEX_PETALS = [0, 60, 120, 180, 240, 300];
       <path
         d="M3.5 20.5C6.5 20.5 8 4 12 4s5.5 16.5 8.5 16.5"
         fill="none"
-        stroke="url(#nostd-antigravity-grad)"
+        :stroke="`url(#${gradId})`"
         stroke-width="3.2"
         stroke-linecap="round"
         stroke-linejoin="round"
@@ -78,7 +81,7 @@ const CODEX_PETALS = [0, 60, 120, 180, 240, 300];
     </template>
 
     <template v-else-if="provider === 'openrouter'">
-      <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <g fill="none" stroke="#6366F1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="5.5" cy="12" r="2.2" />
         <circle cx="18.5" cy="6.5" r="2.2" />
         <circle cx="18.5" cy="17.5" r="2.2" />
@@ -87,11 +90,9 @@ const CODEX_PETALS = [0, 60, 120, 180, 240, 300];
     </template>
 
     <template v-else-if="provider === 'local'">
-      <g fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="4.5" y="6.5" width="15" height="11" rx="3" />
-        <path d="M8 6.5V4.2M16 6.5V4.2" />
-        <circle cx="9.5" cy="12" r="1" fill="currentColor" />
-        <circle cx="14.5" cy="12" r="1" fill="currentColor" />
+      <g fill="none" stroke="#38BDF8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3.5L19.5 7.75v8.5L12 20.5l-7.5-4.25v-8.5L12 3.5Z" />
+        <path d="M12 12l7.5-4.25M12 12v8.5M12 12L4.5 7.75" />
       </g>
     </template>
 

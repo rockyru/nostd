@@ -93,9 +93,11 @@ withDefaults(
       <path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
     </template>
     <template v-else-if="name === 'bot'">
-      <path d="M12 4v3M9.5 4h5" />
-      <rect x="4" y="7" width="16" height="12" rx="3" />
-      <path d="M2 12v3M22 12v3M9 12v1.5M15 12v1.5M9.5 16h5" />
+      <circle cx="12" cy="5.5" r="2.2" />
+      <circle cx="5.5" cy="17.5" r="2" />
+      <circle cx="12" cy="17.5" r="2" />
+      <circle cx="18.5" cy="17.5" r="2" />
+      <path d="M12 7.7v3.8M5.5 11.5h13M5.5 11.5v4M12 11.5v4M18.5 11.5v4" />
     </template>
     <template v-else-if="name === 'chevron'">
       <path d="m9 6 6 6-6 6" />

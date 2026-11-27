@@ -9,6 +9,7 @@ export interface VirtualBlockEstimateInput {
   itemKind?: 'user' | 'assistant' | 'thought' | 'tool' | 'notice';
   textLength?: number;
   fileCount?: number;
+  phaseCount?: number;
 }
 
 export interface VirtualWindowParams {
@@ -34,7 +35,10 @@ export interface VirtualWindowResult {
  * to real scroll height before ResizeObserver records exact measurements.
  */
 export function estimateBlockHeight(input: VirtualBlockEstimateInput): number {
-  if (input.kind === 'tools') return 48;
+  if (input.kind === 'tools') {
+    const phases = input.phaseCount ?? 0;
+    return phases > 0 ? 112 + Math.min(8, phases) * 44 : 84;
+  }
   if (input.kind === 'changes') {
     const files = Math.max(1, input.fileCount ?? 1);
     return 86 + files * 52;

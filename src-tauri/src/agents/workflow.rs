@@ -5,6 +5,9 @@ use crate::agents::protocol::AgentEvent;
 pub const CLAUDE_SUBAGENT_SYSTEM_HINT: &str =
     "Workflow optimization: Delegate broad codebase searches and multi-file read-only exploration to lightweight subagents (Task/Explore) so the main context stays compact. Batch independent read, search, and edit tool calls in parallel.";
 
+pub const CLAUDE_PARALLEL_SUBAGENT_SYSTEM_HINT: &str =
+    "Workflow optimization: Prioritize speed by batching independent read, search, and verification calls in parallel and delegating broad read-only lookups to fast subagents (Task/Explore).";
+
 pub const CONCISE_HTTP_SYSTEM_PROMPT: &str =
     "You are a concise software engineering assistant inside nostd. Give direct, accurate answers and minimal diffs without unnecessary preamble or repetition.";
 
@@ -35,9 +38,21 @@ impl Default for AgentWorkflowConfig {
 impl AgentWorkflowConfig {
     pub fn preset(profile: &str) -> Self {
         match profile {
-            "max-savings" => Self {
+            "performance" => Self {
                 enabled: true,
-                profile: "max-savings".to_string(),
+                profile: "performance".to_string(),
+                antigravity_prefer_orchestrator: true,
+                antigravity_model_hint: "flash".to_string(),
+                claude_subagent_hints: true,
+                claude_fallback_model: None,
+                adaptive_effort: true,
+                http_max_history_messages: 16,
+                http_concise_system_prompt: true,
+                compact_suggest_pct: 70,
+            },
+            "economy" | "max-savings" => Self {
+                enabled: true,
+                profile: "economy".to_string(),
                 antigravity_prefer_orchestrator: true,
                 antigravity_model_hint: "orchestrator".to_string(),
                 claude_subagent_hints: true,
@@ -47,9 +62,9 @@ impl AgentWorkflowConfig {
                 http_concise_system_prompt: true,
                 compact_suggest_pct: 60,
             },
-            "max-capability" => Self {
+            "precision" | "max-capability" => Self {
                 enabled: true,
-                profile: "max-capability".to_string(),
+                profile: "precision".to_string(),
                 antigravity_prefer_orchestrator: true,
                 antigravity_model_hint: "orchestrator".to_string(),
                 claude_subagent_hints: true,
@@ -57,6 +72,18 @@ impl AgentWorkflowConfig {
                 adaptive_effort: true,
                 http_max_history_messages: 40,
                 http_concise_system_prompt: true,
+                compact_suggest_pct: 85,
+            },
+            "manual" => Self {
+                enabled: false,
+                profile: "manual".to_string(),
+                antigravity_prefer_orchestrator: false,
+                antigravity_model_hint: "orchestrator".to_string(),
+                claude_subagent_hints: false,
+                claude_fallback_model: None,
+                adaptive_effort: false,
+                http_max_history_messages: 0,
+                http_concise_system_prompt: false,
                 compact_suggest_pct: 85,
             },
             "custom" => Self {
@@ -88,8 +115,15 @@ impl AgentWorkflowConfig {
 
     pub fn sanitized(&self) -> Self {
         let profile = match self.profile.as_str() {
-            "balanced" | "max-savings" | "max-capability" | "custom" => self.profile.clone(),
+            "max-savings" | "economy" => "economy".to_string(),
+            "max-capability" | "precision" => "precision".to_string(),
+            "performance" | "balanced" | "manual" | "custom" => self.profile.clone(),
             _ => "balanced".to_string(),
+        };
+        let enabled = if profile == "manual" {
+            false
+        } else {
+            self.enabled
         };
 
         let cleaned_hint: String = self
@@ -108,7 +142,7 @@ impl AgentWorkflowConfig {
         let claude_fallback_model = sanitize_model_flag(self.claude_fallback_model.as_deref());
 
         Self {
-            enabled: self.enabled,
+            enabled,
             profile,
             antigravity_prefer_orchestrator: self.antigravity_prefer_orchestrator,
             antigravity_model_hint,
@@ -202,14 +236,14 @@ pub fn classify_prompt_effort(
         && !CODING_VERBS.iter().any(|kw| lower.contains(kw));
 
     match profile {
-        "max-savings" => {
+        "performance" | "economy" | "max-savings" => {
             if is_complex {
                 "medium"
             } else {
                 "low"
             }
         }
-        "max-capability" => {
+        "precision" | "max-capability" => {
             if is_simple {
                 "medium"
             } else {
@@ -240,7 +274,8 @@ pub fn resolve_claude_turn_options(
         .filter(|e| !e.is_empty() && *e != "default")
         .map(ToString::to_string);
 
-    if prompt.trim_start().starts_with('/') || !cfg.enabled {
+    let safe = cfg.sanitized();
+    if prompt.trim_start().starts_with('/') || !safe.enabled {
         return ClaudeTurnWorkflowOptions {
             effort: explicit_eff,
             append_system_prompt: None,
@@ -248,14 +283,17 @@ pub fn resolve_claude_turn_options(
         };
     }
 
-    let safe = cfg.sanitized();
     let effort = explicit_eff.or_else(|| {
         safe.adaptive_effort
             .then(|| classify_prompt_effort(prompt, attachment_count, &safe.profile).to_string())
     });
-    let append_system_prompt = safe
-        .claude_subagent_hints
-        .then(|| CLAUDE_SUBAGENT_SYSTEM_HINT.to_string());
+    let append_system_prompt = safe.claude_subagent_hints.then(|| {
+        if safe.profile == "performance" {
+            CLAUDE_PARALLEL_SUBAGENT_SYSTEM_HINT.to_string()
+        } else {
+            CLAUDE_SUBAGENT_SYSTEM_HINT.to_string()
+        }
+    });
     let normalized_model = explicit_model
         .map(str::trim)
         .filter(|m| !m.is_empty() && *m != "default");
@@ -430,16 +468,39 @@ mod tests {
         assert_eq!(classify_prompt_effort(medium, 0, "balanced"), "medium");
         assert_eq!(classify_prompt_effort(complex, 0, "balanced"), "high");
 
-        assert_eq!(classify_prompt_effort(simple, 0, "max-savings"), "low");
-        assert_eq!(classify_prompt_effort(medium, 0, "max-savings"), "low");
-        assert_eq!(classify_prompt_effort(complex, 0, "max-savings"), "medium");
+        assert_eq!(classify_prompt_effort(simple, 0, "economy"), "low");
+        assert_eq!(classify_prompt_effort(medium, 0, "economy"), "low");
+        assert_eq!(classify_prompt_effort(complex, 0, "economy"), "medium");
 
+        assert_eq!(classify_prompt_effort(simple, 0, "performance"), "low");
+        assert_eq!(classify_prompt_effort(complex, 0, "performance"), "medium");
+
+        assert_eq!(classify_prompt_effort(simple, 0, "precision"), "medium");
+        assert_eq!(classify_prompt_effort(medium, 0, "precision"), "high");
+
+        // Legacy profile names remain supported cleanly.
+        assert_eq!(classify_prompt_effort(medium, 0, "max-savings"), "low");
         assert_eq!(
             classify_prompt_effort(simple, 0, "max-capability"),
             "medium"
         );
-        assert_eq!(classify_prompt_effort(medium, 0, "max-capability"), "high");
         assert_eq!(classify_prompt_effort("short", 2, "balanced"), "high");
+
+        assert_eq!(
+            AgentWorkflowConfig::preset("max-savings")
+                .sanitized()
+                .profile,
+            "economy"
+        );
+        assert_eq!(
+            AgentWorkflowConfig::preset("max-capability")
+                .sanitized()
+                .profile,
+            "precision"
+        );
+        let manual = AgentWorkflowConfig::preset("manual").sanitized();
+        assert_eq!(manual.profile, "manual");
+        assert!(!manual.enabled);
     }
 
     #[test]

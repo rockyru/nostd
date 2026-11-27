@@ -5,6 +5,7 @@ import { resolveSessionStatus, type SessionStatus } from '../../utils/sessionSta
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { isChatProvider, providerShortLabel } from './providerInstall';
+import ProviderIcon from '../../components/ProviderIcon.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
@@ -125,49 +126,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
           @keydown.enter.prevent="agents.openSession(s.id)"
         >
           <div class="session-row-top">
-            <span class="provider-icon" :class="s.provider" aria-hidden="true">
-              <!-- Antigravity sparkle -->
-              <svg v-if="s.provider === 'antigravity'" viewBox="0 0 16 16" width="14" height="14">
-                <path
-                  d="M8 1.75L9.55 6.45L14.25 8L9.55 9.55L8 14.25L6.45 9.55L1.75 8L6.45 6.45Z"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <!-- Claude Code starburst -->
-              <svg v-else-if="s.provider === 'claude-terminal'" viewBox="0 0 16 16" width="14" height="14">
-                <path
-                  d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                />
-              </svg>
-              <!-- Codex / generic terminal -->
-              <svg v-else viewBox="0 0 16 16" width="14" height="14">
-                <rect
-                  x="2"
-                  y="3"
-                  width="12"
-                  height="10"
-                  rx="2"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.35"
-                />
-                <path
-                  d="M5 6.5L7.25 8.5L5 10.5M8.5 10.5h2.5"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.35"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            </span>
+            <ProviderIcon :provider="s.provider" :size="14" class="session-provider-icon" />
             <span class="session-title" :title="displaySessionTitle(s.id, s.provider, idx)">
               {{ displaySessionTitle(s.id, s.provider, idx) }}
             </span>
@@ -292,6 +251,15 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
       >
         + New agent session
       </button>
+
+      <label v-if="workspace.gitSummary?.isRepo" class="new-session-worktree-toggle">
+        <input
+          type="checkbox"
+          :checked="agents.isolateNewSessions"
+          @change="agents.setIsolateNewSessions(($event.target as HTMLInputElement).checked)"
+        />
+        <span>Start new sessions in their own Git worktree</span>
+      </label>
 
       <details class="providers-drawer">
         <summary class="providers-summary">
@@ -437,21 +405,8 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   min-width: 0;
 }
 
-.provider-icon {
+.session-provider-icon {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  color: var(--text-secondary);
-}
-
-.provider-icon.antigravity {
-  color: var(--accent);
-}
-
-.provider-icon.claude-terminal {
-  color: #e2875a;
 }
 
 .session-title {
@@ -628,12 +583,14 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   padding: 6px 8px;
   border-radius: 6px;
   cursor: pointer;
-  color: var(--text-secondary);
+  color: var(--text-primary);
+  opacity: 0.85;
 }
 
 .recent-row:hover {
   background: var(--bg-surface);
   color: var(--text-primary);
+  opacity: 1;
 }
 
 .recent-title {
@@ -666,6 +623,22 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 .new-session-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.new-session-worktree-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.new-session-worktree-toggle input {
+  margin: 1px 0 0;
+  accent-color: var(--accent);
 }
 
 .providers-drawer {

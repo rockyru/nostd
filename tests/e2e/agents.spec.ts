@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { installTauriMock, trackPageErrors } from './helpers/tauriMock';
 
 test.describe('agents workspace and provider picker', () => {
-  test('shows Subs/Local/API provider badges, sends prompt, and stops slow reply in place', async ({
+  test('shows Subs/Local/API provider badges, strategy picker, orchestration view, sends prompt, and stops slow reply in place', async ({
     page,
   }) => {
     const tracker = trackPageErrors(page);
@@ -27,6 +27,28 @@ test.describe('agents workspace and provider picker', () => {
     await menu.locator('.provider-option', { hasText: 'Ollama' }).click();
     await expect(trigger).toContainText('Ollama');
 
+    // Configure Execution strategy right from composer
+    const strategyTrigger = page.getByRole('button', { name: 'Execution strategy' });
+    await expect(strategyTrigger).toContainText('Balanced');
+    await strategyTrigger.click();
+    const strategyDialog = page.getByRole('dialog', { name: 'Execution strategy' });
+    await expect(strategyDialog).toBeVisible();
+    await expect(strategyDialog).toContainText('Performance');
+    await expect(strategyDialog).toContainText('Precision');
+    await expect(strategyDialog).toContainText('Manual');
+    await strategyDialog.getByRole('radio', { name: /Economy/ }).click();
+    await expect(strategyTrigger).toContainText('Economy');
+
+    // Open Orchestration inspector tab
+    await page.getByRole('tab', { name: 'Orchestration' }).click();
+    const orchView = page.getByRole('region', { name: 'Agent orchestration workflow' });
+    await expect(orchView).toBeVisible();
+    await expect(orchView).toContainText('Research');
+    await expect(orchView).toContainText('Implementation');
+    await expect(orchView).toContainText('Validation');
+    await expect(orchView).toContainText('Consolidated results');
+    await page.getByRole('tab', { name: 'Context' }).click();
+
     // Send a standard prompt and verify user message + mocked reply
     const composer = page.getByPlaceholder('Ask anything about this project...');
     await composer.fill('summarize this repository');
@@ -36,6 +58,9 @@ test.describe('agents workspace and provider picker', () => {
     await expect(page.locator('.assistant-msg')).toContainText(
       'Mocked reply to: summarize this repository',
     );
+    await expect(page.locator('.session-env')).toContainText('Session edits');
+    await expect(page.locator('.session-env')).toContainText('0 files');
+    await expect(page.locator('.session-env')).toContainText('2 uncommitted in repo');
 
     // Send a slow prompt and interrupt via Stop button
     await composer.fill('run slow analysis');

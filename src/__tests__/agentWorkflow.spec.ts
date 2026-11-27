@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { mount } from '@vue/test-utils';
 import {
+  activeExecutionStrategyLabel,
   classifyPromptEffort,
   DEFAULT_AGENT_WORKFLOW_CONFIG,
+  describeProviderStrategySupport,
+  EXECUTION_STRATEGIES,
   findPreferredAntigravityModel,
   normalizeAgentWorkflowConfig,
   workflowPreset,
@@ -28,22 +30,46 @@ describe('agentWorkflow utilities and Settings card', () => {
     vi.mocked(ipcClient.updateAppSettings).mockImplementation(async (s) => s);
   });
 
-  it('provides enabled balanced defaults and distinct presets', () => {
+  it('provides enabled balanced defaults and distinct execution strategies', () => {
     expect(DEFAULT_AGENT_WORKFLOW_CONFIG.enabled).toBe(true);
     expect(DEFAULT_AGENT_WORKFLOW_CONFIG.profile).toBe('balanced');
     expect(DEFAULT_AGENT_WORKFLOW_CONFIG.httpMaxHistoryMessages).toBe(20);
     expect(DEFAULT_AGENT_WORKFLOW_CONFIG.compactSuggestPct).toBe(75);
+    expect(EXECUTION_STRATEGIES.map((s) => s.id)).toEqual([
+      'performance',
+      'balanced',
+      'economy',
+      'precision',
+      'manual',
+    ]);
 
-    const savings = workflowPreset('max-savings');
-    expect(savings.httpMaxHistoryMessages).toBe(12);
-    expect(savings.compactSuggestPct).toBe(60);
+    const performance = workflowPreset('performance');
+    expect(performance.enabled).toBe(true);
+    expect(performance.antigravityModelHint).toBe('flash');
+    expect(performance.httpMaxHistoryMessages).toBe(16);
+    expect(performance.compactSuggestPct).toBe(70);
 
-    const capability = workflowPreset('max-capability');
-    expect(capability.httpMaxHistoryMessages).toBe(40);
-    expect(capability.compactSuggestPct).toBe(85);
+    const economy = workflowPreset('economy');
+    expect(economy.profile).toBe('economy');
+    expect(economy.httpMaxHistoryMessages).toBe(12);
+    expect(economy.compactSuggestPct).toBe(60);
+
+    const precision = workflowPreset('precision');
+    expect(precision.profile).toBe('precision');
+    expect(precision.httpMaxHistoryMessages).toBe(40);
+    expect(precision.compactSuggestPct).toBe(85);
+
+    const manual = workflowPreset('manual');
+    expect(manual.enabled).toBe(false);
+    expect(manual.profile).toBe('manual');
+    expect(activeExecutionStrategyLabel(manual)).toBe('Manual');
+
+    // Legacy profile aliases remain supported cleanly.
+    expect(workflowPreset('max-savings').profile).toBe('economy');
+    expect(workflowPreset('max-capability').profile).toBe('precision');
   });
 
-  it('normalizes bounds and rejects flag-like fallback models', () => {
+  it('normalizes bounds, legacy aliases, and rejects flag-like fallback models', () => {
     const clean = normalizeAgentWorkflowConfig({
       profile: 'invalid' as unknown as 'balanced',
       antigravityModelHint: '   ',
@@ -56,10 +82,16 @@ describe('agentWorkflow utilities and Settings card', () => {
     expect(clean.claudeFallbackModel).toBeNull();
     expect(clean.httpMaxHistoryMessages).toBe(200);
     expect(clean.compactSuggestPct).toBe(50);
+
+    expect(normalizeAgentWorkflowConfig({ profile: 'max-savings' }).profile).toBe('economy');
+    expect(normalizeAgentWorkflowConfig({ profile: 'max-capability' }).profile).toBe('precision');
+    const manualNormalized = normalizeAgentWorkflowConfig({ enabled: true, profile: 'manual' });
+    expect(manualNormalized.enabled).toBe(false);
+    expect(manualNormalized.profile).toBe('manual');
   });
 
-  it('classifies prompt complexity and finds preferred Antigravity orchestrator model', () => {
-    expect(classifyPromptEffort('What is Cargo.toml?', 0, 'balanced')).toBe('low');
+  it('classifies prompt complexity, describes provider capabilities, and finds orchestrator model', () => {
+    expect(classifyPromptEffort('What is Cargo.lock?', 0, 'balanced')).toBe('low');
     expect(classifyPromptEffort('Update App.vue button spacing', 0, 'balanced')).toBe('medium');
     expect(
       classifyPromptEffort(
@@ -68,7 +100,12 @@ describe('agentWorkflow utilities and Settings card', () => {
         'balanced',
       ),
     ).toBe('high');
-    expect(classifyPromptEffort('What is Cargo.toml?', 0, 'max-capability')).toBe('medium');
+    expect(classifyPromptEffort('What is Cargo.toml?', 0, 'precision')).toBe('medium');
+    expect(classifyPromptEffort('What is Cargo.toml?', 0, 'performance')).toBe('low');
+    expect(classifyPromptEffort('Update App.vue button spacing', 0, 'economy')).toBe('low');
+
+    expect(describeProviderStrategySupport('claude-terminal')).toContain('Claude Code');
+    expect(describeProviderStrategySupport('antigravity')).toContain('Antigravity');
 
     const picked = findPreferredAntigravityModel(
       [
@@ -91,12 +128,13 @@ describe('agentWorkflow utilities and Settings card', () => {
       untrustedWarnings: [],
       agentWorkflow: {
         ...DEFAULT_AGENT_WORKFLOW_CONFIG,
-        profile: 'max-capability',
+        profile: 'precision',
         httpMaxHistoryMessages: 40,
         compactSuggestPct: 85,
       },
     });
 
+    const { mount } = await import('@vue/test-utils');
     const { default: AiWorkflowCard } = await import('../features/settings/AiWorkflowCard.vue');
     const wrapper = mount(AiWorkflowCard);
 
@@ -104,7 +142,8 @@ describe('agentWorkflow utilities and Settings card', () => {
     expect(wrapper.find('.badge').text()).toBe('Active');
 
     const presetSelect = wrapper.get('select[aria-label="Workflow preset"]');
-    await presetSelect.setValue('max-savings');
+    await presetSelect.setValue('economy');
+    expect(store.settings.agentWorkflow?.profile).toBe('economy');
     expect(store.settings.agentWorkflow?.httpMaxHistoryMessages).toBe(12);
     expect(store.settings.agentWorkflow?.compactSuggestPct).toBe(60);
 
@@ -113,7 +152,7 @@ describe('agentWorkflow utilities and Settings card', () => {
     await loadBtn!.trigger('click');
     await Promise.resolve();
     await Promise.resolve();
-    expect(store.settings.agentWorkflow?.profile).toBe('max-capability');
+    expect(store.settings.agentWorkflow?.profile).toBe('precision');
     expect(store.settings.agentWorkflow?.httpMaxHistoryMessages).toBe(40);
 
     wrapper.unmount();

@@ -34,13 +34,21 @@ async function patchWorkflow(
 
 function onEnabledChange(ev: Event): void {
   const checked = (ev.target as HTMLInputElement).checked;
-  void patchWorkflow({ enabled: checked }, false);
+  if (!checked) {
+    void workspace.updateSettings({ agentWorkflow: workflowPreset('manual') });
+    return;
+  }
+  if (wf.value.profile === 'manual') {
+    void workspace.updateSettings({ agentWorkflow: workflowPreset('balanced') });
+    return;
+  }
+  void patchWorkflow({ enabled: true }, false);
 }
 
 function onPresetChange(ev: Event): void {
   const profile = (ev.target as HTMLSelectElement).value as AgentWorkflowProfile;
   if (profile === 'custom') {
-    void patchWorkflow({ profile: 'custom' }, false);
+    void patchWorkflow({ profile: 'custom', enabled: true }, false);
     return;
   }
   const preset = workflowPreset(profile);
@@ -158,9 +166,11 @@ async function copyProjectYaml(): Promise<void> {
     <label class="field">
       <span>Workflow preset</span>
       <select aria-label="Workflow preset" :value="wf.profile" @change="onPresetChange">
+        <option value="performance">Performance</option>
         <option value="balanced">Balanced (Default)</option>
-        <option value="max-savings">Max Token Savings</option>
-        <option value="max-capability">Max Capability</option>
+        <option value="economy">Economy</option>
+        <option value="precision">Precision</option>
+        <option value="manual">Manual (Off)</option>
         <option value="custom">Custom</option>
       </select>
     </label>

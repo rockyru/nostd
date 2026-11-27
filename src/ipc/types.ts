@@ -132,7 +132,15 @@ export interface AppSettings {
   agentWorkflow?: AgentWorkflowConfig;
 }
 
-export type AgentWorkflowProfile = 'balanced' | 'max-savings' | 'max-capability' | 'custom';
+export type AgentWorkflowProfile =
+  | 'performance'
+  | 'balanced'
+  | 'economy'
+  | 'precision'
+  | 'manual'
+  | 'custom'
+  | 'max-savings'
+  | 'max-capability';
 
 export interface AgentWorkflowConfig {
   enabled: boolean;
