@@ -486,4 +486,66 @@ test.describe('multi-repository workspaces', () => {
 
     expect(tracker.errors).toEqual([]);
   });
+
+  test('exports, imports with confirmation and creates a workspace from a template', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    const pick = (v: string | null) =>
+      page.evaluate((x) => {
+        (window as unknown as { __nextPickedFolder: string | null }).__nextPickedFolder = x;
+      }, v);
+
+    const trigger = page.getByTestId('workspace-switcher');
+    const panel = page.getByTestId('workspace-panel');
+    await expect(trigger).toContainText('demo-repo');
+
+    // Export writes into the picked parent folder.
+    await trigger.click();
+    await pick('/Users/e2e');
+    await panel.getByTestId('export-workspace').click();
+    await expect(panel.getByTestId('portability-message')).toContainText(
+      '/Users/e2e/.nostd/workspace.json (1 repositories)',
+    );
+
+    // Import shows every repository with its status; nothing is created until confirmed.
+    await pick('/tmp/shared/.nostd/workspace.json');
+    await panel.getByTestId('import-workspace').click();
+    const previewBox = panel.getByTestId('import-preview');
+    await expect(previewBox.getByTestId('import-repo')).toHaveText([/api.*Found/, /web.*Found/, /docs.*Missing/]);
+    await expect(previewBox).toContainText('1 not found and will be skipped');
+    const structureCalls = () =>
+      page.evaluate(() => (window as unknown as { __structureCalls?: unknown[] }).__structureCalls ?? []);
+    expect(await structureCalls()).toEqual([]);
+    await previewBox.getByTestId('confirm-import').click();
+    await expect(trigger).toContainText('Shared Platform');
+    expect(await structureCalls()).toHaveLength(1);
+    await trigger.click();
+    await expect(panel.getByTestId('repository-row')).toHaveText([/api/, /web/]);
+    await expect(panel.getByTestId('repository-depends-on')).toContainText('depends on api');
+
+    // Save as template, then create a new workspace from it by locating folders.
+    await panel.getByTestId('save-template').click();
+    await expect(panel.getByTestId('portability-message')).toContainText('Saved template "Shared Platform"');
+    await panel.getByTestId('template-row').getByRole('button', { name: /Shared Platform/ }).click();
+    const form = panel.getByTestId('template-form');
+    await expect(form.getByTestId('template-repo')).toHaveText([/api.*Not located/, /web.*Not located/]);
+    await expect(form.getByTestId('create-from-template')).toBeDisabled();
+    await form.getByLabel('Workspace name').fill('Staging copy');
+    await pick('/tmp/copy/api');
+    await form.getByTestId('locate-repo').nth(0).click();
+    await pick('/tmp/copy/web');
+    await form.getByTestId('locate-repo').nth(1).click();
+    await form.getByTestId('create-from-template').click();
+    await expect(trigger).toContainText('Staging copy');
+    const last = (await structureCalls()).at(-1) as { locations: unknown[] };
+    expect(last.locations).toEqual([
+      { id: 'api', path: '/tmp/copy/api' },
+      { id: 'web', path: '/tmp/copy/web' },
+    ]);
+    await trigger.click();
+    await expect(panel.getByTestId('repository-depends-on')).toContainText('depends on api');
+
+    tracker.assertClean();
+  });
 });

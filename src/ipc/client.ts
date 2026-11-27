@@ -74,6 +74,10 @@ import type {
   WorkspaceInfo,
   WorkspaceGroup,
   WorkspaceGroupRepoUpdate,
+  WorkspaceExportResult,
+  WorkspaceImportPreview,
+  WorkspaceTemplate,
+  TemplateLocation,
   DependencyOrder,
   Orchestration,
   ReleasePlan,
@@ -185,6 +189,53 @@ export async function updateWorkspaceGroupRepo(
 
 export async function workspaceGroupDependencyOrder(groupId: string): Promise<DependencyOrder> {
   return invoke<DependencyOrder>('workspace_group_dependency_order', { groupId });
+}
+
+export async function pickFolder(title: string, defaultPath?: string): Promise<string | null> {
+  const selected = await open({ directory: true, multiple: false, title, defaultPath });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickWorkspaceFile(): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: 'Import workspace.json',
+    filters: [{ name: 'Workspace', extensions: ['json'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function exportWorkspace(groupId: string, parentDir: string): Promise<WorkspaceExportResult> {
+  return invoke<WorkspaceExportResult>('workspace_export', { groupId, parentDir });
+}
+
+export async function previewWorkspaceImport(filePath: string): Promise<WorkspaceImportPreview> {
+  return invoke<WorkspaceImportPreview>('workspace_import_preview', { filePath });
+}
+
+export async function applyWorkspaceImport(filePath: string, name: string | null): Promise<WorkspaceGroup> {
+  return invoke<WorkspaceGroup>('workspace_import_apply', { filePath, name });
+}
+
+export async function saveWorkspaceTemplate(groupId: string, name: string): Promise<WorkspaceTemplate> {
+  return invoke<WorkspaceTemplate>('workspace_template_save', { groupId, name });
+}
+
+export async function listWorkspaceTemplates(): Promise<WorkspaceTemplate[]> {
+  return invoke<WorkspaceTemplate[]>('workspace_template_list');
+}
+
+export async function deleteWorkspaceTemplate(templateId: string): Promise<void> {
+  return invoke<void>('workspace_template_delete', { templateId });
+}
+
+export async function instantiateWorkspaceTemplate(
+  templateId: string,
+  name: string,
+  locations: TemplateLocation[],
+): Promise<WorkspaceGroup> {
+  return invoke<WorkspaceGroup>('workspace_template_instantiate', { templateId, name, locations });
 }
 
 export async function createOrchestration(

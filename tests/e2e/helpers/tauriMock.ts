@@ -225,6 +225,12 @@ export async function installTauriMock(
       }> = [];
 
       let groupClock = 0;
+      const templates: Array<{
+        id: string;
+        name: string;
+        createdMs: number;
+        repositories: Array<{ id: string; name: string; role: string | null; defaultBranch: string | null; dependsOn: string[] }>;
+      }> = [];
       // Worktrees per repository path (W6); only the second repository has agent worktrees.
       const repoWorktreeState: Record<string, Array<Record<string, unknown>>> = {
         '/tmp/pulse-api': [
@@ -472,6 +478,90 @@ export async function installTauriMock(
           case 'workspace_orchestration_delete': {
             const i = orchestrations.findIndex((x) => x.id === args.orchestrationId);
             if (i !== -1) orchestrations.splice(i, 1);
+            return null;
+          }
+          case 'workspace_export': {
+            const g = workspaceGroups.find((x) => x.id === args.groupId)!;
+            const w = window as unknown as { __exportCalls?: string[] };
+            w.__exportCalls = [...(w.__exportCalls ?? []), String(args.parentDir)];
+            return { path: `${String(args.parentDir)}/.nostd/workspace.json`, repositories: g.repos.length };
+          }
+          case 'workspace_import_preview': {
+            const mk = (id: string, status: string, dependsOn: string[]) => ({
+              id,
+              name: id,
+              path: id,
+              role: id === 'api' ? 'backend' : null,
+              defaultBranch: 'main',
+              dependsOn,
+              status,
+              resolvedPath: status === 'found' ? `/tmp/shared/${id}` : null,
+            });
+            return {
+              name: 'Shared Platform',
+              basePath: '/tmp/shared',
+              orchestration: { strategy: 'dependency-order', scope: 'workspace' },
+              repositories: [mk('api', 'found', []), mk('web', 'found', ['api']), mk('docs', 'missing', ['api'])],
+            };
+          }
+          case 'workspace_import_apply':
+          case 'workspace_template_instantiate': {
+            const w = window as unknown as { __structureCalls?: unknown[] };
+            w.__structureCalls = [...(w.__structureCalls ?? []), { cmd, ...args }];
+            const entries: Array<{ id: string; path: string; deps: string[]; role: string | null }> =
+              cmd === 'workspace_import_apply'
+                ? [
+                    { id: 'api', path: '/tmp/shared/api', deps: [], role: 'backend' },
+                    { id: 'web', path: '/tmp/shared/web', deps: ['api'], role: null },
+                  ]
+                : (args.locations as Array<{ id: string; path: string }>).map((l) => {
+                    const t = templates.find((x) => x.id === args.templateId)!;
+                    const r = t.repositories.find((x) => x.id === l.id)!;
+                    return { id: l.id, path: l.path, deps: r.dependsOn, role: r.role };
+                  });
+            const repos = entries.map((e) => ({
+              workspaceId: `w-${e.path}`,
+              name: e.path.split('/').pop() ?? e.path,
+              canonicalPath: e.path,
+              role: e.role,
+              defaultBranch: 'main',
+              dependsOn: e.deps.filter((d) => entries.some((x) => x.id === d)).map((d) => `w-${entries.find((x) => x.id === d)!.path}`),
+            }));
+            const g = {
+              id: `g-${workspaceGroups.length + 1}`,
+              name: String(args.name ?? 'Imported'),
+              activeRepoId: repos[0].workspaceId,
+              lastOpenedMs: ++groupClock,
+              repos,
+            };
+            workspaceGroups.push(g as unknown as (typeof workspaceGroups)[number]);
+            return structuredClone(g);
+          }
+          case 'workspace_template_save': {
+            const g = workspaceGroups.find((x) => x.id === args.groupId)! as unknown as {
+              repos: Array<{ workspaceId: string; name: string; role: string | null; defaultBranch: string | null; dependsOn?: string[] }>;
+            };
+            const idOf = new Map(g.repos.map((r) => [r.workspaceId, r.name]));
+            const t = {
+              id: `t-${templates.length + 1}`,
+              name: String(args.name),
+              createdMs: Date.now(),
+              repositories: g.repos.map((r) => ({
+                id: r.name,
+                name: r.name,
+                role: r.role ?? null,
+                defaultBranch: r.defaultBranch ?? null,
+                dependsOn: (r.dependsOn ?? []).map((d) => idOf.get(d) ?? d),
+              })),
+            };
+            templates.unshift(t);
+            return structuredClone(t);
+          }
+          case 'workspace_template_list':
+            return structuredClone(templates);
+          case 'workspace_template_delete': {
+            const i = templates.findIndex((t) => t.id === args.templateId);
+            if (i !== -1) templates.splice(i, 1);
             return null;
           }
           case 'workspace_group_update_repo': {
