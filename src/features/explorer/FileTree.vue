@@ -119,7 +119,7 @@ async function submitCreate(): Promise<void> {
   width: 248px;
   min-width: 180px;
   border-right: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg-sidebar);
   overflow: hidden;
 }
 

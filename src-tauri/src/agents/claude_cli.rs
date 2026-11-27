@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::agents::acp::{push_coalesced_event, MAX_EVENTS};
+use crate::agents::acp::{
+    format_compact_notice, is_compact_command, push_coalesced_event, CONTEXT_COMPACT_METHOD,
+    MAX_EVENTS,
+};
 use crate::agents::prompt_input::PromptAttachment;
 use crate::agents::protocol::{AgentEvent, ApprovalMode, BoundedStderrBuffer};
 use crate::error::AppError;
@@ -291,10 +294,13 @@ impl ClaudeCliClient {
         let stdout_result_ref = Arc::clone(&stdout_result);
         let auth_error = Arc::new(Mutex::new(None::<String>));
         let auth_error_ref = Arc::clone(&auth_error);
+        let prompt_is_compact = is_compact_command(text);
 
         let stdout_handle = thread::spawn(move || {
             let reader = BufReader::new(stdout);
             let mut streamed_msg_ids: HashSet<String> = HashSet::new();
+            let mut emitted_visible_output = false;
+            let mut compact_error_msg: Option<String> = None;
             for line in reader.lines().map_while(Result::ok) {
                 last_activity_stdout
                     .store(turn_start.elapsed().as_millis() as u64, Ordering::SeqCst);
@@ -305,6 +311,30 @@ impl ClaudeCliClient {
                 let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
+                if val.get("type").and_then(|v| v.as_str()) == Some("system")
+                    && val.get("subtype").and_then(|v| v.as_str()) == Some("status")
+                    && val.get("compact_result").and_then(|v| v.as_str()) == Some("failed")
+                {
+                    if let Some(err) = val
+                        .get("compact_error")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        compact_error_msg = Some(err.to_string());
+                    }
+                }
+                if let Some(compact_ev) = extract_claude_compact_event(&val) {
+                    push_coalesced_event(
+                        &events_arc,
+                        &next_seq,
+                        u64::MAX,
+                        CONTEXT_COMPACT_METHOD,
+                        compact_ev,
+                        MAX_EVENTS,
+                    );
+                    emitted_visible_output = true;
+                }
                 if val.get("type").and_then(|v| v.as_str()) == Some("result") {
                     if val.get("is_error").and_then(|v| v.as_bool()) == Some(true) {
                         let msg = val
@@ -331,6 +361,12 @@ impl ClaudeCliClient {
                     );
                 }
                 for update in normalize_claude_event(&val, &mut streamed_msg_ids) {
+                    if matches!(
+                        update.get("sessionUpdate").and_then(|v| v.as_str()),
+                        Some("agent_message_chunk" | "tool_call")
+                    ) {
+                        emitted_visible_output = true;
+                    }
                     push_coalesced_event(
                         &events_arc,
                         &next_seq,
@@ -339,6 +375,62 @@ impl ClaudeCliClient {
                         json!({ "update": update }),
                         MAX_EVENTS,
                     );
+                }
+                if val.get("type").and_then(|v| v.as_str()) == Some("result")
+                    && val.get("is_error").and_then(|v| v.as_bool()) != Some(true)
+                    && !emitted_visible_output
+                {
+                    if let Some(res_text) = val
+                        .get("result")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        push_coalesced_event(
+                            &events_arc,
+                            &next_seq,
+                            min_coalesce_seq,
+                            "session/update",
+                            json!({
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": { "type": "text", "text": res_text }
+                                }
+                            }),
+                            MAX_EVENTS,
+                        );
+                        emitted_visible_output = true;
+                    } else if let Some(err_msg) = compact_error_msg.as_deref() {
+                        push_coalesced_event(
+                            &events_arc,
+                            &next_seq,
+                            min_coalesce_seq,
+                            "session/update",
+                            json!({
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": { "type": "text", "text": err_msg }
+                                }
+                            }),
+                            MAX_EVENTS,
+                        );
+                        emitted_visible_output = true;
+                    } else if prompt_is_compact
+                        || val.get("local_command").and_then(|v| v.as_str()) == Some("compact")
+                    {
+                        push_coalesced_event(
+                            &events_arc,
+                            &next_seq,
+                            u64::MAX,
+                            CONTEXT_COMPACT_METHOD,
+                            json!({
+                                "trigger": "manual",
+                                "message": format_compact_notice(None, None, false)
+                            }),
+                            MAX_EVENTS,
+                        );
+                        emitted_visible_output = true;
+                    }
                 }
             }
         });
@@ -447,6 +539,42 @@ impl ClaudeCliClient {
             let _ = proc_entry.child.kill();
             let _ = proc_entry.child.wait();
         }
+    }
+}
+
+fn extract_claude_compact_event(val: &Value) -> Option<Value> {
+    if val.get("type").and_then(|v| v.as_str()) != Some("system")
+        || val.get("subtype").and_then(|v| v.as_str()) != Some("compact_boundary")
+    {
+        return None;
+    }
+    let meta = val.get("compact_metadata");
+    let trigger = meta
+        .and_then(|m| m.get("trigger"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("manual");
+    let pre_tokens = meta
+        .and_then(|m| m.get("pre_tokens"))
+        .and_then(|v| v.as_u64())
+        .filter(|&n| n > 0);
+    Some(json!({
+        "trigger": trigger,
+        "preTokens": pre_tokens,
+        "message": format_compact_notice(pre_tokens, None, trigger == "auto"),
+    }))
+}
+
+fn extract_local_command_stdout(text: &str) -> Option<String> {
+    const OPEN: &str = "<local-command-stdout>";
+    const CLOSE: &str = "</local-command-stdout>";
+    let start = text.find(OPEN)? + OPEN.len();
+    let rest = text.get(start..)?;
+    let end = rest.find(CLOSE)?;
+    let inner = rest[..end].trim();
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner.to_string())
     }
 }
 
@@ -593,11 +721,8 @@ fn normalize_claude_event(val: &Value, streamed_msg_ids: &mut HashSet<String>) -
         }
         "user" => {
             let mut out = Vec::new();
-            if let Some(blocks) = val
-                .get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(|v| v.as_array())
-            {
+            let content = val.get("message").and_then(|m| m.get("content"));
+            if let Some(blocks) = content.and_then(|v| v.as_array()) {
                 for block in blocks {
                     if block.get("type").and_then(|v| v.as_str()) == Some("tool_result") {
                         let id = block
@@ -614,6 +739,13 @@ fn normalize_claude_event(val: &Value, streamed_msg_ids: &mut HashSet<String>) -
                             "status": if is_err { "failed" } else { "completed" }
                         }));
                     }
+                }
+            } else if let Some(content_str) = content.and_then(|v| v.as_str()) {
+                if let Some(stdout_text) = extract_local_command_stdout(content_str) {
+                    out.push(json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": stdout_text }
+                    }));
                 }
             }
             out
@@ -714,5 +846,41 @@ mod tests {
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0]["rawInput"]["file_path"], "/w/a.ts");
         assert_eq!(updates[0]["rawInput"]["new_string"], "b");
+    }
+
+    #[test]
+    fn extracts_claude_compact_boundary_events() {
+        let manual: Value = serde_json::from_str(
+            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":142500}}"#,
+        )
+        .unwrap();
+        let ev = extract_claude_compact_event(&manual).expect("manual compact");
+        assert_eq!(ev["trigger"], "manual");
+        assert_eq!(ev["preTokens"], 142500);
+        assert_eq!(
+            ev["message"],
+            "Conversation compacted · 142.5k tokens before compaction"
+        );
+
+        let auto: Value = serde_json::from_str(
+            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto"}}"#,
+        )
+        .unwrap();
+        let auto_ev = extract_claude_compact_event(&auto).expect("auto compact");
+        assert_eq!(auto_ev["trigger"], "auto");
+        assert_eq!(auto_ev["message"], "Context auto-compacted");
+    }
+
+    #[test]
+    fn normalizes_local_command_stdout_from_user_event() {
+        let mut streamed = HashSet::new();
+        let msg: Value = serde_json::from_str(
+            r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Compacted conversation</local-command-stdout>"}}"#,
+        )
+        .unwrap();
+        let updates = normalize_claude_event(&msg, &mut streamed);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
+        assert_eq!(updates[0]["content"]["text"], "Compacted conversation");
     }
 }

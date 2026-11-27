@@ -1,50 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import type { PromptAttachment, ProviderDescriptor } from '../../ipc/types';
+import { computed, onMounted } from 'vue';
+import type { AgentSessionState, ProviderDescriptor } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
-import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
-import { useChatAttachments } from './useChatAttachments';
-import AttachmentViewer from './AttachmentViewer.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
-const quickPrompt = ref('');
-const attachInputRef = ref<HTMLInputElement | null>(null);
-const {
-  attachments,
-  notice: attachNotice,
-  dragDepth,
-  onFilesSelected,
-  onDragEnter,
-  onDragOver,
-  onDragLeave,
-  onDrop,
-  remove: removeAttachment,
-  clear: clearAttachments,
-  buildPrompt,
-} = useChatAttachments();
-const viewingAttachment = ref<PromptAttachment | null>(null);
-
-const promptEnabled = computed(
-  () => !!workspace.workspace && canDirectPrompt.value && !agents.loading,
-);
-
-const canDirectPrompt = computed(() => {
-  if (agents.activeSession) return true;
-  return agents.providers.some((p) => p.transport === 'acp-v1' && p.enabled);
-});
-
-const latestReply = computed(() => {
-  const events = agents.activeDetail?.events ?? [];
-  if (events.length === 0) return null;
-  const last = events[events.length - 1];
-  return {
-    role: last.method,
-    text:
-      typeof last.payload === 'string' ? last.payload : JSON.stringify(last.payload, null, 2),
-  };
-});
 
 onMounted(() => {
   if (agents.providers.length === 0) {
@@ -60,10 +21,42 @@ const resumableConversations = computed(() =>
   agents.savedConversations.filter((c) => !agents.sessions.some((s) => s.id === c.id)),
 );
 
+const workspaceBranchLabel = computed(() => {
+  const ws = workspace.workspace?.name;
+  if (!ws) return '';
+  const branch = workspace.gitSummary?.isRepo ? workspace.gitSummary.branch : null;
+  return branch ? `${ws} / ${branch}` : ws;
+});
+
 function providerLabel(provider: string): string {
   if (provider === 'claude-terminal') return 'Claude Code';
   if (provider === 'antigravity') return 'Antigravity';
+  if (provider === 'codex') return 'Codex';
   return provider;
+}
+
+function sessionStateLabel(state: AgentSessionState, isActive: boolean): string {
+  if (isActive && agents.loading) return 'Running';
+  if (state === 'running') return 'Running';
+  if (state === 'awaiting-approval') return 'Awaiting approval';
+  if (state === 'auth-required') return 'Sign-in required';
+  if (state === 'failed') return 'Failed';
+  if (state === 'starting') return 'Starting';
+  if (state === 'closed') return 'Completed';
+  return 'Ready';
+}
+
+function sessionDotClass(state: AgentSessionState, isActive: boolean): string {
+  if ((isActive && agents.loading) || state === 'running' || state === 'ready') return 'live';
+  if (state === 'awaiting-approval' || state === 'auth-required') return 'warn';
+  if (state === 'failed') return 'danger';
+  return 'idle';
+}
+
+function displaySessionTitle(sessionId: string, provider: string, idx: number): string {
+  const title = agents.getSessionTitle(sessionId);
+  if (title) return title;
+  return `${providerLabel(provider)} #${idx + 1}`;
 }
 
 function relativeTime(ms: number): string {
@@ -78,61 +71,40 @@ function relativeTime(ms: number): string {
   return new Date(ms).toLocaleDateString();
 }
 
+function startNewAgentSession(): void {
+  agents.startNewChat();
+}
+
 function onLaunchProvider(desc: ProviderDescriptor): void {
   if (!desc.enabled) return;
-  if (desc.transport === 'acp-v1') {
+  if (desc.transport === 'acp-v1' || desc.provider === 'claude-terminal') {
     void agents.startAcpSession(desc.provider);
   } else if (desc.transport === 'interactive-pty') {
     agents.launchInteractivePtyProvider(desc.provider);
   }
 }
-
-async function onSendDirectPrompt(preset?: string): Promise<void> {
-  const raw = (preset ?? quickPrompt.value).trim();
-  if (!raw || !workspace.workspace) return;
-  // Presets (Review Diff / Inspect Repo) leave pending attachments untouched.
-  const { text, binary } = preset ? { text: raw, binary: [] } : buildPrompt(raw);
-  if (!preset) {
-    quickPrompt.value = '';
-    clearAttachments();
-  }
-  if (!agents.activeSession) {
-    const acp = agents.providers.find((p) => p.transport === 'acp-v1' && p.enabled);
-    if (!acp) return;
-    await agents.startAcpSession(acp.provider);
-  }
-  await agents.sendPrompt(text, binary);
-}
-
-function onPanelDrop(ev: DragEvent): void {
-  if (!promptEnabled.value) {
-    dragDepth.value = 0;
-    return;
-  }
-  void onDrop(ev);
-}
 </script>
 
 <template>
-  <aside
-    class="panel"
-    :class="{ 'drop-active': dragDepth > 0 }"
-    @dragenter.prevent="onDragEnter"
-    @dragover.prevent="onDragOver"
-    @dragleave="onDragLeave"
-    @drop.prevent="onPanelDrop"
-  >
-    <div v-if="dragDepth > 0" class="drop-overlay">
-      {{
-        promptEnabled
-          ? 'Drop files to attach to the prompt (images, PDF, DOCX, CSV, JSON, text)'
-          : 'Open a workspace with an ACP provider to attach files'
-      }}
-    </div>
+  <aside class="panel">
     <div class="panel-header">
-      <span>AI AGENTS</span>
-      <button type="button" class="mini-btn" @click="agents.refreshProviders()">
-        Refresh
+      <span>AGENT SESSIONS</span>
+      <button
+        type="button"
+        class="header-icon-btn"
+        title="New agent session"
+        aria-label="New agent session"
+        @click="startNewAgentSession"
+      >
+        <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+          <path
+            d="M8 3.25v9.5M3.25 8h9.5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          />
+        </svg>
       </button>
     </div>
 
@@ -141,125 +113,111 @@ function onPanelDrop(ev: DragEvent): void {
         {{ agents.error }}
       </div>
 
-      <div class="section-label">CENTERED AI VIEW</div>
-      <div class="card">
-        <button
-          type="button"
-          class="primary-btn"
-          @click="agents.showDashboard = true"
+      <div v-if="agents.sessions.length > 0" class="sessions-list">
+        <div
+          v-for="(s, idx) in agents.sessions"
+          :key="s.id"
+          class="session-row"
+          :class="{ active: s.id === agents.activeSessionId && agents.showDashboard }"
+          role="button"
+          tabindex="0"
+          @click="agents.openSession(s.id)"
+          @keydown.enter.prevent="agents.openSession(s.id)"
         >
-          {{ agents.showDashboard ? 'AI Chat Open in Center' : 'Open Centered AI Chat' }}
-        </button>
+          <div class="session-row-top">
+            <span class="provider-icon" :class="s.provider" aria-hidden="true">
+              <!-- Antigravity sparkle -->
+              <svg v-if="s.provider === 'antigravity'" viewBox="0 0 16 16" width="14" height="14">
+                <path
+                  d="M8 1.75L9.55 6.45L14.25 8L9.55 9.55L8 14.25L6.45 9.55L1.75 8L6.45 6.45Z"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <!-- Claude Code starburst -->
+              <svg v-else-if="s.provider === 'claude-terminal'" viewBox="0 0 16 16" width="14" height="14">
+                <path
+                  d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <!-- Codex / generic terminal -->
+              <svg v-else viewBox="0 0 16 16" width="14" height="14">
+                <rect
+                  x="2"
+                  y="3"
+                  width="12"
+                  height="10"
+                  rx="2"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.35"
+                />
+                <path
+                  d="M5 6.5L7.25 8.5L5 10.5M8.5 10.5h2.5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.35"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+            <span class="session-title" :title="displaySessionTitle(s.id, s.provider, idx)">
+              {{ displaySessionTitle(s.id, s.provider, idx) }}
+            </span>
+            <span class="session-row-end">
+              <span
+                class="status-dot"
+                :class="sessionDotClass(s.state, s.id === agents.activeSessionId)"
+                :title="sessionStateLabel(s.state, s.id === agents.activeSessionId)"
+              />
+              <button
+                type="button"
+                class="row-close-btn"
+                title="End session"
+                aria-label="End session"
+                @click.stop="agents.closeSession(s.id)"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+          <div class="session-meta">
+            {{ providerLabel(s.provider) }} · {{ sessionStateLabel(s.state, s.id === agents.activeSessionId) }}
+          </div>
+          <div
+            v-if="s.id === agents.activeSessionId && workspaceBranchLabel"
+            class="session-branch"
+            :title="workspaceBranchLabel"
+          >
+            {{ workspaceBranchLabel }}
+          </div>
+        </div>
       </div>
 
-      <div class="section-label">PROMPT BOX (NO TERMINAL NEEDED)</div>
-      <div class="card">
-        <textarea
-          v-model="quickPrompt"
-          class="prompt-input"
-          rows="3"
-          placeholder="Ask the agent about this workspace (Cmd/Ctrl+Enter to send)..."
-          :disabled="!promptEnabled"
-          @keydown.meta.enter="onSendDirectPrompt()"
-          @keydown.ctrl.enter="onSendDirectPrompt()"
-        />
-        <div v-if="attachNotice" class="attach-notice">{{ attachNotice }}</div>
-        <div v-if="attachments.length > 0" class="chip-row">
-          <span v-for="att in attachments" :key="att.id" class="file-chip">
-            <button
-              v-if="att.kind === 'binary'"
-              type="button"
-              class="file-chip-view"
-              :title="`View ${att.name}`"
-              @click="viewingAttachment = att.file"
-            >
-              <img
-                v-if="isImageAttachment(att.file)"
-                class="file-chip-thumb"
-                :src="attachmentSrc(att.file)"
-                :alt="att.name"
-              />
-              <span v-else class="file-chip-badge">PDF</span>
-              <span class="file-chip-name">{{ att.name }}</span>
-            </button>
-            <span v-else class="file-chip-name" :title="att.name">{{ att.name }}</span>
-            <button
-              type="button"
-              class="file-chip-remove"
-              title="Remove attachment"
-              aria-label="Remove attachment"
-              @click="removeAttachment(att.id)"
-            >
-              ×
-            </button>
-          </span>
-        </div>
-        <div class="meta-row">
-          <button
-            type="button"
-            class="mini-btn"
-            :disabled="!promptEnabled"
-            title="Attach files (images, PDF, DOCX, CSV, JSON, text) — or drag & drop"
-            @click="attachInputRef?.click()"
-          >
-            Attach
-          </button>
-          <input
-            ref="attachInputRef"
-            type="file"
-            multiple
-            class="sr-file-input"
-            @change="onFilesSelected"
-          />
-        </div>
-        <div class="meta-row">
-          <button
-            type="button"
-            class="mini-btn"
-            :disabled="!workspace.workspace || !canDirectPrompt || agents.loading"
-            @click="onSendDirectPrompt('Review current git diff and summarize risks.')"
-          >
-            Review Diff
-          </button>
-          <button
-            type="button"
-            class="mini-btn"
-            :disabled="!workspace.workspace || !canDirectPrompt || agents.loading"
-            @click="onSendDirectPrompt('Inspect the repository structure and recent errors.')"
-          >
-            Inspect Repo
-          </button>
-          <button
-            type="button"
-            class="mini-btn primary-mini"
-            :disabled="!workspace.workspace || !canDirectPrompt || agents.loading || !quickPrompt.trim()"
-            @click="onSendDirectPrompt()"
-          >
-            Send
-          </button>
-        </div>
-        <div v-if="latestReply" class="reply-preview">
-          <div class="mono-muted">{{ latestReply.role.toUpperCase() }}</div>
-          <div class="reply-body">{{ latestReply.text }}</div>
-        </div>
+      <div v-else class="empty-hint">
+        No active agent sessions in this workspace yet.
+      </div>
+
+      <div v-if="agents.pendingPermissions.length > 0" class="pending-box">
+        <div class="section-label">NEEDS APPROVAL</div>
         <div
           v-for="perm in agents.pendingPermissions"
           :key="JSON.stringify(perm.requestId)"
           class="inline-perm"
         >
-          <span class="hint">Approve {{ perm.toolName }}: {{ perm.title }}</span>
-          <div class="meta-row">
+          <span class="perm-title">{{ perm.toolName }}: {{ perm.title }}</span>
+          <div class="perm-actions">
             <button
               type="button"
-              class="mini-btn"
+              class="mini-btn allow"
               @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-once')"
-            >
-              Allow Once
-            </button>
-            <button
-              type="button"
-              class="mini-btn"
-              @click="agents.respondPermission(perm.sessionId, perm.requestId, 'allow-always')"
             >
               Allow
             </button>
@@ -274,104 +232,74 @@ function onPanelDrop(ev: DragEvent): void {
         </div>
       </div>
 
-      <div class="section-label">PROVIDERS</div>
-      <div v-for="p in agents.providers" :key="p.provider" class="card">
-        <div class="card-top">
-          <strong>{{ p.displayName }}</strong>
-          <span class="badge" :class="p.enabled ? 'ok' : 'warn'">
-            {{ p.enabled ? 'READY' : 'DISABLED' }}
-          </span>
-        </div>
-
-        <div class="meta-row">
-          <span class="mono-muted">{{ p.transport }}</span>
-          <span class="mono-muted">{{ p.billingMode }}</span>
-        </div>
-
-        <p v-if="p.disabledReason" class="hint warn-text">
-          {{ p.disabledReason }}
-        </p>
-        <p class="hint">{{ p.complianceNote }}</p>
-
-        <button
-          type="button"
-          class="primary-btn"
-          :disabled="!p.enabled || !workspace.workspace || agents.loading"
-          :title="p.disabledReason ?? 'Start session in workspace'"
-          @click="onLaunchProvider(p)"
-        >
-          {{
-            p.transport === 'acp-v1'
-              ? 'Start ACP Session'
-              : p.transport === 'interactive-pty'
-                ? 'Open Interactive PTY'
-                : 'Disabled'
-          }}
-        </button>
-      </div>
-
-      <div v-if="agents.sessions.length > 0" class="section-label">ACP SESSIONS</div>
-      <div
-        v-for="s in agents.sessions"
-        :key="s.id"
-        class="card session-card"
-        :class="{ active: s.id === agents.activeSessionId && agents.showDashboard }"
-        @click="agents.openSession(s.id)"
-      >
-        <div class="card-top">
-          <span class="mono">{{ s.agentName ?? s.provider }}</span>
-          <span class="badge" :class="s.state === 'ready' ? 'ok' : s.state === 'awaiting-approval' ? 'warn' : ''">
-            {{ s.state }}
-          </span>
-        </div>
-        <div class="meta-row">
-          <span class="mono-muted">{{ s.id.slice(0, 8) }}</span>
-          <button
-            type="button"
-            class="mini-btn"
-            @click.stop="agents.closeSession(s.id)"
+      <div v-if="resumableConversations.length > 0" class="recent-section">
+        <div class="section-label">RECENT SESSIONS</div>
+        <div class="recent-list">
+          <div
+            v-for="c in resumableConversations"
+            :key="c.id"
+            class="recent-row"
+            role="button"
+            tabindex="0"
+            :title="`${c.title} · ${providerLabel(c.provider)} · ${relativeTime(c.updatedAtMs)}`"
+            @click="agents.resumeConversation(c.id)"
+            @keydown.enter.prevent="agents.resumeConversation(c.id)"
           >
-            Close
-          </button>
-        </div>
-      </div>
-
-      <div v-if="resumableConversations.length > 0" class="section-label">
-        SAVED CONVERSATIONS
-      </div>
-      <div
-        v-for="c in resumableConversations"
-        :key="c.id"
-        class="card session-card"
-        :title="`Resume “${c.title}”`"
-        @click="agents.resumeConversation(c.id)"
-      >
-        <div class="conv-title">{{ c.title }}</div>
-        <div class="meta-row">
-          <span class="mono-muted">{{ providerLabel(c.provider) }} · {{ relativeTime(c.updatedAtMs) }}</span>
-          <span class="conv-actions">
+            <span class="recent-title">{{ c.title }}</span>
             <button
               type="button"
-              class="mini-btn"
-              :disabled="agents.loading || !workspace.workspace"
-              @click.stop="agents.resumeConversation(c.id)"
-            >
-              Resume
-            </button>
-            <button
-              type="button"
-              class="mini-btn"
-              title="Delete saved conversation"
-              aria-label="Delete saved conversation"
+              class="row-close-btn"
+              title="Delete saved session"
+              aria-label="Delete saved session"
               @click.stop="agents.deleteConversation(c.id)"
             >
               ×
             </button>
-          </span>
+          </div>
         </div>
       </div>
+
+      <button
+        type="button"
+        class="new-session-btn"
+        :disabled="!workspace.workspace"
+        @click="startNewAgentSession"
+      >
+        + New agent session
+      </button>
+
+      <details class="providers-drawer">
+        <summary class="providers-summary">
+          <span>Providers ({{ agents.providers.filter((p) => p.enabled).length }})</span>
+          <button
+            type="button"
+            class="mini-btn"
+            title="Refresh installed CLIs"
+            @click.stop.prevent="agents.refreshProviders()"
+          >
+            ↻
+          </button>
+        </summary>
+        <div class="providers-list">
+          <div v-for="p in agents.providers" :key="p.provider" class="provider-row">
+            <div class="provider-row-info">
+              <span class="provider-row-name">{{ providerLabel(p.provider) }}</span>
+              <span class="provider-row-sub">
+                {{ p.enabled ? p.billingMode : (p.disabledReason ?? 'Unavailable') }}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="mini-btn"
+              :disabled="!p.enabled || !workspace.workspace || agents.loading"
+              @click="onLaunchProvider(p)"
+            >
+              {{ p.transport === 'interactive-pty' && p.provider !== 'claude-terminal' ? 'Terminal' : 'Start' }}
+            </button>
+          </div>
+        </div>
+      </details>
     </div>
-    <AttachmentViewer :attachment="viewingAttachment" @close="viewingAttachment = null" />
   </aside>
 </template>
 
@@ -379,311 +307,387 @@ function onPanelDrop(ev: DragEvent): void {
 .panel {
   position: relative;
   width: 270px;
-  min-width: 240px;
+  min-width: 220px;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg-sidebar);
 }
 
 .panel-header {
-  height: 32px;
+  height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px;
+  padding: 0 12px 0 14px;
   font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.08em;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.header-icon-btn {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.header-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .scroll-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
 
-.section-label {
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
-  margin-top: 4px;
-}
-
-.card {
-  border: 1px solid var(--border-subtle);
+.error-box {
+  padding: 8px 10px;
   border-radius: 6px;
-  background: var(--bg-elevated);
-  padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.sessions-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.session-card {
+.session-row {
+  padding: 10px 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
   cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
-.session-card.active {
-  background: var(--accent-muted);
-  border-color: transparent;
+.session-row:hover {
+  background: var(--bg-surface);
 }
 
-.card-top,
-.meta-row {
+.session-row.active {
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border-subtle));
+}
+
+.session-row-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px;
+  min-width: 0;
 }
 
-.mini-btn {
-  border: 1px solid var(--border-subtle);
+.provider-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-secondary);
+}
+
+.provider-icon.antigravity {
+  color: var(--accent);
+}
+
+.provider-icon.claude-terminal {
+  color: #e2875a;
+}
+
+.session-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row-end {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.status-dot.live {
+  background: var(--accent);
+}
+
+.status-dot.warn {
+  background: var(--warn);
+}
+
+.status-dot.danger {
+  background: var(--danger);
+}
+
+.row-close-btn {
+  display: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
   border-radius: 4px;
   background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.session-row:hover .row-close-btn,
+.recent-row:hover .row-close-btn {
+  display: grid;
+  place-items: center;
+}
+
+.session-row:hover .status-dot {
+  display: none;
+}
+
+.row-close-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.session-meta,
+.session-branch {
+  padding-left: 24px;
+  font-size: 11.5px;
   color: var(--text-secondary);
-  padding: 2px 7px;
-  font-size: 11px;
-  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.primary-btn {
-  border: 1px solid var(--accent);
-  border-radius: 4px;
-  background: var(--accent);
-  color: var(--on-accent);
-  padding: 5px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.primary-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-  border-color: var(--border-subtle);
-  background: var(--bg-canvas);
-  color: var(--text-muted);
-}
-
-.badge {
-  font-size: 10px;
-  font-family: var(--font-mono);
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid var(--border-strong);
-}
-
-.badge.ok {
-  border-color: var(--ok);
-  color: var(--ok);
-}
-
-.badge.warn {
-  border-color: var(--warn);
-  color: var(--warn);
-}
-
-.mono {
-  font-family: var(--font-mono);
-}
-
-.mono-muted {
+.session-branch {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
 }
 
-.hint {
-  margin: 0;
-  font-size: 11px;
+.empty-hint {
+  padding: 12px 8px;
+  font-size: 12px;
   color: var(--text-muted);
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  line-height: 1.45;
 }
 
-.warn-text {
-  color: var(--warn);
-}
-
-.error-box {
-  border: 1px solid var(--danger);
-  border-radius: 6px;
-  padding: 8px;
-  font-size: 11px;
-  color: var(--danger);
-  word-break: break-word;
-}
-
-.prompt-input {
-  width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  padding: 6px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-size: 11px;
-  font-family: inherit;
-}
-
-.primary-mini {
-  background: var(--accent-muted);
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.reply-preview {
-  padding-top: 4px;
+.pending-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
   border-top: 1px solid var(--border-subtle);
+}
+
+.inline-perm {
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border-subtle));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.perm-title {
+  font-size: 11.5px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perm-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.recent-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.section-label {
+  padding: 0 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.recent-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.reply-body {
-  font-size: 11px;
-  line-height: 1.35;
-  max-height: 120px;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.drop-overlay {
-  position: absolute;
-  inset: 4px;
-  z-index: 5;
+.recent-row {
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 16px;
-  text-align: center;
-  border: 1px dashed var(--accent);
+  gap: 6px;
+  padding: 6px 8px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
-  color: var(--text-primary);
-  font-size: 12px;
-  pointer-events: none;
-}
-
-.sr-file-input {
-  display: none;
-}
-
-.attach-notice {
-  font-size: 11px;
-  color: var(--warn);
-}
-
-.chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.file-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px 2px 6px;
-  border-radius: 5px;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  max-width: 100%;
-  min-width: 0;
-}
-
-.file-chip-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
-  object-fit: cover;
-  flex-shrink: 0;
-}
-
-.file-chip-badge {
-  font-size: 9px;
-  font-weight: 600;
-  padding: 1px 3px;
-  border-radius: 3px;
-  background: var(--accent-muted);
-  color: var(--text-primary);
-  flex-shrink: 0;
-}
-
-.file-chip-name {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.file-chip-view {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  cursor: zoom-in;
-}
-
-.file-chip-view:hover .file-chip-name {
-  color: var(--text-primary);
-}
-
-.file-chip-remove {
-  background: transparent;
-  border: none;
-  padding: 0 2px;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1;
   cursor: pointer;
-  border-radius: 3px;
+  color: var(--text-secondary);
 }
 
-.file-chip-remove:hover {
+.recent-row:hover {
+  background: var(--bg-surface);
   color: var(--text-primary);
-  background: var(--bg-hover);
 }
 
-.conv-title {
-  font-size: 12px;
-  color: var(--text-primary);
+.recent-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.conv-actions {
-  display: inline-flex;
-  gap: 4px;
-  flex-shrink: 0;
+.new-session-btn {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
-.mini-btn:disabled {
+.new-session-btn:hover:not(:disabled) {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+.new-session-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.inline-perm {
-  padding-top: 4px;
-  border-top: 1px dashed var(--warn);
+.providers-drawer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.providers-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+  cursor: pointer;
+  padding: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.providers-summary::-webkit-details-marker {
+  display: none;
+}
+
+.providers-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.provider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+}
+
+.provider-row-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.provider-row-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.provider-row-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-btn {
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mini-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.mini-btn.allow {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+
+.mini-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 </style>

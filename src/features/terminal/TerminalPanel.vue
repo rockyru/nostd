@@ -34,8 +34,11 @@ interface TerminalRuntime {
   term: Terminal;
   fit: FitAddon;
   hostEl: HTMLElement | null;
+  opened: boolean;
   resizeObserver: ResizeObserver | null;
   resizeTimer: number | null;
+  pendingOutput: string[];
+  flushRafId: number | null;
 }
 
 const props = defineProps<{
@@ -104,9 +107,9 @@ function xtermTheme(mode: ThemeMode) {
     };
   }
   return {
-    background: '#0A0A0A',
-    foreground: '#FAFAFA',
-    cursor: '#B7F34D',
+    background: '#101010',
+    foreground: '#EDEDED',
+    cursor: '#B5FA48',
   };
 }
 
@@ -137,11 +140,15 @@ async function closeSessionForTab(tab: TerminalTabMeta): Promise<void> {
 async function startSessionForTab(tabId: string): Promise<void> {
   const tab = tabs.value.find((t) => t.id === tabId);
   const rt = runtimes.get(tabId);
-  if (!tab || !rt || !rt.hostEl) return;
+  if (!tab || !rt || !rt.hostEl || !rt.opened) return;
   if (!tab.sshServerId && !props.workspacePath) return;
 
   await closeSessionForTab(tab);
-  rt.fit.fit();
+  try {
+    rt.fit.fit();
+  } catch {
+    // FitAddon can bail while the container is still laying out.
+  }
   const cols = Math.max(20, rt.term.cols);
   const rows = Math.max(5, rt.term.rows);
 
@@ -161,15 +168,45 @@ async function startSessionForTab(tabId: string): Promise<void> {
   }
 }
 
+function tryOpenAndStart(tabId: string): void {
+  if (!props.visible) return;
+  const tab = tabs.value.find((t) => t.id === tabId);
+  const rt = runtimes.get(tabId);
+  if (!tab || !rt || !rt.hostEl) return;
+  if (rt.hostEl.clientWidth === 0 || rt.hostEl.clientHeight === 0) return;
+
+  if (!rt.opened) {
+    rt.opened = true;
+    rt.term.open(rt.hostEl);
+  }
+  try {
+    rt.fit.fit();
+  } catch {
+    // Ignore transient layout errors; ResizeObserver will re-fit.
+  }
+  if (!tab.sessionId && (tab.sshServerId || props.workspacePath)) {
+    void startSessionForTab(tabId);
+  }
+}
+
 function resizeTab(tabId: string): void {
   if (!props.visible || activeTabId.value !== tabId) return;
   const tab = tabs.value.find((t) => t.id === tabId);
   const rt = runtimes.get(tabId);
   if (!tab || !rt || !rt.hostEl) return;
+  if (!rt.opened) {
+    tryOpenAndStart(tabId);
+    return;
+  }
+  if (rt.hostEl.clientWidth === 0 || rt.hostEl.clientHeight === 0) return;
 
   const prevCols = rt.term.cols;
   const prevRows = rt.term.rows;
-  rt.fit.fit();
+  try {
+    rt.fit.fit();
+  } catch {
+    return;
+  }
   if (tab.sessionId && (rt.term.cols !== prevCols || rt.term.rows !== prevRows)) {
     void ptyResize(
       tab.sessionId,
@@ -184,10 +221,11 @@ function bindHostEl(tabId: string, el: HTMLElement | null): void {
   if (!rt || !el || rt.hostEl === el) return;
 
   rt.hostEl = el;
-  rt.term.open(el);
-  rt.fit.fit();
-
   rt.resizeObserver = new ResizeObserver(() => {
+    if (!rt.opened) {
+      tryOpenAndStart(tabId);
+      return;
+    }
     if (rt.resizeTimer !== null) {
       window.clearTimeout(rt.resizeTimer);
     }
@@ -195,10 +233,9 @@ function bindHostEl(tabId: string, el: HTMLElement | null): void {
   });
   rt.resizeObserver.observe(el);
 
-  const tab = tabs.value.find((t) => t.id === tabId);
-  if (tab && !tab.sessionId && (tab.sshServerId || props.workspacePath)) {
-    void startSessionForTab(tabId);
-  }
+  requestAnimationFrame(() => {
+    tryOpenAndStart(tabId);
+  });
 }
 
 async function createTerminalTab(options?: {
@@ -235,8 +272,11 @@ async function createTerminalTab(options?: {
     term,
     fit,
     hostEl: null,
+    opened: false,
     resizeObserver: null,
     resizeTimer: null,
+    pendingOutput: [],
+    flushRafId: null,
   });
 
   tabs.value = [
@@ -267,6 +307,11 @@ async function closeTerminalTab(tabId: string): Promise<void> {
     if (rt.resizeTimer !== null) {
       window.clearTimeout(rt.resizeTimer);
     }
+    if (rt.flushRafId !== null) {
+      cancelAnimationFrame(rt.flushRafId);
+      rt.flushRafId = null;
+    }
+    rt.pendingOutput.length = 0;
     rt.resizeObserver?.disconnect();
     rt.term.dispose();
     runtimes.delete(tabId);
@@ -309,17 +354,42 @@ function clearActiveTerminal(): void {
   runtimes.get(activeTabId.value)?.term.clear();
 }
 
+function flushTerminalOutput(tabId: string): void {
+  const rt = runtimes.get(tabId);
+  if (!rt) return;
+  if (rt.flushRafId !== null) {
+    cancelAnimationFrame(rt.flushRafId);
+    rt.flushRafId = null;
+  }
+  if (rt.pendingOutput.length === 0) return;
+  const chunk = rt.pendingOutput.join('');
+  rt.pendingOutput.length = 0;
+  rt.term.write(chunk);
+}
+
+function enqueueTerminalOutput(tabId: string, data: string): void {
+  const rt = runtimes.get(tabId);
+  if (!rt) return;
+  rt.pendingOutput.push(data);
+  if (rt.flushRafId !== null) return;
+  rt.flushRafId = requestAnimationFrame(() => {
+    rt.flushRafId = null;
+    flushTerminalOutput(tabId);
+  });
+}
+
 onMounted(async () => {
   unlistenData = await onPtyData((payload) => {
     const target = tabs.value.find((t) => t.sessionId === payload.sessionId);
     if (target) {
-      runtimes.get(target.id)?.term.write(payload.data);
+      enqueueTerminalOutput(target.id, payload.data);
     }
   });
 
   unlistenExit = await onPtyExit((payload) => {
     const target = tabs.value.find((t) => t.sessionId === payload.sessionId);
     if (target) {
+      flushTerminalOutput(target.id);
       target.sessionId = null;
       target.status = `exited (${payload.exitCode ?? 'unknown'})`;
       runtimes
@@ -354,9 +424,13 @@ watch(
     }
     if (activeTabId.value) {
       const id = activeTabId.value;
-      requestAnimationFrame(() => resizeTab(id));
+      requestAnimationFrame(() => {
+        tryOpenAndStart(id);
+        resizeTab(id);
+      });
     }
   },
+  { flush: 'post' },
 );
 
 watch(
@@ -505,6 +579,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .terminal-panel {
   position: relative;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   min-height: 120px;

@@ -82,6 +82,7 @@ pub struct SessionSnapshot {
 /// Marker event telling the UI the agent's context restarted (the old
 /// transcript is kept for reference only, so usage counters must reset).
 pub const CONTEXT_RESET_METHOD: &str = "nostd/context-reset";
+pub use crate::agents::acp::CONTEXT_COMPACT_METHOD;
 
 struct PendingApprovalEntry {
     item: PendingPermissionItem,

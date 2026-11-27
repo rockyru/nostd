@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue';
-import { defineStore } from 'pinia';
+import { acceptHMRUpdate, defineStore } from 'pinia';
 import {
   clearDirtyBuffer,
   createDirectory,
@@ -59,6 +59,8 @@ export interface EditorTab {
   diffLabel: string | null;
 }
 
+export type WorkspaceMode = 'editor' | 'agents' | 'ops';
+
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   editorFontSize: 13,
@@ -73,6 +75,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const workspaceId = ref<string | null>(null);
   const recentWorkspaces = ref<WorkspaceRecord[]>([]);
   const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
+  const workspaceMode = ref<WorkspaceMode>('editor');
 
   const entriesByDir = ref<Record<string, DirEntry[]>>({});
   const expandedDirs = ref<Record<string, boolean>>({});
@@ -200,6 +203,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (panel === 'git' && workspace.value) {
       void refreshGit();
     }
+  }
+
+  function setWorkspaceMode(mode: WorkspaceMode): void {
+    workspaceMode.value = mode;
   }
 
   async function pinWorkspace(id: string, pinned: boolean): Promise<void> {
@@ -803,6 +810,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     workspaceId,
     recentWorkspaces,
     settings,
+    workspaceMode,
+    setWorkspaceMode,
     entriesByDir,
     expandedDirs,
     openTabs,
@@ -865,3 +874,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     openInExternalEditor,
   };
 });
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useWorkspaceStore, import.meta.hot));
+}

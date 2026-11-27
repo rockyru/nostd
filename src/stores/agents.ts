@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef } from 'vue';
 import { defineStore } from 'pinia';
 import type { UnlistenFn } from '@tauri-apps/api/event';
+import { DEFAULT_STREAM_BATCH_MS, StreamBatcher } from '../utils/streamBatcher';
 import {
   agentBuildDiagnosticPrompt,
   agentCloseSession,
@@ -48,6 +49,33 @@ export interface ProviderTerminalLaunchRequest {
 }
 
 const ACTIVE_PROFILE_STORAGE_KEY = 'nostd:activeAgentProfiles:v1';
+const SESSION_TITLES_STORAGE_KEY = 'nostd:sessionTitles:v1';
+
+function loadStoredSessionTitles(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SESSION_TITLES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+      }
+      return out;
+    }
+  } catch {
+    // Non-fatal in headless tests
+  }
+  return {};
+}
+
+function saveStoredSessionTitles(map: Record<string, string>): void {
+  try {
+    localStorage.setItem(SESSION_TITLES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Non-fatal in headless tests
+  }
+}
 
 function loadStoredActiveProfiles(): Partial<Record<AgentProviderId, string>> {
   try {
@@ -124,6 +152,7 @@ export const useAgentsStore = defineStore('agents', () => {
   const claudeModel = ref<string>('default');
   const claudeEffort = ref<string>('default');
   const antigravityModel = ref<string>('default');
+  const preferredProvider = ref<AgentProviderId>('claude-terminal');
   const approvalMode = ref<AgentApprovalMode>('ask');
   const profilesByProvider = ref<Partial<Record<AgentProviderId, AgentAccountProfile[]>>>({});
   const activeProfileByProvider = ref<Partial<Record<AgentProviderId, string>>>(
@@ -131,8 +160,42 @@ export const useAgentsStore = defineStore('agents', () => {
   );
   /** Conversations saved for resume in the current workspace (newest first). */
   const savedConversations = ref<AgentConversationSummary[]>([]);
+  /** Custom user-assigned titles per session id. */
+  const sessionTitles = ref<Record<string, string>>(loadStoredSessionTitles());
   /** Subscription profile each live session was started with (null = default). */
   const sessionProfiles = new Map<string, string | null>();
+
+  function getSessionTitle(sessionId: string): string | null {
+    const custom = sessionTitles.value[sessionId];
+    if (custom && custom.trim()) return custom.trim();
+    const firstPrompt = userPrompts.value.find((p) => p.sessionId === sessionId)?.text;
+    if (firstPrompt) {
+      const clean = firstPrompt.replace(/\s+/g, ' ').trim();
+      if (clean) return clean;
+    }
+    const saved = savedConversations.value.find((c) => c.id === sessionId)?.title;
+    if (saved && saved.trim()) return saved.trim();
+    return null;
+  }
+
+  function renameSession(sessionId: string, newTitle: string): void {
+    const clean = newTitle.replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!clean) return;
+    sessionTitles.value = {
+      ...sessionTitles.value,
+      [sessionId]: clean,
+    };
+    saveStoredSessionTitles(sessionTitles.value);
+    void persistSession(sessionId);
+  }
+
+  async function restartSession(sessionId: string): Promise<AgentSessionSummary | null> {
+    const existing = sessions.value.find((s) => s.id === sessionId);
+    const provider = existing?.provider;
+    await closeSession(sessionId);
+    if (!provider) return null;
+    return startAcpSession(provider);
+  }
 
   function getActiveProfileId(provider: AgentProviderId): string {
     return activeProfileByProvider.value[provider] ?? 'default';
@@ -351,7 +414,11 @@ export const useAgentsStore = defineStore('agents', () => {
   async function persistSession(sessionId: string): Promise<void> {
     const prompts = userPrompts.value.filter((p) => p.sessionId === sessionId);
     if (prompts.length === 0) return;
-    const title = prompts[0].text.replace(/\s+/g, ' ').trim().slice(0, 120) || 'Conversation';
+    const customTitle = sessionTitles.value[sessionId]?.trim();
+    const title =
+      customTitle ||
+      prompts[0].text.replace(/\s+/g, ' ').trim().slice(0, 120) ||
+      'Conversation';
     try {
       const saved = await agentSaveConversation(
         sessionId,
@@ -444,19 +511,61 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   let refreshInFlight = false;
+  let refreshGen = 0;
   let lastDetailFingerprint = '';
+
+  function applyDetailSnapshot(detail: AgentSessionDetail): void {
+    activeDetail.value = detail;
+    upsertSessionSummary(detail.summary);
+    pendingPermissions.value = [
+      ...pendingPermissions.value.filter((p) => p.sessionId !== detail.summary.id),
+      ...detail.pendingPermissions,
+    ];
+  }
+
+  const detailBatcher = new StreamBatcher<AgentSessionDetail>(
+    applyDetailSnapshot,
+    DEFAULT_STREAM_BATCH_MS,
+  );
+
+  function payloadFingerprintSize(payload: unknown): number {
+    if (payload == null) return 0;
+    if (typeof payload === 'string') return payload.length;
+    if (typeof payload !== 'object') return 1;
+    const rec = payload as Record<string, unknown>;
+    const upd =
+      rec.update && typeof rec.update === 'object'
+        ? (rec.update as Record<string, unknown>)
+        : rec;
+    const content = upd.content;
+    if (typeof content === 'string') return content.length;
+    if (content && typeof content === 'object' && !Array.isArray(content)) {
+      const txt = (content as Record<string, unknown>).text;
+      if (typeof txt === 'string') return txt.length;
+    }
+    if (typeof upd.text === 'string') return upd.text.length;
+    const status = typeof upd.status === 'string' ? upd.status.length : 0;
+    const keys = Object.keys(upd).length;
+    return keys * 31 + status;
+  }
 
   function detailFingerprint(detail: AgentSessionDetail): string {
     const evs = detail.events;
     const last = evs[evs.length - 1];
-    const lastLen = last ? JSON.stringify(last.payload).length : 0;
+    const lastLen = last ? payloadFingerprintSize(last.payload) : 0;
     return `${detail.summary.id}|${detail.summary.state}|${evs.length}|${last?.sequence ?? 0}|${lastLen}|${detail.pendingPermissions.length}`;
   }
 
-  async function refreshActiveSession(force = false): Promise<void> {
+  async function refreshActiveSession(
+    force = false,
+    bypassInFlight = false,
+    batch = false,
+  ): Promise<void> {
     if (!activeSessionId.value) return;
-    if (refreshInFlight && !force) return;
+    if (refreshInFlight && !force && !bypassInFlight) return;
     refreshInFlight = true;
+    refreshGen += 1;
+    const myGen = refreshGen;
     try {
       const existing = activeDetail.value;
       const canDelta =
@@ -469,6 +578,7 @@ export const useAgentsStore = defineStore('agents', () => {
         : undefined;
 
       const detail = await agentGetSession(activeSessionId.value, sinceSeq);
+      if (myGen !== refreshGen) return;
 
       let mergedDetail: AgentSessionDetail = detail;
       if (canDelta && sinceSeq !== undefined) {
@@ -493,17 +603,20 @@ export const useAgentsStore = defineStore('agents', () => {
       const fp = detailFingerprint(mergedDetail);
       if (force || fp !== lastDetailFingerprint) {
         lastDetailFingerprint = fp;
-        activeDetail.value = mergedDetail;
-        upsertSessionSummary(mergedDetail.summary);
-        pendingPermissions.value = [
-          ...pendingPermissions.value.filter((p) => p.sessionId !== mergedDetail.summary.id),
-          ...mergedDetail.pendingPermissions,
-        ];
+        if (batch && !force && !bypassInFlight) {
+          detailBatcher.schedule(mergedDetail);
+        } else {
+          detailBatcher.flushNow(mergedDetail);
+        }
       }
     } catch (err) {
-      error.value = formatIpcError(err);
+      if (myGen === refreshGen) {
+        error.value = formatIpcError(err);
+      }
     } finally {
-      refreshInFlight = false;
+      if (myGen === refreshGen) {
+        refreshInFlight = false;
+      }
     }
   }
 
@@ -548,8 +661,8 @@ export const useAgentsStore = defineStore('agents', () => {
         ];
 
         const pollTimer = setInterval(() => {
-          void refreshActiveSession();
-        }, 800);
+          void refreshActiveSession(false, false, true);
+        }, 150);
 
         try {
           clearError();
@@ -560,10 +673,12 @@ export const useAgentsStore = defineStore('agents', () => {
             claudeEffort.value !== 'default' ? claudeEffort.value : null,
             nextAttachments,
           );
-          await refreshActiveSession();
+          clearInterval(pollTimer);
+          await refreshActiveSession(false, true);
         } catch (err) {
+          clearInterval(pollTimer);
           error.value = formatIpcError(err);
-          await refreshActiveSession();
+          await refreshActiveSession(false, true);
         } finally {
           clearInterval(pollTimer);
         }
@@ -623,6 +738,7 @@ export const useAgentsStore = defineStore('agents', () => {
       userPrompts.value = userPrompts.value.filter((u) => u.sessionId !== sessionId);
       queuedPrompts.value = queuedPrompts.value.filter((q) => q.sessionId !== sessionId);
       if (activeSessionId.value === sessionId) {
+        detailBatcher.cancel();
         activeSessionId.value = sessions.value[0]?.id ?? null;
         activeDetail.value = null;
         lastDetailFingerprint = '';
@@ -636,6 +752,7 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   function openSession(sessionId: string): void {
+    detailBatcher.cancel();
     activeSessionId.value = sessionId;
     lastDetailFingerprint = '';
     showDashboard.value = true;
@@ -647,10 +764,24 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   function startNewChat(): void {
+    detailBatcher.cancel();
     activeSessionId.value = null;
     activeDetail.value = null;
     lastDetailFingerprint = '';
     showDashboard.value = true;
+  }
+
+  function selectChatProvider(provider: AgentProviderId): void {
+    preferredProvider.value = provider;
+    if (activeSession.value?.provider === provider) return;
+    const existing = [...sessions.value]
+      .reverse()
+      .find((s) => s.provider === provider && s.state !== 'closed');
+    if (existing) {
+      openSession(existing.id);
+    } else {
+      startNewChat();
+    }
   }
 
   async function setSessionModel(sessionId: string, modelId: string): Promise<void> {
@@ -680,6 +811,7 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   async function resetForWorkspaceChange(): Promise<void> {
+    detailBatcher.cancel();
     const ids = sessions.value.map((s) => s.id);
     activeSessionId.value = null;
     activeDetail.value = null;
@@ -758,6 +890,8 @@ export const useAgentsStore = defineStore('agents', () => {
     claudeModel,
     claudeEffort,
     antigravityModel,
+    preferredProvider,
+    selectChatProvider,
     approvalMode,
     setApprovalMode,
     profilesByProvider,
@@ -784,6 +918,10 @@ export const useAgentsStore = defineStore('agents', () => {
     startNewChat,
     resetForWorkspaceChange,
     savedConversations,
+    sessionTitles,
+    getSessionTitle,
+    renameSession,
+    restartSession,
     loadSavedConversations,
     persistSession,
     resumeConversation,

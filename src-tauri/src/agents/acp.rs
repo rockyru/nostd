@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -19,6 +19,102 @@ const DEFAULT_STDERR_CAP_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_EVENTS: usize = 800;
 const MAX_EVENT_STRING_BYTES: usize = 64 * 1024;
 const MAX_COALESCED_CHUNK_BYTES: usize = 256 * 1024;
+/// Marker event emitted when a conversation turn compacts context without visible assistant output.
+pub const CONTEXT_COMPACT_METHOD: &str = "nostd/context-compact";
+
+pub(crate) fn is_compact_command(text: &str) -> bool {
+    text.split_whitespace()
+        .next()
+        .is_some_and(|cmd| cmd.eq_ignore_ascii_case("/compact"))
+}
+
+pub(crate) fn format_compact_tokens(count: u64) -> String {
+    if count >= 1_000_000 {
+        if count.is_multiple_of(1_000_000) {
+            format!("{}M", count / 1_000_000)
+        } else {
+            format!("{:.1}M", count as f64 / 1_000_000.0)
+        }
+    } else if count >= 1_000 {
+        format!("{:.1}k", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
+pub(crate) fn format_compact_notice(
+    pre_tokens: Option<u64>,
+    summary_tokens: Option<u64>,
+    auto: bool,
+) -> String {
+    let prefix = if auto {
+        "Context auto-compacted"
+    } else {
+        "Conversation compacted"
+    };
+    match (pre_tokens, summary_tokens) {
+        (Some(pre), Some(sum)) if pre > 0 && sum > 0 => format!(
+            "{prefix} · {} tokens summarized to {}",
+            format_compact_tokens(pre),
+            format_compact_tokens(sum)
+        ),
+        (Some(pre), _) if pre > 0 => {
+            format!(
+                "{prefix} · {} tokens before compaction",
+                format_compact_tokens(pre)
+            )
+        }
+        _ => prefix.to_string(),
+    }
+}
+
+fn update_has_non_empty_text(update: &Value) -> bool {
+    if let Some(content) = update.get("content") {
+        if let Some(s) = content.as_str() {
+            return !s.trim().is_empty();
+        }
+        if let Some(s) = content.get("text").and_then(|t| t.as_str()) {
+            return !s.trim().is_empty();
+        }
+        if let Some(parts) = content.as_array() {
+            return parts.iter().any(|part| {
+                part.as_str().is_some_and(|s| !s.trim().is_empty())
+                    || part
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .is_some_and(|s| !s.trim().is_empty())
+            });
+        }
+        return false;
+    }
+    update
+        .get("text")
+        .and_then(|t| t.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn event_has_visible_output(ev: &AgentEvent) -> bool {
+    if ev.method == CONTEXT_COMPACT_METHOD || ev.method == "nostd/context-reset" {
+        return true;
+    }
+    if ev.method != "session/update" {
+        return false;
+    }
+    let update = ev.payload.get("update").unwrap_or(&ev.payload);
+    let kind = update
+        .get("sessionUpdate")
+        .or_else(|| update.get("type"))
+        .or_else(|| update.get("kind"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if matches!(
+        kind,
+        "agent_message_chunk" | "agent_message" | "assistant_message"
+    ) {
+        return update_has_non_empty_text(update);
+    }
+    matches!(kind, "tool_call" | "tool_call_update")
+}
 
 pub type PermissionCallback =
     Box<dyn FnMut(&PermissionRequest) -> PermissionDecision + Send + 'static>;
@@ -174,6 +270,14 @@ pub(crate) fn push_coalesced_event(
     });
 }
 
+struct SuppressUpdatesGuard<'a>(&'a AtomicBool);
+
+impl Drop for SuppressUpdatesGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 pub struct AcpClient {
     child: Arc<Mutex<Option<Child>>>,
     pid: u32,
@@ -181,6 +285,7 @@ pub struct AcpClient {
     next_id: AtomicU64,
     event_seq: Arc<AtomicU64>,
     coalesce_floor_seq: Arc<AtomicU64>,
+    suppress_updates: Arc<AtomicBool>,
     epoch: Instant,
     last_activity_ms: Arc<AtomicU64>,
     pending_approvals_count: Arc<AtomicU64>,
@@ -256,6 +361,7 @@ impl AcpClient {
         let stdin_arc = Arc::new(Mutex::new(Some(stdin)));
         let event_seq = Arc::new(AtomicU64::new(1));
         let coalesce_floor_seq = Arc::new(AtomicU64::new(0));
+        let suppress_updates = Arc::new(AtomicBool::new(false));
         let last_activity_ms = Arc::new(AtomicU64::new(0));
         let pending_approvals_count = Arc::new(AtomicU64::new(0));
         let pending = Arc::new(Mutex::new(HashMap::<u64, mpsc::Sender<Value>>::new()));
@@ -270,6 +376,7 @@ impl AcpClient {
         let events_stdout = Arc::clone(&events);
         let event_seq_stdout = Arc::clone(&event_seq);
         let coalesce_floor_stdout = Arc::clone(&coalesce_floor_seq);
+        let suppress_updates_stdout = Arc::clone(&suppress_updates);
         let last_activity_stdout = Arc::clone(&last_activity_ms);
         let approvals_stdout = Arc::clone(&pending_approvals_count);
         let malformed_stdout = Arc::clone(&malformed_lines);
@@ -442,15 +549,17 @@ impl AcpClient {
                             }
 
                             if let Some(method_name) = method {
-                                let min_seq = coalesce_floor_stdout.load(Ordering::SeqCst);
-                                push_coalesced_event(
-                                    &events_stdout,
-                                    &event_seq_stdout,
-                                    min_seq,
-                                    method_name,
-                                    val.get("params").cloned().unwrap_or(Value::Null),
-                                    MAX_EVENTS,
-                                );
+                                if !suppress_updates_stdout.load(Ordering::SeqCst) {
+                                    let min_seq = coalesce_floor_stdout.load(Ordering::SeqCst);
+                                    push_coalesced_event(
+                                        &events_stdout,
+                                        &event_seq_stdout,
+                                        min_seq,
+                                        method_name,
+                                        val.get("params").cloned().unwrap_or(Value::Null),
+                                        MAX_EVENTS,
+                                    );
+                                }
                             }
                         }
                     }
@@ -491,6 +600,7 @@ impl AcpClient {
             next_id: AtomicU64::new(1),
             event_seq,
             coalesce_floor_seq,
+            suppress_updates,
             epoch,
             last_activity_ms,
             pending_approvals_count,
@@ -692,6 +802,8 @@ impl AcpClient {
         cwd: &Path,
         timeout: Duration,
     ) -> Result<(), AppError> {
+        self.suppress_updates.store(true, Ordering::SeqCst);
+        let _suppress_guard = SuppressUpdatesGuard(&self.suppress_updates);
         let replay_floor = self.event_seq.load(Ordering::SeqCst);
         let res = self.request(
             "session/load",
@@ -786,8 +898,9 @@ impl AcpClient {
         attachments: &[PromptAttachment],
         idle_timeout: Duration,
     ) -> Result<Value, AppError> {
+        let turn_start_seq = self.event_seq.load(Ordering::SeqCst);
         self.coalesce_floor_seq
-            .store(self.event_seq.load(Ordering::SeqCst), Ordering::SeqCst);
+            .store(turn_start_seq, Ordering::SeqCst);
         let mut blocks = vec![json!({ "type": "text", "text": text })];
         for att in attachments {
             blocks.push(if att.is_image() {
@@ -825,6 +938,45 @@ impl AcpClient {
                 res.clone(),
                 MAX_EVENTS,
             );
+        }
+        if is_compact_command(text) {
+            let has_visible = self
+                .events
+                .lock()
+                .map(|guard| {
+                    guard
+                        .iter()
+                        .any(|ev| ev.sequence >= turn_start_seq && event_has_visible_output(ev))
+                })
+                .unwrap_or(false);
+            if !has_visible {
+                let payload = if res.get("stopReason").and_then(|v| v.as_str()) == Some("cancelled")
+                {
+                    json!({
+                        "trigger": "manual",
+                        "cancelled": true,
+                        "message": "Compaction cancelled."
+                    })
+                } else {
+                    let pre_tokens = res
+                        .get("usage")
+                        .and_then(|u| u.get("inputTokens"))
+                        .and_then(|v| v.as_u64())
+                        .filter(|&n| n > 0);
+                    let summary_tokens = res
+                        .get("usage")
+                        .and_then(|u| u.get("outputTokens"))
+                        .and_then(|v| v.as_u64())
+                        .filter(|&n| n > 0);
+                    json!({
+                        "trigger": "manual",
+                        "preTokens": pre_tokens,
+                        "summaryTokens": summary_tokens,
+                        "message": format_compact_notice(pre_tokens, summary_tokens, false),
+                    })
+                };
+                self.push_local_event(CONTEXT_COMPACT_METHOD, payload);
+            }
         }
         Ok(res)
     }
@@ -1142,5 +1294,98 @@ mod tests {
             snapshot.last().unwrap().payload["update"]["toolCallId"],
             "d"
         );
+    }
+
+    #[test]
+    fn compact_command_detection_and_notice_formatting() {
+        assert!(is_compact_command("/compact"));
+        assert!(is_compact_command("  /COMPACT focus on errors"));
+        assert!(!is_compact_command("/compactor"));
+        assert!(!is_compact_command("please /compact"));
+
+        assert_eq!(
+            format_compact_notice(Some(408_636), Some(3_617), false),
+            "Conversation compacted · 408.6k tokens summarized to 3.6k"
+        );
+        assert_eq!(
+            format_compact_notice(Some(120_000), None, true),
+            "Context auto-compacted · 120.0k tokens before compaction"
+        );
+        assert_eq!(
+            format_compact_notice(None, None, false),
+            "Conversation compacted"
+        );
+    }
+
+    #[test]
+    fn silent_acp_compact_emits_compact_notice_without_duplicating_visible_replies() {
+        let silent_client = spawn_fake("silent-compact", Box::new(|_| PermissionDecision::Deny));
+        silent_client.initialize(Duration::from_secs(3)).unwrap();
+        let sid = silent_client
+            .new_session(&repo_root(), Duration::from_secs(3))
+            .unwrap();
+        silent_client
+            .prompt(&sid, "/compact", Duration::from_secs(3))
+            .expect("silent compact succeeds");
+        let events = silent_client.events();
+        let compact_ev = events
+            .iter()
+            .find(|e| e.method == CONTEXT_COMPACT_METHOD)
+            .expect("expected nostd/context-compact event");
+        assert_eq!(
+            compact_ev.payload["message"],
+            "Conversation compacted · 120.0k tokens summarized to 3.2k"
+        );
+        silent_client.shutdown();
+
+        // When the agent already emits an agent_message_chunk, do not duplicate with a synthetic notice.
+        let verbose_client = spawn_fake("normal", Box::new(|_| PermissionDecision::Deny));
+        verbose_client.initialize(Duration::from_secs(3)).unwrap();
+        let sid2 = verbose_client
+            .new_session(&repo_root(), Duration::from_secs(3))
+            .unwrap();
+        verbose_client
+            .prompt(&sid2, "/compact", Duration::from_secs(3))
+            .expect("normal compact succeeds");
+        assert!(verbose_client
+            .events()
+            .iter()
+            .all(|e| e.method != CONTEXT_COMPACT_METHOD));
+        verbose_client.shutdown();
+    }
+
+    #[test]
+    fn load_session_replay_flood_does_not_evict_seeded_history() {
+        let client = spawn_fake("load-session-flood", Box::new(|_| PermissionDecision::Deny));
+        let seeded = vec![
+            AgentEvent {
+                sequence: 1,
+                method: "session/update".into(),
+                payload: json!({
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "saved-reply-1" }
+                    }
+                }),
+            },
+            AgentEvent {
+                sequence: 2,
+                method: "acp/usage".into(),
+                payload: json!({ "usage": { "totalTokens": 500 } }),
+            },
+        ];
+        client.seed_events(seeded);
+        client.initialize(Duration::from_secs(3)).unwrap();
+        client
+            .load_session("saved-remote-flood", &repo_root(), Duration::from_secs(5))
+            .expect("load_session succeeds");
+        let events = client.events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].payload["update"]["content"]["text"],
+            "saved-reply-1"
+        );
+        assert_eq!(events[1].method, "acp/usage");
+        client.shutdown();
     }
 }

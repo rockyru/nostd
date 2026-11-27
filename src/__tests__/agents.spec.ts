@@ -585,4 +585,85 @@ describe('agents store', () => {
     expect(ipcClient.agentResumeConversation).not.toHaveBeenCalled();
     expect(store.savedConversations).toHaveLength(1);
   });
+
+  it('captures post-turn events even when a background poll is in flight and discards stale poll results', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = useAgentsStore();
+      const summary = claudeSummary('sess-race');
+      vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce(summary);
+      vi.mocked(ipcClient.agentGetSession).mockResolvedValueOnce({
+        summary,
+        events: [{ sequence: 1, method: 'claude/usage', payload: { kind: 'init' } }],
+        pendingPermissions: [],
+        stderrPreview: '',
+      });
+      await store.startAcpSession('claude-terminal');
+
+      let resolvePrompt!: () => void;
+      vi.mocked(ipcClient.agentSendPrompt).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePrompt = () =>
+              resolve({ sessionId: 'sess-race', state: 'ready', result: { stopReason: 'end_turn' } });
+          }),
+      );
+
+      let resolveStalePoll!: (detail: Awaited<ReturnType<typeof ipcClient.agentGetSession>>) => void;
+      vi.mocked(ipcClient.agentGetSession)
+        // Background 800ms poll starts and hangs until after turn completes
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveStalePoll = resolve;
+            }),
+        )
+        // Post-turn refresh completes immediately with the final compact marker
+        .mockResolvedValueOnce({
+          summary,
+          events: [
+            { sequence: 1, method: 'claude/usage', payload: { kind: 'init' } },
+            {
+              sequence: 2,
+              method: 'nostd/context-compact',
+              payload: { message: 'Conversation compacted' },
+            },
+          ],
+          pendingPermissions: [],
+          stderrPreview: '',
+        });
+      vi.mocked(ipcClient.agentSaveConversation).mockResolvedValue(true);
+      vi.mocked(ipcClient.agentListConversations).mockResolvedValue([]);
+
+      const sendPromise = store.sendPrompt('/compact');
+      await vi.advanceTimersByTimeAsync(850);
+      expect(ipcClient.agentGetSession).toHaveBeenCalledTimes(2);
+
+      // Prompt finishes while the 800ms poll is still pending
+      resolvePrompt();
+      await sendPromise;
+
+      expect(store.activeDetail?.events.map((e) => e.method)).toEqual([
+        'claude/usage',
+        'nostd/context-compact',
+      ]);
+
+      // When the older in-flight poll finally resolves, it must not overwrite the newer detail
+      resolveStalePoll({
+        summary,
+        events: [{ sequence: 1, method: 'claude/usage', payload: { kind: 'init' } }],
+        pendingPermissions: [],
+        stderrPreview: '',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(store.activeDetail?.events.map((e) => e.method)).toEqual([
+        'claude/usage',
+        'nostd/context-compact',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

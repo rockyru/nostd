@@ -1,47 +1,54 @@
 :root {
   color-scheme: dark;
-  --bg-canvas: #0a0a0a;
-  --bg-surface: #171717;
-  --bg-elevated: #1f1f1f;
-  --bg-hover: #262626;
-  --border-subtle: #1f1f1f;
-  --border-strong: #2e2e2e;
-  --text-primary: #fafafa;
-  --text-secondary: #a3a3a3;
+  --bg-canvas: #101010;
+  --bg-sidebar: #161616;
+  --bg-surface: #1c1c1c;
+  --bg-elevated: #242424;
+  --bg-hover: #2c2c2c;
+  --bg-app: var(--bg-canvas);
+  --bg-input: var(--bg-elevated);
+  --border-subtle: #2d2d2d;
+  --border-strong: #3a3a3a;
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a1;
   --text-muted: #737373;
-  --phosphor: #b7f34d;
+  --phosphor: #b5fa48;
   --on-phosphor: #0a0a0a;
-  --accent: #b7f34d;
+  --accent: #b5fa48;
   --on-accent: #0a0a0a;
-  --accent-muted: rgba(183, 243, 77, 0.14);
+  --accent-muted: rgba(181, 250, 72, 0.14);
   --warn: #e5b567;
   --danger: #ba1a1a;
-  --ok: #15803d;
+  --ok: #22c55e;
   --code-kw: #c792ea;
-  --code-str: #b7f34d;
+  --code-str: #b5fa48;
   --code-num: #f78c6c;
   --code-com: #737373;
   --code-type: #82aaff;
-  --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif;
-  --font-mono: 'Geist Mono', 'SF Mono', Menlo, Monaco, 'Cascadia Mono', monospace;
+  --font-sans: 'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Geist Mono', 'SF Mono', Menlo, Monaco, monospace;
+  --select-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' width='12' height='12'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%23a1a1a1' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
   --bg-canvas: #fafafa;
+  --bg-sidebar: #f3f4f6;
   --bg-surface: #ffffff;
   --bg-elevated: #f4f5f6;
   --bg-hover: #eaecef;
+  --bg-app: var(--bg-canvas);
+  --bg-input: var(--bg-surface);
   --border-subtle: #e5e7eb;
   --border-strong: #d1d5db;
-  --text-primary: #0a0a0a;
+  --text-primary: #101010;
   --text-secondary: #525252;
   --text-muted: #737373;
-  --phosphor: #b7f34d;
+  --phosphor: #b5fa48;
   --on-phosphor: #0a0a0a;
   --accent: #65a30d;
   --on-accent: #ffffff;
-  --accent-muted: rgba(183, 243, 77, 0.24);
+  --accent-muted: rgba(181, 250, 72, 0.24);
   --warn: #d97706;
   --danger: #dc2626;
   --ok: #16a34a;
@@ -51,6 +58,7 @@
   --code-num: #c2410c;
   --code-com: #6b7280;
   --code-type: #1d4ed8;
+  --select-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' width='12' height='12'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%23525252' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 *,
@@ -79,4 +87,14 @@ input,
 select {
   font: inherit;
   color: inherit;
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: var(--select-caret) !important;
+  background-repeat: no-repeat !important;
+  background-position: right 7px center !important;
+  background-size: 12px 12px !important;
+  padding-right: 24px !important;
 }

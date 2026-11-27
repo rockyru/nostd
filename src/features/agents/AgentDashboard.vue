@@ -1,15 +1,24 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import NostdLogo from '../../components/NostdLogo.vue';
+import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
 import type { AgentApprovalMode, AgentEvent, AgentProviderId, PromptAttachment } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
-import { requestConfirm } from '../../utils/confirm';
 import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
-import { renderMarkdownHtml } from '../../utils/markdown';
+import { MarkdownHtmlCache } from '../../utils/markdownCache';
+import { handleCodeCopyClick } from '../../utils/codeCopy';
+import {
+  computeVirtualWindow,
+  recordMeasuredHeight,
+  type VirtualBlockEstimateInput,
+} from '../../utils/virtualTimeline';
 import TerminalPanel from '../terminal/TerminalPanel.vue';
+import AgentComposer, {
+  type AiOptionItem,
+  type SlashCommandOption,
+} from './AgentComposer.vue';
 import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
-import { useChatAttachments } from './useChatAttachments';
 import ToolDiffView from './ToolDiffView.vue';
 import AttachmentViewer from './AttachmentViewer.vue';
 import QuestionCard from './QuestionCard.vue';
@@ -19,6 +28,20 @@ import {
   type AgentQuestion,
 } from '../../utils/agentQuestions';
 import { extractToolDiffs, type ToolDiff } from '../../utils/toolDiff';
+import {
+  shortFilePath,
+  summarizeDiffGroup,
+  summarizeToolGroup,
+  type ChangesEntry,
+  type ChangesGroupSummary,
+  type ToolGroupSummary,
+} from '../../utils/turnSummary';
+import {
+  buildFallbackCompactNotice,
+  CONTEXT_COMPACT_METHOD,
+  formatCompactNotice,
+  isCompactCommand,
+} from '../../utils/compactNotice';
 
 const props = defineProps<{
   compact?: boolean;
@@ -34,6 +57,7 @@ interface ChatTimelineItem {
   text: string;
   title?: string;
   status?: string;
+  noticeTone?: 'warn' | 'compact';
   raw?: unknown;
   attachments?: PromptAttachment[];
   diffs?: ToolDiff[];
@@ -42,7 +66,6 @@ interface ChatTimelineItem {
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
-const promptText = ref('');
 
 /** Emitted by the backend when a restored agent could not reopen its context. */
 const CONTEXT_RESET_METHOD = 'nostd/context-reset';
@@ -81,25 +104,123 @@ function startInspectorResize(ev: MouseEvent): void {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onApprovalKeydown);
   inspectorResizeCleanup?.();
-  if (resizeRafId !== null) {
-    cancelAnimationFrame(resizeRafId);
-    resizeRafId = null;
+  if (scrollRafId !== null) {
+    cancelAnimationFrame(scrollRafId);
+    scrollRafId = null;
   }
+  if (measureRafId !== null) {
+    cancelAnimationFrame(measureRafId);
+    measureRafId = null;
+  }
+  scrollContainerObserver?.disconnect();
+  scrollContainerObserver = null;
+  blockResizeObserver?.disconnect();
+  blockResizeObserver = null;
+  observedBlockEls.clear();
 });
-const showSlashMenu = ref(false);
-const slashSelectedIndex = ref(0);
+const composerRef = ref<InstanceType<typeof AgentComposer> | null>(null);
+const openToolGroups = ref<Record<string, boolean>>({});
+const openDiffKeys = ref<Record<string, boolean>>({});
+
+function onToggleToolGroup(blockId: string, ev: Event): void {
+  const isOpen = (ev.target as HTMLDetailsElement).open;
+  openToolGroups.value = { ...openToolGroups.value, [blockId]: isOpen };
+}
+
+function toggleDiffEntry(key: string): void {
+  openDiffKeys.value = {
+    ...openDiffKeys.value,
+    [key]: !openDiffKeys.value[key],
+  };
+}
+
+function toggleAllDiffEntries(entries: ChangesEntry[]): void {
+  const allOpen = entries.length > 0 && entries.every((e) => Boolean(openDiffKeys.value[e.key]));
+  const next = { ...openDiffKeys.value };
+  for (const entry of entries) {
+    next[entry.key] = !allOpen;
+  }
+  openDiffKeys.value = next;
+}
+
+async function reviewChangesCard(entries: ChangesEntry[]): Promise<void> {
+  await workspace.refreshGit();
+  const first = entries[0];
+  if (!first) return;
+  const gitEntry = workspace.gitSummary?.entries.find((e) => e.relativePath === first.openPath);
+  if (gitEntry) {
+    await openChangeDiffInSplit(gitEntry.relativePath, gitEntry.staged, gitEntry.unstaged);
+  } else {
+    await openFileInSplit(first.openPath);
+  }
+}
+
+async function onInterruptActiveSession(): Promise<void> {
+  if (!agents.activeSession) return;
+  await agents.restartSession(agents.activeSession.id);
+}
+
+function openExplorerToAttachContext(): void {
+  workspace.setSidebarPanel('explorer');
+}
+
 const chatScrollRef = ref<HTMLElement | null>(null);
 const stickToBottom = ref(true);
 const STICKY_BOTTOM_THRESHOLD_PX = 48;
+const scrollTop = ref(0);
+const viewportHeight = ref(640);
+const measuredVersion = ref(0);
+const measuredHeights = new Map<string, number>();
+const blockElToId = new WeakMap<Element, string>();
+const observedBlockEls = new Map<string, Element>();
+let scrollRafId: number | null = null;
+let measureRafId: number | null = null;
+let scrollContainerObserver: ResizeObserver | null = null;
+let blockResizeObserver: ResizeObserver | null = null;
+
+function scheduleMeasureBump(): void {
+  if (measureRafId !== null) return;
+  measureRafId = requestAnimationFrame(() => {
+    measureRafId = null;
+    measuredVersion.value += 1;
+  });
+}
+
+function bindTimelineBlockEl(id: string, el: unknown): void {
+  const prev = observedBlockEls.get(id);
+  if (el instanceof HTMLElement) {
+    if (prev === el) return;
+    if (prev) blockResizeObserver?.unobserve(prev);
+    blockElToId.set(el, id);
+    observedBlockEls.set(id, el);
+    blockResizeObserver?.observe(el);
+    if (el.offsetHeight > 0 && recordMeasuredHeight(measuredHeights, id, el.offsetHeight)) {
+      scheduleMeasureBump();
+    }
+    return;
+  }
+  if (prev) {
+    blockResizeObserver?.unobserve(prev);
+    observedBlockEls.delete(id);
+  }
+}
 
 function isNearBottom(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= STICKY_BOTTOM_THRESHOLD_PX;
 }
 
 function onChatScroll(): void {
-  const el = chatScrollRef.value;
-  if (!el) return;
-  stickToBottom.value = isNearBottom(el);
+  if (scrollRafId !== null) return;
+  scrollRafId = requestAnimationFrame(() => {
+    scrollRafId = null;
+    const el = chatScrollRef.value;
+    if (!el) return;
+    stickToBottom.value = isNearBottom(el);
+    scrollTop.value = el.scrollTop;
+    if (el.clientHeight > 0) {
+      viewportHeight.value = el.clientHeight;
+    }
+  });
 }
 
 function scrollToBottom(force = false): void {
@@ -111,22 +232,12 @@ function scrollToBottom(force = false): void {
     const el = chatScrollRef.value;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
+    scrollTop.value = el.scrollTop;
+    if (el.clientHeight > 0) {
+      viewportHeight.value = el.clientHeight;
+    }
   });
 }
-const promptTextareaRef = ref<HTMLTextAreaElement | null>(null);
-const attachInputRef = ref<HTMLInputElement | null>(null);
-const aiMenuOpen = ref(false);
-const aiSearchQuery = ref('');
-const aiSearchInputRef = ref<HTMLInputElement | null>(null);
-const dismissedChipPath = ref<string | null>(null);
-
-const visibleActiveChip = computed(() => {
-  const tab = workspace.activeTab;
-  if (!tab || tab.relativePath === dismissedChipPath.value) return null;
-  return tab;
-});
-
-const preferredProvider = ref<AgentProviderId>('claude-terminal');
 
 const chatProviders = computed(() =>
   agents.providers.filter(
@@ -139,7 +250,7 @@ const activeChatProvider = computed(() => {
     return agents.providers.find((p) => p.provider === agents.activeSession?.provider);
   }
   return (
-    chatProviders.value.find((p) => p.provider === preferredProvider.value) ??
+    chatProviders.value.find((p) => p.provider === agents.preferredProvider) ??
     chatProviders.value[0]
   );
 });
@@ -158,12 +269,23 @@ const sessionQueuedPrompts = computed(() =>
 
 const dismissedQuickReplyItemId = ref<string | null>(null);
 
+const hasUnansweredQuestionCard = computed(() =>
+  chatTimeline.value.some(
+    (item) => Boolean(item.questions?.length) && !answeredQuestionIds.value.has(item.id),
+  ),
+);
+
 const latestQuickReplyPrompt = computed<{
   itemId: string;
   questions: AgentQuestion[];
   replyMap: Record<string, string>;
 } | null>(() => {
-  if (agents.loading || sessionPermissions.value.length > 0 || !canSendPrompt.value) {
+  if (
+    agents.loading ||
+    sessionPermissions.value.length > 0 ||
+    hasUnansweredQuestionCard.value ||
+    !canSendPrompt.value
+  ) {
     return null;
   }
   const items = chatTimeline.value;
@@ -196,8 +318,7 @@ function onSubmitQuickReply(text: string): void {
     dismissedQuickReplyItemId.value = latestQuickReplyPrompt.value.itemId;
   }
   if (text.endsWith(':')) {
-    promptText.value = `${text} `;
-    void nextTick(() => promptTextareaRef.value?.focus());
+    composerRef.value?.setDraftAndFocus(`${text} `);
     return;
   }
   void onSendPrompt(text);
@@ -287,8 +408,8 @@ function respondAndCloseApproval(
 function onApprovalKeydown(ev: KeyboardEvent): void {
   if (sessionPermissions.value.length === 0) return;
   if (!(ev.metaKey || ev.ctrlKey) || ev.key !== 'Enter') return;
-  const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
-  if (activeTag === 'TEXTAREA' && promptText.value.trim().length > 0) return;
+  const activeEl = document.activeElement as HTMLTextAreaElement | null;
+  if (activeEl?.tagName === 'TEXTAREA' && activeEl.value.trim().length > 0) return;
   const first = sessionPermissions.value[0];
   if (!first) return;
   ev.preventDefault();
@@ -315,16 +436,8 @@ const currentApprovalMode = computed<AgentApprovalMode>(
   () => agents.activeSession?.approvalMode ?? agents.approvalMode,
 );
 
-function onApprovalModeChange(event: Event): void {
-  const mode = (event.target as HTMLSelectElement).value as AgentApprovalMode;
+function onApprovalModeChange(mode: AgentApprovalMode): void {
   void agents.setApprovalMode(mode);
-}
-
-interface SlashCommandOption {
-  cmd: string;
-  label: string;
-  prompt?: string;
-  native?: boolean;
 }
 
 const slashCommands: SlashCommandOption[] = [
@@ -368,6 +481,30 @@ const BUILTIN_CLAUDE_COMMANDS: SlashCommandOption[] = [
 
 onMounted(() => {
   window.addEventListener('keydown', onApprovalKeydown);
+  if (typeof ResizeObserver !== 'undefined') {
+    blockResizeObserver = new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const id = blockElToId.get(entry.target);
+        if (!id) continue;
+        const height =
+          entry.borderBoxSize?.[0]?.blockSize ??
+          (entry.target instanceof HTMLElement ? entry.target.offsetHeight : entry.contentRect.height);
+        if (recordMeasuredHeight(measuredHeights, id, height)) {
+          changed = true;
+        }
+      }
+      if (changed) scheduleMeasureBump();
+    });
+    if (chatScrollRef.value) {
+      viewportHeight.value = chatScrollRef.value.clientHeight || 640;
+      scrollContainerObserver = new ResizeObserver((entries) => {
+        const h = entries[0]?.contentRect.height ?? chatScrollRef.value?.clientHeight ?? 0;
+        if (h > 0) viewportHeight.value = h;
+      });
+      scrollContainerObserver.observe(chatScrollRef.value);
+    }
+  }
   if (agents.providers.length === 0) {
     void agents.refreshProviders();
   }
@@ -423,6 +560,10 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
 
   const events: AgentEvent[] = agents.activeDetail?.events ?? [];
   const prompts = agents.userPrompts.filter((p) => p.sessionId === sid);
+  const promptSeqById = new Map<string, number>();
+  for (const p of prompts) {
+    promptSeqById.set(p.id, p.afterSequence);
+  }
   const items: ChatTimelineItem[] = [];
   let promptIdx = 0;
 
@@ -451,7 +592,17 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
       items.push({
         id: `notice-${ev.sequence}`,
         kind: 'notice',
+        noticeTone: 'warn',
         text: typeof reason === 'string' ? reason : 'The agent started a fresh context.',
+      });
+      continue;
+    }
+    if (ev.method === CONTEXT_COMPACT_METHOD) {
+      items.push({
+        id: `compact-${ev.sequence}`,
+        kind: 'notice',
+        noticeTone: 'compact',
+        text: formatCompactNotice(ev.payload as Record<string, unknown> | null),
       });
       continue;
     }
@@ -469,7 +620,8 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
       updateType === 'available_commands_update' ||
       updateType === 'usage_update' ||
       updateType === 'current_mode_update' ||
-      updateType === 'config_option_update'
+      updateType === 'config_option_update' ||
+      updateType === 'session_info_update'
     ) {
       continue;
     }
@@ -548,34 +700,165 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
   }
 
   flushPromptsUpTo(Number.MAX_SAFE_INTEGER);
-  return items;
+
+  // Any tool step from an already-finished turn (followed by a later user prompt,
+  // or while the session is idle) must not spin forever if its final status update
+  // was missed (e.g. after a restart or cancellation).
+  const sessionIdle =
+    !agents.loading &&
+    agents.activeSession?.state !== 'running' &&
+    agents.activeSession?.state !== 'awaiting-approval';
+  let sawLaterUser = false;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const it = items[i];
+    if (it.kind === 'user') {
+      sawLaterUser = true;
+      continue;
+    }
+    if (
+      it.kind === 'tool' &&
+      (sawLaterUser || sessionIdle) &&
+      (!it.status || it.status === 'pending' || it.status === 'in_progress')
+    ) {
+      it.status = 'completed';
+    }
+  }
+
+  // For completed silent /compact turns (e.g. older saved sessions before
+  // nostd/context-compact markers existed), synthesize a visible divider.
+  const out: ChatTimelineItem[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const it = items[i];
+    out.push(it);
+    if (it.kind !== 'user' || !isCompactCommand(it.text)) continue;
+    let nextUserIdx = items.length;
+    for (let j = i + 1; j < items.length; j += 1) {
+      if (items[j].kind === 'user') {
+        nextUserIdx = j;
+        break;
+      }
+    }
+    const turnFinished = nextUserIdx < items.length || sessionIdle;
+    if (turnFinished && nextUserIdx === i + 1) {
+      const afterSeq = promptSeqById.get(it.id) ?? 0;
+      const upToSeq =
+        nextUserIdx < items.length
+          ? (promptSeqById.get(items[nextUserIdx].id) ?? Number.MAX_SAFE_INTEGER)
+          : Number.MAX_SAFE_INTEGER;
+      out.push({
+        id: `compact-fallback-${it.id}`,
+        kind: 'notice',
+        noticeTone: 'compact',
+        text: buildFallbackCompactNotice(events, afterSeq, upToSeq),
+      });
+    }
+  }
+
+  return out;
 });
+
+const loadingStatusLabel = computed(() => {
+  const items = chatTimeline.value;
+  const last = items[items.length - 1];
+  if (last?.kind === 'user' && isCompactCommand(last.text)) {
+    return 'Compacting conversation';
+  }
+  return 'Thinking';
+});
+
+type DraftTimelineBlock =
+  | { kind: 'item'; id: string; item: ChatTimelineItem }
+  | { kind: 'tools'; id: string; items: ChatTimelineItem[] }
+  | { kind: 'changes'; id: string; items: ChatTimelineItem[] };
 
 type TimelineBlock =
   | { kind: 'item'; id: string; item: ChatTimelineItem }
-  | { kind: 'tools'; id: string; items: ChatTimelineItem[] };
+  | { kind: 'tools'; id: string; items: ChatTimelineItem[]; summary: ToolGroupSummary }
+  | { kind: 'changes'; id: string; items: ChatTimelineItem[]; summary: ChangesGroupSummary };
 
 function isPlainToolStep(item: ChatTimelineItem): boolean {
   return item.kind === 'tool' && !item.questions?.length && !item.diffs?.length;
 }
 
-/** Consecutive plain tool steps collapse into one compact activity card. */
+function isDiffToolStep(item: ChatTimelineItem): boolean {
+  return item.kind === 'tool' && Boolean(item.diffs?.length) && !item.questions?.length;
+}
+
+/**
+ * Consecutive plain tool steps collapse into one summary activity card, and
+ * consecutive file-diff steps group into one compact Changes card.
+ */
 const timelineBlocks = computed<TimelineBlock[]>(() => {
-  const blocks: TimelineBlock[] = [];
+  const draftBlocks: DraftTimelineBlock[] = [];
+  let prevItem: ChatTimelineItem | null = null;
   for (const item of chatTimeline.value) {
+    // ACP echoes ask_question prompts as a bulleted `[1] ...` assistant message right after the tool call.
+    if (
+      item.kind === 'assistant' &&
+      prevItem?.questions?.length &&
+      prevItem.questions.some((q) => item.text.includes(q.question))
+    ) {
+      continue;
+    }
+    prevItem = item;
     if (isPlainToolStep(item)) {
-      const last = blocks[blocks.length - 1];
+      const last = draftBlocks[draftBlocks.length - 1];
       if (last && last.kind === 'tools') {
         last.items.push(item);
       } else {
-        blocks.push({ kind: 'tools', id: `tools-${item.id}`, items: [item] });
+        draftBlocks.push({ kind: 'tools', id: `tools-${item.id}`, items: [item] });
+      }
+    } else if (isDiffToolStep(item)) {
+      const last = draftBlocks[draftBlocks.length - 1];
+      if (last && last.kind === 'changes') {
+        last.items.push(item);
+      } else {
+        draftBlocks.push({ kind: 'changes', id: `changes-${item.id}`, items: [item] });
       }
     } else {
-      blocks.push({ kind: 'item', id: item.id, item });
+      draftBlocks.push({ kind: 'item', id: item.id, item });
     }
   }
-  return blocks;
+
+  const root = workspace.workspace?.canonicalPath;
+  return draftBlocks.map((block) => {
+    if (block.kind === 'tools') {
+      return { ...block, summary: summarizeToolGroup(block.items, root) };
+    }
+    if (block.kind === 'changes') {
+      return { ...block, summary: summarizeDiffGroup(block.items, root) };
+    }
+    return block;
+  });
 });
+
+const virtualWindow = computed(() => {
+  // Touch measuredVersion so ResizeObserver updates recompute spacers.
+  void measuredVersion.value;
+  const descriptors: VirtualBlockEstimateInput[] = timelineBlocks.value.map((block) => {
+    if (block.kind === 'tools') {
+      return { id: block.id, kind: 'tools' };
+    }
+    if (block.kind === 'changes') {
+      return { id: block.id, kind: 'changes', fileCount: block.summary.fileCount };
+    }
+    return {
+      id: block.id,
+      kind: 'item',
+      itemKind: block.item.kind,
+      textLength: block.item.text.length,
+    };
+  });
+  return computeVirtualWindow(descriptors, measuredHeights, {
+    scrollTop: scrollTop.value,
+    viewportHeight: viewportHeight.value,
+    stickToBottom: stickToBottom.value,
+  });
+});
+
+const visibleTimelineBlocks = computed(() =>
+  timelineBlocks.value.slice(virtualWindow.value.startIndex, virtualWindow.value.endIndex),
+);
 
 function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -586,16 +869,20 @@ function toolInput(item: ChatTimelineItem): Record<string, unknown> | null {
   return asRecord(raw?.rawInput) ?? asRecord(raw?.args) ?? asRecord(raw?.input);
 }
 
-/** One-line preview of what the tool acted on (command, path, pattern...). */
+/** One-line preview of what the tool acted on (command, shortened path, pattern...). */
 function toolDetail(item: ChatTimelineItem): string {
   const input = toolInput(item);
   if (!input) return '';
+  const root = workspace.workspace?.canonicalPath;
   for (const key of ['command', 'CommandLine', 'file_path', 'path', 'Path', 'pattern', 'url', 'query', 'description']) {
     const v = input[key];
     if (typeof v === 'string' && v.trim()) {
-      const oneLine = v.trim().replace(/\s+/g, ' ');
+      const oneLine =
+        key === 'file_path' || key === 'path' || key === 'Path'
+          ? shortFilePath(v, root)
+          : v.trim().replace(/\s+/g, ' ');
       // Skip echoing the title (some agents put the command in both).
-      if (oneLine !== item.title) return oneLine;
+      if (oneLine && oneLine !== item.title) return oneLine;
     }
   }
   return '';
@@ -623,19 +910,16 @@ function toolOutput(item: ChatTimelineItem): string {
 }
 
 function toolStatusClass(status: string | undefined): string {
-  if (status === 'completed') return 'ok';
-  if (status === 'failed' || status === 'error' || status === 'canceled') return 'fail';
-  return 'run';
-}
-
-function toolGroupSummary(items: ChatTimelineItem[]): string {
-  const counts = new Map<string, number>();
-  for (const i of items) {
-    const name = i.title ?? 'Tool';
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+  if (status === 'completed' || status === 'done' || status === 'success') return 'ok';
+  if (
+    status === 'failed' ||
+    status === 'error' ||
+    status === 'canceled' ||
+    status === 'cancelled'
+  ) {
+    return 'fail';
   }
-  const names = [...counts.entries()].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n));
-  return names.slice(0, 3).join(', ') + (names.length > 3 ? ', …' : '');
+  return 'run';
 }
 
 watch(
@@ -653,28 +937,28 @@ watch(
 watch(
   () => agents.activeSessionId,
   () => {
+    measuredHeights.clear();
+    scrollTop.value = 0;
+    measuredVersion.value += 1;
     scrollToBottom(true);
   },
 );
 
-watch(
-  () => workspace.activeTab?.relativePath,
-  () => {
-    dismissedChipPath.value = null;
-  },
-);
+const markdownCache = new MarkdownHtmlCache();
+function cachedMarkdownHtml(text: string, isStreaming = false): string {
+  return markdownCache.render(text, workspace.workspace?.canonicalPath ?? null, isStreaming);
+}
 
-const markdownCache = new Map<string, string>();
-function cachedMarkdownHtml(text: string): string {
-  const hit = markdownCache.get(text);
-  if (hit !== undefined) return hit;
-  const html = renderMarkdownHtml(text);
-  if (markdownCache.size >= 200) {
-    const oldest = markdownCache.keys().next().value;
-    if (oldest !== undefined) markdownCache.delete(oldest);
-  }
-  markdownCache.set(text, html);
-  return html;
+function onAssistantMarkdownClick(ev: MouseEvent): void {
+  if (handleCodeCopyClick(ev)) return;
+  const target = (ev.target as HTMLElement | null)?.closest('button.md-file-link') as HTMLElement | null;
+  if (!target) return;
+  const filePath = target.dataset.filePath;
+  if (!filePath) return;
+  ev.preventDefault();
+  const lineRaw = target.dataset.fileLine;
+  const line = lineRaw ? Number(lineRaw) : undefined;
+  void openFileInSplit(filePath, Number.isFinite(line) ? line : undefined);
 }
 
 const openRawEvents = ref<Record<string, boolean>>({});
@@ -685,106 +969,22 @@ function onToggleRawEvent(id: string, ev: Event): void {
   }
 }
 
-let resizeRafId: number | null = null;
-watch(promptText, () => {
-  if (resizeRafId !== null) return;
-  resizeRafId = requestAnimationFrame(() => {
-    resizeRafId = null;
-    resizeComposer();
-  });
-});
-
-function resizeComposer(): void {
-  const el = promptTextareaRef.value;
-  if (!el) return;
-  el.style.height = 'auto';
-  el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
-}
-
-function onPromptInput(): void {
-  const startsWithSlash = promptText.value.startsWith('/');
-  if (showSlashMenu.value !== startsWithSlash) {
-    showSlashMenu.value = startsWithSlash;
-  }
-  if (startsWithSlash) {
-    slashSelectedIndex.value = 0;
-  }
-}
-
-function onSlashArrow(delta: number, event: KeyboardEvent): void {
-  if (!showSlashMenu.value || filteredSlashOptions.value.length === 0) return;
-  event.preventDefault();
-  const len = filteredSlashOptions.value.length;
-  slashSelectedIndex.value = (slashSelectedIndex.value + delta + len) % len;
-  void nextTick(() => {
-    document.querySelector('.slash-menu .slash-item.active')?.scrollIntoView({
-      block: 'nearest',
-    });
-  });
-}
-
-function onSlashTab(event: KeyboardEvent): void {
-  if (!showSlashMenu.value || filteredSlashOptions.value.length === 0) return;
-  event.preventDefault();
-  const item = filteredSlashOptions.value[slashSelectedIndex.value];
-  if (item) selectSlashOption(item);
-}
-
-function onComposerEnter(): void {
-  if (showSlashMenu.value && filteredSlashOptions.value.length > 0) {
-    const selected = filteredSlashOptions.value[slashSelectedIndex.value];
-    if (selected) {
-      if (selected.native && promptText.value.trim() === selected.cmd) {
-        showSlashMenu.value = false;
-        void onSendPrompt();
-        return;
-      }
-      selectSlashOption(selected);
-      return;
-    }
-  }
-  void onSendPrompt();
-}
-
-function selectSlashOption(item: SlashCommandOption): void {
-  showSlashMenu.value = false;
-  if (item.prompt && !item.native) {
-    void onSendPrompt(item.prompt);
-    return;
-  }
-  promptText.value = `${item.cmd} `;
-  void nextTick(() => {
-    resizeComposer();
-    promptTextareaRef.value?.focus();
-  });
-}
-
 function selectChatProvider(provider: AgentProviderId): void {
-  preferredProvider.value = provider;
-  if (agents.activeSession?.provider === provider) return;
-  const existing = [...agents.sessions]
-    .reverse()
-    .find((s) => s.provider === provider && s.state !== 'closed');
-  if (existing) {
-    agents.openSession(existing.id);
-  } else {
-    agents.startNewChat();
-  }
+  agents.selectChatProvider(provider);
 }
 
 function startNewChatForActiveProvider(): void {
   if (agents.activeSession) {
-    preferredProvider.value = agents.activeSession.provider;
+    agents.preferredProvider = agents.activeSession.provider;
   }
   agents.startNewChat();
 }
 
 function sessionTabLabel(sessionId: string, provider: AgentProviderId, idx: number): string {
-  const firstPrompt = agents.userPrompts.find((p) => p.sessionId === sessionId)?.text;
+  const customOrPrompt = agents.getSessionTitle(sessionId);
   const prefix = providerShortLabel(provider);
-  if (firstPrompt) {
-    const clean = firstPrompt.replace(/\s+/g, ' ').trim();
-    const short = clean.length > 26 ? `${clean.slice(0, 26)}…` : clean;
+  if (customOrPrompt) {
+    const short = customOrPrompt.length > 26 ? `${customOrPrompt.slice(0, 26)}…` : customOrPrompt;
     return `${prefix}: ${short}`;
   }
   return `${prefix} #${idx + 1}`;
@@ -795,24 +995,6 @@ function providerShortLabel(provider: AgentProviderId): string {
   if (provider === 'antigravity') return 'Antigravity';
   return provider;
 }
-
-function triggerAttachFile(): void {
-  attachInputRef.value?.click();
-}
-
-const {
-  attachments: chatAttachments,
-  notice: attachNotice,
-  dragDepth: attachDragDepth,
-  onFilesSelected: onAttachFilesSelected,
-  onDragEnter: onComposerDragEnter,
-  onDragOver: onComposerDragOver,
-  onDragLeave: onComposerDragLeave,
-  onDrop: onComposerDrop,
-  remove: removeAttachmentChip,
-  clear: clearAttachments,
-  buildPrompt,
-} = useChatAttachments();
 
 const viewingAttachment = ref<PromptAttachment | null>(null);
 
@@ -834,36 +1016,16 @@ async function onAnswerQuestions(text: string): Promise<void> {
   await agents.sendPrompt(text);
 }
 
-async function onSendPrompt(preset?: string): Promise<void> {
-  const raw = (preset ?? promptText.value).trim();
-  if (!raw || !workspace.workspace) return;
-
-  const matchedSlash = slashCommands.find((item) => item.cmd === raw);
-  const baseText = matchedSlash?.prompt ?? raw;
-  const built = buildPrompt(baseText);
-  const text = built.text;
-  const binaryAttachments = preset ? [] : built.binary;
-
-  if (!preset) {
-    promptText.value = '';
-    clearAttachments();
-  }
-  showSlashMenu.value = false;
+async function onSendPrompt(text: string, binaryAttachments: PromptAttachment[] = []): Promise<void> {
+  const trimmed = text.trim();
+  if (!trimmed || !workspace.workspace) return;
 
   if (!agents.activeSession) {
     if (!activeChatProvider.value) return;
     await agents.startAcpSession(activeChatProvider.value.provider);
   }
   scrollToBottom(true);
-  await agents.sendPrompt(text, binaryAttachments);
-}
-
-interface AiOptionItem {
-  id: string;
-  provider: AgentProviderId;
-  model: string;
-  label: string;
-  group: string;
+  await agents.sendPrompt(trimmed, binaryAttachments);
 }
 
 const DEFAULT_AGY_MODELS: Array<{ modelId: string; name: string }> = [
@@ -926,109 +1088,6 @@ const aiOptionItems = computed<AiOptionItem[]>(() => {
   return [];
 });
 
-const accountMenuOpen = ref(false);
-const newAccountLabel = ref('');
-
-const currentProviderProfiles = computed(() => {
-  const provider = activeChatProvider.value?.provider;
-  if (!provider) return [];
-  return (
-    agents.profilesByProvider[provider] ?? [
-      { id: 'default', provider, label: 'Default', configDir: null, isDefault: true },
-    ]
-  );
-});
-
-const currentProfileId = computed(() => {
-  const provider = activeChatProvider.value?.provider;
-  return provider ? agents.getActiveProfileId(provider) : 'default';
-});
-
-const currentProfileLabel = computed(() => {
-  const found = currentProviderProfiles.value.find((p) => p.id === currentProfileId.value);
-  return found ? found.label : 'Default';
-});
-
-watch(
-  () => activeChatProvider.value?.provider,
-  (provider) => {
-    accountMenuOpen.value = false;
-    aiMenuOpen.value = false;
-    if (provider) {
-      void agents.loadProfiles(provider);
-    }
-  },
-  { immediate: true },
-);
-
-function toggleAccountMenu(): void {
-  accountMenuOpen.value = !accountMenuOpen.value;
-  if (accountMenuOpen.value) {
-    aiMenuOpen.value = false;
-    const provider = activeChatProvider.value?.provider;
-    if (provider) void agents.loadProfiles(provider);
-  }
-}
-
-async function chooseAccountProfile(profileId: string): Promise<void> {
-  const provider = activeChatProvider.value?.provider;
-  if (!provider) return;
-  await agents.selectProfile(provider, profileId);
-  accountMenuOpen.value = false;
-}
-
-async function onAddAccount(): Promise<void> {
-  const provider = activeChatProvider.value?.provider;
-  const label = newAccountLabel.value.trim();
-  if (!provider || !label) return;
-  newAccountLabel.value = '';
-  const created = await agents.createProfile(provider, label, true);
-  if (created) {
-    accountMenuOpen.value = false;
-    if (!props.compact) {
-      showInspector.value = true;
-      inspectorTab.value = 'terminal';
-    } else {
-      void workspace.updateSettings({ showTerminal: true });
-    }
-  }
-}
-
-function onSignInProfile(profileId: string, label: string): void {
-  const provider = activeChatProvider.value?.provider;
-  if (!provider) return;
-  if (agents.signInProfile(provider, profileId, label)) {
-    accountMenuOpen.value = false;
-    if (!props.compact) {
-      showInspector.value = true;
-      inspectorTab.value = 'terminal';
-    } else {
-      void workspace.updateSettings({ showTerminal: true });
-    }
-  }
-}
-
-async function onDeleteProfile(profileId: string, label: string): Promise<void> {
-  const provider = activeChatProvider.value?.provider;
-  if (!provider) return;
-  const ok = await requestConfirm({
-    title: 'Remove Subscription Account',
-    message: `Remove account profile "${label}" and its isolated CLI config directory?`,
-    confirmLabel: 'Remove',
-    danger: true,
-  });
-  if (!ok) return;
-  await agents.deleteProfile(provider, profileId);
-}
-
-const filteredAiOptions = computed(() => {
-  const q = aiSearchQuery.value.trim().toLowerCase();
-  if (!q) return aiOptionItems.value;
-  return aiOptionItems.value.filter(
-    (item) => item.label.toLowerCase().includes(q) || item.model.toLowerCase().includes(q),
-  );
-});
-
 const currentAiOptionLabel = computed(() => {
   if (activeChatProvider.value?.provider === 'antigravity') {
     const picked = acpAvailableModels.value.find((m) => m.modelId === agents.antigravityModel);
@@ -1040,14 +1099,6 @@ const currentAiOptionLabel = computed(() => {
   }
   return 'Select AI';
 });
-
-function toggleAiMenu(): void {
-  aiMenuOpen.value = !aiMenuOpen.value;
-  if (aiMenuOpen.value) {
-    aiSearchQuery.value = '';
-    void nextTick(() => aiSearchInputRef.value?.focus());
-  }
-}
 
 async function chooseAiOption(item: AiOptionItem): Promise<void> {
   if (item.provider !== activeChatProvider.value?.provider) {
@@ -1061,7 +1112,15 @@ async function chooseAiOption(item: AiOptionItem): Promise<void> {
       await agents.setSessionModel(agents.activeSession.id, item.model);
     }
   }
-  aiMenuOpen.value = false;
+}
+
+function openTerminalInspector(): void {
+  if (!props.compact) {
+    showInspector.value = true;
+    inspectorTab.value = 'terminal';
+  } else {
+    void workspace.updateSettings({ showTerminal: true });
+  }
 }
 
 function formatTokens(count: number): string {
@@ -1229,6 +1288,7 @@ const claudeUsage = computed(() => {
 });
 
 const DEFAULT_AGY_COMMANDS: SlashCommandOption[] = [
+  { cmd: '/compact', label: 'Antigravity: Compact conversation', native: true },
   { cmd: '/swarm', label: 'Antigravity: Multi-agent swarm', native: true },
   { cmd: '/run-workflow', label: 'Antigravity: Dynamic workflow', native: true },
   { cmd: '/find-skills', label: 'Antigravity: Discover skills', native: true },
@@ -1266,8 +1326,7 @@ const agySlashCommands = computed<SlashCommandOption[]>(() => {
   return out.length > 0 ? out : DEFAULT_AGY_COMMANDS;
 });
 
-const filteredSlashOptions = computed<SlashCommandOption[]>(() => {
-  if (!showSlashMenu.value) return [];
+const slashCommandPool = computed<SlashCommandOption[]>(() => {
   const byCmd = new Map<string, SlashCommandOption>();
   for (const item of slashCommands) byCmd.set(item.cmd, item);
   if (activeChatProvider.value?.provider === 'claude-terminal') {
@@ -1286,30 +1345,79 @@ const filteredSlashOptions = computed<SlashCommandOption[]>(() => {
       }
     }
   }
-  const all = Array.from(byCmd.values());
-  const q = promptText.value.trim().toLowerCase();
-  if (!q.startsWith('/') || q === '/') return all;
-  return all.filter((item) => item.cmd.toLowerCase().includes(q));
+  return Array.from(byCmd.values());
 });
 
-async function openFileInSplit(relativePath: string): Promise<void> {
+async function openFileInSplit(relativePath: string, line?: number): Promise<void> {
+  if (!props.compact) {
+    agents.splitEditor = true;
+  }
   await workspace.openFile(relativePath);
-  agents.splitEditor = true;
+  if (line && line > 0) {
+    workspace.revealLine = line;
+    workspace.revealSeq += 1;
+  }
 }
+
+const inspectorContextSummary = computed<{
+  pct: number;
+  usedLabel: string;
+  windowLabel: string;
+  hasWindow: boolean;
+  metrics: Array<{ label: string; value: string }>;
+  model: string;
+} | null>(() => {
+  const provider = activeChatProvider.value?.provider;
+  if (provider === 'claude-terminal' && claudeUsage.value) {
+    const u = claudeUsage.value;
+    return {
+      pct: u.contextPct,
+      usedLabel: formatTokens(u.contextTokens),
+      windowLabel: u.hasKnownWindow ? `${formatTokens(u.contextWindow)} tokens` : 'tokens',
+      hasWindow: u.hasKnownWindow,
+      model: u.model || currentAiOptionLabel.value,
+      metrics: [
+        { label: 'Input', value: formatTokens(u.inputTokens) },
+        { label: 'Output', value: formatTokens(u.outputTokens) },
+        { label: 'Cache read', value: formatTokens(u.cacheReadTokens) },
+        { label: 'Cache write', value: formatTokens(u.cacheCreationTokens) },
+      ],
+    };
+  }
+  if (acpUsage.value) {
+    const u = acpUsage.value;
+    return {
+      pct: u.contextPct,
+      usedLabel: formatTokens(u.contextUsed),
+      windowLabel: `${formatTokens(u.contextWindow)} tokens`,
+      hasWindow: true,
+      model: u.model,
+      metrics: [
+        { label: 'Input', value: formatTokens(u.inputTokens) },
+        { label: 'Output', value: formatTokens(u.outputTokens) },
+        { label: 'Cache read', value: formatTokens(u.cachedReadTokens) },
+        { label: 'Thought', value: formatTokens(u.thoughtTokens) },
+      ],
+    };
+  }
+  return null;
+});
 
 async function openChangeDiffInSplit(
   relativePath: string,
   staged: boolean,
   unstaged: boolean,
 ): Promise<void> {
+  if (!props.compact) {
+    agents.splitEditor = true;
+  }
   await workspace.openGitDiff(relativePath, staged && !unstaged);
-  agents.splitEditor = true;
 }
 </script>
 
 <template>
   <div class="agent-dashboard">
-    <header class="dash-header">
+    <header v-if="props.compact" class="dash-header">
       <div class="title-block">
         <h2>
           {{
@@ -1337,27 +1445,67 @@ async function openChangeDiffInSplit(
       </div>
 
       <div class="header-actions">
+        <AgentProviderPicker />
+
+        <button
+          type="button"
+          class="btn"
+          title="Minimize right AI panel"
+          @click="emit('close')"
+        >
+          ×
+        </button>
+      </div>
+    </header>
+
+    <div
+      v-if="
+        agents.sessions.length > 0 ||
+        (!props.compact && (workspace.openTabs.length > 0 || !showInspector))
+      "
+      class="chat-sessions-bar"
+    >
+      <div class="chat-sessions-pills">
         <div
-          v-if="chatProviders.length > 0"
-          class="mode-switch"
-          role="group"
-          aria-label="Agent provider"
+          v-for="(sess, idx) in agents.sessions"
+          :key="sess.id"
+          class="chat-pill"
+          :class="{ active: agents.activeSessionId === sess.id }"
         >
           <button
-            v-for="p in chatProviders"
-            :key="p.provider"
             type="button"
-            class="seg-btn"
-            :class="{ active: activeChatProvider?.provider === p.provider }"
-            :title="p.complianceNote"
-            @click="selectChatProvider(p.provider)"
+            class="chat-pill-open"
+            @click="
+              agents.preferredProvider = sess.provider;
+              agents.openSession(sess.id);
+            "
           >
-            {{ providerShortLabel(p.provider) }}
+            {{ sessionTabLabel(sess.id, sess.provider, idx) }}
+          </button>
+          <button
+            type="button"
+            class="chat-pill-close"
+            title="Close chat"
+            aria-label="Close chat"
+            @click.stop="agents.closeSession(sess.id)"
+          >
+            ×
           </button>
         </div>
+        <button
+          v-if="agents.sessions.length > 0"
+          type="button"
+          class="chat-pill-new"
+          :class="{ active: !agents.activeSessionId }"
+          @click="startNewChatForActiveProvider"
+        >
+          + New {{ activeChatProvider ? providerShortLabel(activeChatProvider.provider) : 'Chat' }}
+        </button>
+      </div>
 
+      <div v-if="!props.compact" class="session-bar-actions">
         <div
-          v-if="!props.compact && workspace.openTabs.length > 0"
+          v-if="workspace.openTabs.length > 0"
           class="mode-switch"
           role="group"
           aria-label="Workspace view mode"
@@ -1382,72 +1530,28 @@ async function openChangeDiffInSplit(
         </div>
 
         <button
-          v-if="!props.compact"
+          v-if="!agents.splitEditor && !showInspector"
           type="button"
-          class="btn"
-          :class="{ toggled: showInspector }"
-          title="Toggle Environment, Context & Changes sidebar"
-          @click="showInspector = !showInspector"
+          class="btn icon-action-btn"
+          title="Open Session inspector"
+          aria-label="Open Session inspector"
+          @click="showInspector = true"
         >
-          Context
-        </button>
-
-        <button
-          v-if="agents.activeSession && !props.compact"
-          type="button"
-          class="btn danger-btn"
-          @click="agents.closeSession(agents.activeSession.id)"
-        >
-          Close
-        </button>
-
-        <button
-          v-if="props.compact"
-          type="button"
-          class="btn"
-          title="Minimize right AI panel"
-          @click="emit('close')"
-        >
-          ×
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <rect
+              x="1.75"
+              y="2.5"
+              width="12.5"
+              height="11"
+              rx="1.75"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+            />
+            <path d="M10.25 2.5v11" stroke="currentColor" stroke-width="1.4" />
+          </svg>
         </button>
       </div>
-    </header>
-
-    <div v-if="agents.sessions.length > 0" class="chat-sessions-bar">
-      <div
-        v-for="(sess, idx) in agents.sessions"
-        :key="sess.id"
-        class="chat-pill"
-        :class="{ active: agents.activeSessionId === sess.id }"
-      >
-        <button
-          type="button"
-          class="chat-pill-open"
-          @click="
-            preferredProvider = sess.provider;
-            agents.openSession(sess.id);
-          "
-        >
-          {{ sessionTabLabel(sess.id, sess.provider, idx) }}
-        </button>
-        <button
-          type="button"
-          class="chat-pill-close"
-          title="Close chat"
-          aria-label="Close chat"
-          @click.stop="agents.closeSession(sess.id)"
-        >
-          ×
-        </button>
-      </div>
-      <button
-        type="button"
-        class="chat-pill-new"
-        :class="{ active: !agents.activeSessionId }"
-        @click="startNewChatForActiveProvider"
-      >
-        + New {{ activeChatProvider ? providerShortLabel(activeChatProvider.provider) : 'Chat' }}
-      </button>
     </div>
 
     <div class="dash-body">
@@ -1482,7 +1586,7 @@ async function openChangeDiffInSplit(
                   type="button"
                   class="btn"
                   :disabled="!canSendPrompt"
-                  @click="onSendPrompt(item.prompt)"
+                  @click="onSendPrompt(item.prompt ?? item.cmd)"
                 >
                   {{ item.label }}
                 </button>
@@ -1490,87 +1594,275 @@ async function openChangeDiffInSplit(
             </div>
 
             <div
-              v-for="block in timelineBlocks"
+              v-if="virtualWindow.topSpacerPx > 0"
+              class="virtual-spacer"
+              :style="{ height: `${virtualWindow.topSpacerPx}px` }"
+              aria-hidden="true"
+            />
+
+            <div
+              v-for="(block, vIdx) in visibleTimelineBlocks"
               :key="block.id"
+              :ref="(el) => bindTimelineBlockEl(block.id, el)"
               v-memo="[
                 block.id,
+                workspace.workspace?.canonicalPath ?? '',
+                agents.loading && virtualWindow.startIndex + vIdx === timelineBlocks.length - 1,
                 block.kind === 'tools'
-                  ? `${block.items.length}:${block.items.map((s) => `${s.status ?? ''}:${Boolean(openRawEvents[s.id])}`).join(',')}`
-                  : `${block.item.text.length}:${block.item.status ?? ''}:${answeredQuestionIds.has(block.item.id)}:${Boolean(openRawEvents[block.item.id])}:${canSendPrompt}`,
+                  ? `${Boolean(openToolGroups[block.id])}:${block.items.length}:${block.items.map((s) => `${s.title ?? ''}:${s.status ?? ''}:${Boolean(openRawEvents[s.id])}`).join(',')}`
+                  : block.kind === 'changes'
+                    ? `${block.summary.entries.length}:${block.summary.totalAdded}:${block.summary.totalRemoved}:${block.summary.entries.map((e) => `${e.key}:${e.editCount}:${e.status ?? ''}:${Boolean(openDiffKeys[e.key])}:${e.operations.map((o) => Boolean(openRawEvents[o.stepId])).join(';')}`).join(',')}`
+                    : `${block.item.text.length}:${block.item.status ?? ''}:${block.item.noticeTone ?? ''}:${answeredQuestionIds.has(block.item.id)}:${Boolean(openRawEvents[block.item.id])}:${canSendPrompt}`,
               ]"
               class="timeline-block"
             >
-              <div v-if="block.kind === 'tools'" class="tool-group">
-                <div v-if="block.items.length > 1" class="tool-group-head">
-                  <span>{{ block.items.length }} steps</span>
-                  <span class="tool-group-names">{{ toolGroupSummary(block.items) }}</span>
-                </div>
-                <details v-for="step in block.items" :key="step.id" class="tool-step">
-                  <summary class="tool-step-row">
-                    <span class="tool-step-inner">
-                      <span
-                        class="tool-status"
-                        :class="toolStatusClass(step.status)"
-                        :title="step.status ?? 'pending'"
+              <details
+                v-if="block.kind === 'tools'"
+                class="tool-group"
+                :open="Boolean(openToolGroups[block.id])"
+                @toggle="onToggleToolGroup(block.id, $event)"
+              >
+                <summary class="tool-group-summary">
+                  <span class="tool-group-summary-inner">
+                    <span
+                      class="tool-status"
+                      :class="block.summary.status"
+                      :title="block.summary.status"
+                    >
+                      <svg
+                        v-if="block.summary.status === 'ok'"
+                        viewBox="0 0 16 16"
+                        width="10"
+                        height="10"
+                        aria-hidden="true"
                       >
-                        <svg
-                          v-if="toolStatusClass(step.status) === 'ok'"
-                          viewBox="0 0 16 16"
-                          width="10"
-                          height="10"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M3.5 8.5l3 3 6-7"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                        <svg
-                          v-else-if="toolStatusClass(step.status) === 'fail'"
-                          viewBox="0 0 16 16"
-                          width="10"
-                          height="10"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M4 4l8 8M12 4l-8 8"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                          />
-                        </svg>
-                      </span>
-                      <span class="tool-main">
-                        <span class="tool-name">{{ step.title }}</span>
-                        <span v-if="toolDetail(step)" class="tool-detail">{{ toolDetail(step) }}</span>
-                      </span>
-                      <span class="tool-chevron" aria-hidden="true">
-                        <svg viewBox="0 0 16 16" width="10" height="10">
-                          <path
-                            d="M6 3.5L10.5 8 6 12.5"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="1.75"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
+                        <path
+                          d="M3.5 8.5l3 3 6-7"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                      <svg
+                        v-else-if="block.summary.status === 'fail'"
+                        viewBox="0 0 16 16"
+                        width="10"
+                        height="10"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M4 4l8 8M12 4l-8 8"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                        />
+                      </svg>
+                    </span>
+                    <span class="tool-group-main">
+                      <span class="tool-group-headline">{{ block.summary.headline }}</span>
+                      <span v-if="block.summary.preview" class="tool-group-preview">
+                        {{ block.summary.preview }}
                       </span>
                     </span>
-                  </summary>
-                  <div class="tool-body">
-                    <pre v-if="toolDetail(step)" class="tool-pre tool-pre-input">{{ toolDetail(step) }}</pre>
-                    <pre v-if="toolOutput(step)" class="tool-pre">{{ toolOutput(step) }}</pre>
-                    <details class="tool-raw" @toggle="onToggleRawEvent(step.id, $event)">
-                      <summary>Raw event</summary>
-                      <pre v-if="openRawEvents[step.id]" class="tool-pre">{{ JSON.stringify(step.raw, null, 2) }}</pre>
-                    </details>
+                    <span class="tool-group-chevron" aria-hidden="true">
+                      <svg viewBox="0 0 16 16" width="10" height="10">
+                        <path
+                          d="M6 3.5L10.5 8 6 12.5"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.75"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </span>
+                  </span>
+                </summary>
+                <div v-if="openToolGroups[block.id]" class="tool-group-steps">
+                  <details v-for="step in block.items" :key="step.id" class="tool-step">
+                    <summary class="tool-step-row">
+                      <span class="tool-step-inner">
+                        <span
+                          class="tool-status"
+                          :class="toolStatusClass(step.status)"
+                          :title="step.status ?? 'pending'"
+                        >
+                          <svg
+                            v-if="toolStatusClass(step.status) === 'ok'"
+                            viewBox="0 0 16 16"
+                            width="10"
+                            height="10"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M3.5 8.5l3 3 6-7"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
+                          <svg
+                            v-else-if="toolStatusClass(step.status) === 'fail'"
+                            viewBox="0 0 16 16"
+                            width="10"
+                            height="10"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M4 4l8 8M12 4l-8 8"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                            />
+                          </svg>
+                        </span>
+                        <span class="tool-main">
+                          <span class="tool-name">{{ step.title }}</span>
+                          <span v-if="toolDetail(step)" class="tool-detail">{{ toolDetail(step) }}</span>
+                        </span>
+                        <span class="tool-chevron" aria-hidden="true">
+                          <svg viewBox="0 0 16 16" width="10" height="10">
+                            <path
+                              d="M6 3.5L10.5 8 6 12.5"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="1.75"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
+                        </span>
+                      </span>
+                    </summary>
+                    <div class="tool-body">
+                      <pre v-if="toolDetail(step)" class="tool-pre tool-pre-input">{{ toolDetail(step) }}</pre>
+                      <pre v-if="toolOutput(step)" class="tool-pre">{{ toolOutput(step) }}</pre>
+                      <details class="tool-raw" @toggle="onToggleRawEvent(step.id, $event)">
+                        <summary>Raw event</summary>
+                        <pre v-if="openRawEvents[step.id]" class="tool-pre">{{ JSON.stringify(step.raw, null, 2) }}</pre>
+                      </details>
+                    </div>
+                  </details>
+                </div>
+              </details>
+              <div v-else-if="block.kind === 'changes'" class="changes-card">
+                <div class="changes-head">
+                  <div class="changes-head-left">
+                    <span class="changes-title">Changes</span>
+                    <span class="changes-files-count">
+                      {{ block.summary.fileCount }} {{ block.summary.fileCount === 1 ? 'file' : 'files' }}
+                    </span>
                   </div>
-                </details>
+                  <span class="changes-totals">
+                    <span class="diff-stat-add">+{{ block.summary.totalAdded }}</span>
+                    <span class="diff-stat-del">−{{ block.summary.totalRemoved }}</span>
+                  </span>
+                </div>
+                <div class="changes-list">
+                  <div
+                    v-for="entry in block.summary.entries"
+                    :key="entry.key"
+                    class="changes-row-wrap"
+                  >
+                    <div class="changes-row-bar">
+                      <button
+                        type="button"
+                        class="changes-row"
+                        :aria-expanded="Boolean(openDiffKeys[entry.key])"
+                        @click="toggleDiffEntry(entry.key)"
+                      >
+                        <span
+                          class="tool-chevron changes-chevron"
+                          :class="{ open: Boolean(openDiffKeys[entry.key]) }"
+                          aria-hidden="true"
+                        >
+                          <svg viewBox="0 0 16 16" width="10" height="10">
+                            <path
+                              d="M6 3.5L10.5 8 6 12.5"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="1.75"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
+                        </span>
+                        <span class="changes-code-icon" aria-hidden="true">&lt;/&gt;</span>
+                        <span class="changes-file-stack" :title="entry.displayPath">
+                          <span class="changes-file-name">
+                            <span>{{ entry.fileName }}</span>
+                            <span v-if="entry.editCount > 1" class="changes-edit-count">
+                              {{ entry.editCount }} edits
+                            </span>
+                          </span>
+                          <span v-if="entry.dirPath" class="changes-file-dir">
+                            {{ entry.dirPath }}
+                          </span>
+                        </span>
+                        <span class="changes-row-stats">
+                          <span class="diff-stat-add">+{{ entry.added }}</span>
+                          <span class="diff-stat-del">−{{ entry.removed }}</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        class="changes-open-btn"
+                        :title="`Open ${entry.openPath} in Split Editor`"
+                        @click="openFileInSplit(entry.openPath)"
+                      >
+                        Open
+                      </button>
+                    </div>
+                    <div v-if="openDiffKeys[entry.key]" class="changes-diff-body">
+                      <div
+                        v-for="(op, opIdx) in entry.operations"
+                        :key="op.key"
+                        class="changes-op-block"
+                      >
+                        <div v-if="entry.operations.length > 1" class="changes-op-label">
+                          Edit {{ opIdx + 1 }} of {{ entry.operations.length }}
+                          <span class="changes-op-stats">
+                            <span class="diff-stat-add">+{{ op.added }}</span>
+                            <span class="diff-stat-del">−{{ op.removed }}</span>
+                          </span>
+                        </div>
+                        <ToolDiffView
+                          :diff="op.diff"
+                          :status="op.status"
+                          @open="openFileInSplit"
+                        />
+                        <details class="diff-raw" @toggle="onToggleRawEvent(op.stepId, $event)">
+                          <summary class="mono-muted">Raw event</summary>
+                          <pre v-if="openRawEvents[op.stepId]" class="event-pre">{{ JSON.stringify(op.raw, null, 2) }}</pre>
+                        </details>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="changes-footer">
+                  <button
+                    type="button"
+                    class="changes-footer-link"
+                    @click="toggleAllDiffEntries(block.summary.entries)"
+                  >
+                    {{
+                      block.summary.entries.every((e) => Boolean(openDiffKeys[e.key]))
+                        ? 'Collapse diffs'
+                        : 'View consolidated diff'
+                    }}
+                  </button>
+                  <button
+                    type="button"
+                    class="changes-footer-review"
+                    @click="reviewChangesCard(block.summary.entries)"
+                  >
+                    Review changes
+                  </button>
+                </div>
               </div>
               <template v-else>
               <template v-for="item in [block.item]" :key="item.id">
@@ -1596,14 +1888,48 @@ async function openChangeDiffInSplit(
                 <div class="bubble-text">{{ item.text }}</div>
               </div>
 
-              <div v-else-if="item.kind === 'notice'" class="context-notice" role="note">
+              <div
+                v-else-if="item.kind === 'notice'"
+                class="context-notice"
+                :class="item.noticeTone ?? 'warn'"
+                role="note"
+              >
                 <span class="context-notice-line" />
-                <span class="context-notice-text">{{ item.text }}</span>
+                <span class="context-notice-text">
+                  <svg
+                    v-if="item.noticeTone === 'compact'"
+                    class="context-notice-icon"
+                    viewBox="0 0 16 16"
+                    width="12"
+                    height="12"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M3.5 8.5l3 3 6-7"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>{{ item.text }}</span>
+                </span>
                 <span class="context-notice-line" />
               </div>
 
               <div v-else-if="item.kind === 'assistant'" class="assistant-msg">
-                <div class="assistant-text md-chat" v-html="cachedMarkdownHtml(item.text)" />
+                <!-- eslint-disable-next-line vue/no-v-html -->
+                <div
+                  class="assistant-text md-chat"
+                  @click="onAssistantMarkdownClick"
+                  v-html="
+                    cachedMarkdownHtml(
+                      item.text,
+                      agents.loading && virtualWindow.startIndex + vIdx === timelineBlocks.length - 1,
+                    )
+                  "
+                />
               </div>
 
               <details v-else-if="item.kind === 'thought'" class="thought-row">
@@ -1622,23 +1948,17 @@ async function openChangeDiffInSplit(
                 @skip="onAnswerQuestions('Skipped.')"
               />
 
-              <div v-else-if="item.diffs?.length" class="diff-step">
-                <ToolDiffView
-                  v-for="(d, idx) in item.diffs"
-                  :key="`${item.id}-${idx}`"
-                  :diff="d"
-                  :status="item.status"
-                  @open="openFileInSplit"
-                />
-                <details class="diff-raw" @toggle="onToggleRawEvent(item.id, $event)">
-                  <summary class="mono-muted">Raw event</summary>
-                  <pre v-if="openRawEvents[item.id]" class="event-pre">{{ JSON.stringify(item.raw, null, 2) }}</pre>
-                </details>
-              </div>
 
               </template>
               </template>
             </div>
+
+            <div
+              v-if="virtualWindow.bottomSpacerPx > 0"
+              class="virtual-spacer"
+              :style="{ height: `${virtualWindow.bottomSpacerPx}px` }"
+              aria-hidden="true"
+            />
 
             <div
               v-for="perm in sessionPermissions"
@@ -1738,323 +2058,33 @@ async function openChangeDiffInSplit(
 
             <div v-if="agents.loading && sessionPermissions.length === 0" class="typing-indicator" role="status">
               <span class="typing-dots" aria-hidden="true"><i /><i /><i /></span>
-              <span class="typing-label">Thinking</span>
+              <span class="typing-label">{{ loadingStatusLabel }}</span>
             </div>
           </div>
 
-          <div class="composer-wrap">
-            <div v-if="!stickToBottom && chatTimeline.length > 0" class="jump-bottom-row">
-              <button
-                type="button"
-                class="jump-bottom-btn"
-                title="Scroll to latest message"
-                @click="scrollToBottom(true)"
-              >
-                ↓ Jump to latest
-              </button>
-            </div>
-
-            <div v-if="sessionQueuedPrompts.length > 0" class="queued-list">
-              <div v-for="(q, idx) in sessionQueuedPrompts" :key="q.id" class="queued-item">
-                <span class="queued-badge">{{ idx === 0 ? 'Next' : `Queued #${idx + 1}` }}</span>
-                <span class="queued-text">{{ q.text }}</span>
-                <button
-                  type="button"
-                  class="queued-remove"
-                  title="Remove queued message"
-                  aria-label="Remove queued message"
-                  @click="agents.removeQueuedPrompt(q.id)"
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-
-            <div v-if="showSlashMenu && filteredSlashOptions.length > 0" class="slash-menu">
-              <button
-                v-for="(item, idx) in filteredSlashOptions"
-                :key="item.cmd"
-                type="button"
-                class="slash-item"
-                :class="{ active: idx === slashSelectedIndex }"
-                @mouseenter="slashSelectedIndex = idx"
-                @click="selectSlashOption(item)"
-              >
-                <span class="slash-cmd">{{ item.cmd }}</span>
-                <span class="slash-label">{{ item.label }}</span>
-              </button>
-            </div>
-
-            <form
-              class="composer-box"
-              :class="{ 'drop-active': attachDragDepth > 0 }"
-              @submit.prevent="onSendPrompt()"
-              @dragenter.prevent="onComposerDragEnter"
-              @dragover.prevent="onComposerDragOver"
-              @dragleave="onComposerDragLeave"
-              @drop.prevent="onComposerDrop"
-            >
-              <div v-if="attachDragDepth > 0" class="drop-overlay">
-                Drop files to attach (images, PDF, DOCX, CSV, JSON, text)
-              </div>
-              <textarea
-                ref="promptTextareaRef"
-                v-model="promptText"
-                rows="1"
-                class="composer-textarea"
-                :placeholder="
-                  agents.loading
-                    ? 'Type a follow-up to queue... (Enter to queue)'
-                    : 'Ask anything about this project... (Enter or Cmd+Enter to send)'
-                "
-                :disabled="!canSendPrompt"
-                @input="onPromptInput"
-                @keydown.down="onSlashArrow(1, $event)"
-                @keydown.up="onSlashArrow(-1, $event)"
-                @keydown.tab="onSlashTab($event)"
-                @keydown.escape="showSlashMenu = false"
-                @keydown.enter.exact.prevent="onComposerEnter()"
-                @keydown.meta.enter.prevent="onSendPrompt()"
-                @keydown.ctrl.enter.prevent="onSendPrompt()"
-              />
-              <div v-if="attachNotice" class="attach-notice">{{ attachNotice }}</div>
-              <div class="composer-footer">
-                <div class="composer-meta">
-                  <button
-                    type="button"
-                    class="plus-btn"
-                    title="Quick slash commands"
-                    @click="showSlashMenu = !showSlashMenu"
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    class="attach-btn"
-                    title="Attach files (images, PDF, DOCX, CSV, JSON, text) — or drag & drop"
-                    @click="triggerAttachFile"
-                  >
-                    Attach
-                  </button>
-                  <input
-                    ref="attachInputRef"
-                    type="file"
-                    multiple
-                    class="sr-file-input"
-                    @change="onAttachFilesSelected"
-                  />
-                  <span v-if="visibleActiveChip" class="file-chip">
-                    <button
-                      type="button"
-                      class="file-chip-open"
-                      :title="`Open ${visibleActiveChip.relativePath} in Split Editor`"
-                      @click="openFileInSplit(visibleActiveChip.relativePath)"
-                    >
-                      {{ visibleActiveChip.name }}
-                    </button>
-                    <button
-                      type="button"
-                      class="file-chip-remove"
-                      title="Dismiss file chip"
-                      aria-label="Dismiss file chip"
-                      @click="dismissedChipPath = visibleActiveChip.relativePath"
-                    >
-                      ×
-                    </button>
-                  </span>
-                  <span
-                    v-for="att in chatAttachments"
-                    :key="att.id"
-                    class="file-chip"
-                  >
-                    <button
-                      v-if="att.kind === 'binary'"
-                      type="button"
-                      class="file-chip-open file-chip-view"
-                      :title="`View ${att.name}`"
-                      @click="viewingAttachment = att.file"
-                    >
-                      <img
-                        v-if="isImageAttachment(att.file)"
-                        class="file-chip-thumb"
-                        :src="attachmentSrc(att.file)"
-                        :alt="att.name"
-                      />
-                      <span v-else class="file-chip-badge">PDF</span>
-                      <span class="file-chip-label">{{ att.name }}</span>
-                    </button>
-                    <span v-else class="file-chip-open">{{ att.name }}</span>
-                    <button
-                      type="button"
-                      class="file-chip-remove"
-                      title="Remove attachment"
-                      aria-label="Remove attachment"
-                      @click="removeAttachmentChip(att.id)"
-                    >
-                      ×
-                    </button>
-                  </span>
-                </div>
-                <div class="composer-actions">
-                  <select
-                    :value="currentApprovalMode"
-                    class="composer-select"
-                    :class="{ 'auto-mode-select': currentApprovalMode === 'auto' }"
-                    title="Tool approval mode: Ask for approval or Auto-allow"
-                    aria-label="Approval mode"
-                    @change="onApprovalModeChange"
-                  >
-                    <option value="ask">Ask for approval</option>
-                    <option value="auto">Auto-allow</option>
-                  </select>
-                  <div v-if="activeChatProvider" class="ai-picker-wrap">
-                    <button
-                      type="button"
-                      class="composer-select ai-picker-trigger"
-                      title="Switch subscription account or add another for this AI"
-                      @click="toggleAccountMenu"
-                    >
-                      <span>Sub: {{ currentProfileLabel }}</span>
-                      <span class="caret">▾</span>
-                    </button>
-                    <div
-                      v-if="accountMenuOpen"
-                      class="ai-picker-menu account-picker-menu"
-                      @keydown.escape.stop="accountMenuOpen = false"
-                    >
-                      <div class="account-menu-head">
-                        {{ activeChatProvider.displayName }} Accounts
-                      </div>
-                      <div class="ai-picker-list">
-                        <div
-                          v-for="prof in currentProviderProfiles"
-                          :key="prof.id"
-                          class="account-picker-row"
-                        >
-                          <button
-                            type="button"
-                            class="ai-picker-item account-select-btn"
-                            :class="{ active: currentProfileId === prof.id }"
-                            @click="chooseAccountProfile(prof.id)"
-                          >
-                            <span>{{ prof.label }}</span>
-                            <span v-if="currentProfileId === prof.id" class="ai-picker-group">Active</span>
-                          </button>
-                          <button
-                            v-if="!prof.isDefault"
-                            type="button"
-                            class="account-mini-btn"
-                            title="Open terminal to sign in to this subscription"
-                            @click.stop="onSignInProfile(prof.id, prof.label)"
-                          >
-                            Sign in
-                          </button>
-                          <button
-                            v-if="!prof.isDefault"
-                            type="button"
-                            class="account-mini-btn danger"
-                            title="Remove account profile"
-                            @click.stop="onDeleteProfile(prof.id, prof.label)"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      </div>
-                      <form class="account-add-form" @submit.prevent="onAddAccount">
-                        <input
-                          v-model="newAccountLabel"
-                          type="text"
-                          class="ai-picker-search"
-                          placeholder="Add sub (e.g. Work Pro)..."
-                        />
-                        <button
-                          type="submit"
-                          class="btn"
-                          :disabled="!newAccountLabel.trim()"
-                        >
-                          + Add
-                        </button>
-                      </form>
-                    </div>
-                  </div>
-                  <div v-if="aiOptionItems.length > 0" class="ai-picker-wrap">
-                    <button
-                      type="button"
-                      class="composer-select ai-picker-trigger"
-                      title="Search & select AI provider or Claude model"
-                      @click="toggleAiMenu"
-                    >
-                      <span>{{ currentAiOptionLabel }}</span>
-                      <span class="caret">▾</span>
-                    </button>
-                    <div
-                      v-if="aiMenuOpen"
-                      class="ai-picker-menu"
-                      @keydown.escape.stop="aiMenuOpen = false"
-                    >
-                      <input
-                        ref="aiSearchInputRef"
-                        v-model="aiSearchQuery"
-                        type="text"
-                        class="ai-picker-search"
-                        placeholder="Search model or provider..."
-                        @keydown.enter.prevent="
-                          filteredAiOptions[0] && chooseAiOption(filteredAiOptions[0])
-                        "
-                      />
-                      <div class="ai-picker-list">
-                        <button
-                          v-for="item in filteredAiOptions"
-                          :key="item.id"
-                          type="button"
-                          class="ai-picker-item"
-                          :class="{
-                            active:
-                              activeChatProvider?.provider === item.provider &&
-                              (item.provider === 'claude-terminal'
-                                ? agents.claudeModel === item.model
-                                : agents.antigravityModel === item.model),
-                          }"
-                          @click="chooseAiOption(item)"
-                        >
-                          <span>{{ item.label }}</span>
-                          <span class="ai-picker-group">{{ item.group }}</span>
-                        </button>
-                        <div v-if="filteredAiOptions.length === 0" class="ai-picker-empty">
-                          No matching options
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <select
-                    v-if="activeChatProvider?.provider === 'claude-terminal'"
-                    v-model="agents.claudeEffort"
-                    class="composer-select"
-                    title="Claude Code reasoning effort (--effort)"
-                    aria-label="Claude Code effort"
-                  >
-                    <option value="default">Effort: Default</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="xhigh">XHigh</option>
-                    <option value="max">Max</option>
-                  </select>
-                  <span v-else-if="aiOptionItems.length === 0" class="mono-muted">
-                    No provider
-                  </span>
-                  <button
-                    type="submit"
-                    class="btn primary-send"
-                    :disabled="!canSendPrompt || !promptText.trim()"
-                    :title="agents.loading ? 'Queue follow-up message' : 'Send message'"
-                  >
-                    ↑
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
+          <AgentComposer
+            ref="composerRef"
+            :can-send-prompt="canSendPrompt"
+            :show-jump-to-bottom="!stickToBottom && chatTimeline.length > 0"
+            :queued-prompts="sessionQueuedPrompts"
+            :active-tab="workspace.activeTab"
+            :active-chat-provider="activeChatProvider"
+            :current-approval-mode="currentApprovalMode"
+            :ai-option-items="aiOptionItems"
+            :current-ai-option-label="currentAiOptionLabel"
+            :slash-command-pool="slashCommandPool"
+            :session-state="agents.activeSession?.state ?? null"
+            :has-pending-approval="sessionPermissions.length > 0"
+            :status-label="loadingStatusLabel === 'Thinking' ? 'Agent running' : loadingStatusLabel"
+            @send="onSendPrompt"
+            @jump-to-bottom="scrollToBottom(true)"
+            @open-file="openFileInSplit"
+            @view-attachment="viewingAttachment = $event"
+            @approval-mode-change="onApprovalModeChange"
+            @choose-ai="chooseAiOption"
+            @open-terminal="openTerminalInspector"
+            @interrupt="onInterruptActiveSession"
+          />
         </div>
       </div>
 
@@ -2071,6 +2101,38 @@ async function openChangeDiffInSplit(
         :class="{ 'terminal-open': inspectorTab === 'terminal' }"
         :style="{ width: `${inspectorWidth}px` }"
       >
+        <div class="insp-header">
+          <span class="insp-header-title">Session inspector</span>
+          <button
+            type="button"
+            class="insp-collapse-btn"
+            title="Collapse inspector"
+            aria-label="Collapse inspector"
+            @click="showInspector = false"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <rect
+                x="1.75"
+                y="2.5"
+                width="12.5"
+                height="11"
+                rx="1.75"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+              />
+              <path
+                d="M10.25 2.5v11M5.5 6.25L7.5 8l-2 1.75"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+        </div>
+
         <div class="insp-tabs" role="tablist" aria-label="Right panel tabs">
           <button
             type="button"
@@ -2096,224 +2158,224 @@ async function openChangeDiffInSplit(
 
         <div v-show="inspectorTab === 'context'" class="insp-scroll">
           <section class="insp-section">
-          <div class="insp-title">Environment</div>
-          <div class="insp-row">
-            <span class="insp-key">Host</span>
-            <span class="insp-val">This computer</span>
-          </div>
-          <div v-if="workspace.workspace" class="insp-row">
-            <span class="insp-key">Folder</span>
-            <span class="insp-val mono" :title="workspace.workspace.canonicalPath">
-              {{ workspace.workspace.name }}
-            </span>
-          </div>
-          <div v-if="workspace.gitSummary?.isRepo" class="insp-row">
-            <span class="insp-key">Branch</span>
-            <span class="insp-val mono">{{ workspace.gitSummary.branch ?? 'detached' }}</span>
-          </div>
-          <div class="insp-row">
-            <span class="insp-key">Provider</span>
-            <span class="insp-val mono">
-              {{ agents.activeSession?.provider ?? activeChatProvider?.provider ?? 'none' }}
-            </span>
-          </div>
-        </section>
-
-        <section
-          v-if="activeChatProvider?.provider === 'antigravity' || acpUsage"
-          v-show="activeChatProvider?.provider === 'antigravity'"
-          class="insp-section"
-        >
-          <div class="insp-title">Antigravity Usage &amp; Context</div>
-          <div v-if="!acpUsage" class="insp-empty">
-            Send a prompt to measure Antigravity context &amp; token usage.
-          </div>
-          <template v-else>
-            <div class="insp-row">
-              <span class="insp-key">Model</span>
-              <span class="insp-val mono">{{ acpUsage.model }}</span>
+            <div class="insp-title">CONTEXT WINDOW</div>
+            <div v-if="!inspectorContextSummary" class="insp-empty">
+              Send a prompt to measure context window &amp; token usage.
             </div>
-            <div class="usage-meter">
-              <div class="insp-row">
-                <span class="insp-key">Context</span>
-                <span class="insp-val mono">
-                  {{ formatTokens(acpUsage.contextUsed) }} / {{ formatTokens(acpUsage.contextWindow) }} ({{ acpUsage.contextPct }}%)
-                </span>
-              </div>
-              <div class="usage-bar-wrap">
-                <div
-                  class="usage-bar-fill"
+            <template v-else>
+              <div class="ctx-hero-row">
+                <span
+                  class="ctx-hero-pct"
                   :class="{
-                    warn: acpUsage.contextPct >= 65 && acpUsage.contextPct < 85,
-                    danger: acpUsage.contextPct >= 85,
+                    warn: inspectorContextSummary.pct >= 65 && inspectorContextSummary.pct < 85,
+                    danger: inspectorContextSummary.pct >= 85,
                   }"
-                  :style="{ width: `${Math.min(100, acpUsage.contextPct)}%` }"
-                />
-              </div>
-            </div>
-            <div class="insp-row">
-              <span class="insp-key">In / Out</span>
-              <span class="insp-val mono">
-                {{ formatTokens(acpUsage.inputTokens) }} / {{ formatTokens(acpUsage.outputTokens) }}
-              </span>
-            </div>
-            <div v-if="acpUsage.cachedReadTokens > 0 || acpUsage.cachedWriteTokens > 0" class="insp-row">
-              <span class="insp-key">Cache R / W</span>
-              <span class="insp-val mono">
-                {{ formatTokens(acpUsage.cachedReadTokens) }} / {{ formatTokens(acpUsage.cachedWriteTokens) }}
-              </span>
-            </div>
-            <div v-if="acpUsage.thoughtTokens > 0" class="insp-row">
-              <span class="insp-key">Thought</span>
-              <span class="insp-val mono">{{ formatTokens(acpUsage.thoughtTokens) }}</span>
-            </div>
-          </template>
-        </section>
-
-        <section
-          v-if="activeChatProvider?.provider === 'claude-terminal' || claudeUsage"
-          v-show="activeChatProvider?.provider === 'claude-terminal'"
-          class="insp-section"
-        >
-          <div class="insp-title">Claude Usage &amp; Context</div>
-          <div v-if="!claudeUsage" class="insp-empty">
-            Send a prompt to measure context &amp; subscription limits.
-          </div>
-          <template v-else>
-            <div v-if="claudeUsage.model" class="insp-row">
-              <span class="insp-key">Model</span>
-              <span class="insp-val mono">{{ claudeUsage.model }}</span>
-            </div>
-            <div class="usage-meter">
-              <div class="insp-row">
-                <span class="insp-key">Context</span>
-                <span class="insp-val mono">
-                  {{ formatTokens(claudeUsage.contextTokens) }}
-                  <template v-if="claudeUsage.hasKnownWindow">
-                    / {{ formatTokens(claudeUsage.contextWindow) }} ({{ claudeUsage.contextPct }}%)
+                >
+                  {{ inspectorContextSummary.pct }}%
+                </span>
+                <span class="ctx-hero-tokens">
+                  {{ inspectorContextSummary.usedLabel }}
+                  <template v-if="inspectorContextSummary.hasWindow">
+                    / {{ inspectorContextSummary.windowLabel }}
                   </template>
                 </span>
               </div>
-              <div v-if="claudeUsage.hasKnownWindow" class="usage-bar-wrap">
+              <div v-if="inspectorContextSummary.hasWindow" class="usage-bar-wrap ctx-bar-wrap">
                 <div
                   class="usage-bar-fill"
                   :class="{
-                    warn: claudeUsage.contextPct >= 65 && claudeUsage.contextPct < 85,
-                    danger: claudeUsage.contextPct >= 85,
+                    warn: inspectorContextSummary.pct >= 65 && inspectorContextSummary.pct < 85,
+                    danger: inspectorContextSummary.pct >= 85,
                   }"
-                  :style="{ width: `${Math.min(100, claudeUsage.contextPct)}%` }"
+                  :style="{ width: `${Math.min(100, inspectorContextSummary.pct)}%` }"
                 />
               </div>
-            </div>
+              <div class="ctx-metrics-grid">
+                <div
+                  v-for="m in inspectorContextSummary.metrics"
+                  :key="m.label"
+                  class="ctx-metric-cell"
+                >
+                  <span class="ctx-metric-label">{{ m.label }}</span>
+                  <span class="ctx-metric-val">{{ m.value }}</span>
+                </div>
+              </div>
+              <template
+                v-if="
+                  activeChatProvider?.provider === 'claude-terminal' &&
+                  claudeUsage &&
+                  (claudeUsage.fiveHourPct !== null || claudeUsage.sevenDayPct !== null)
+                "
+              >
+                <div v-if="claudeUsage.fiveHourPct !== null" class="usage-meter">
+                  <div class="insp-row">
+                    <span class="insp-key">5h Window</span>
+                    <span class="insp-val mono">{{ claudeUsage.fiveHourPct }}%</span>
+                  </div>
+                  <div class="usage-bar-wrap">
+                    <div
+                      class="usage-bar-fill"
+                      :class="{
+                        warn: claudeUsage.fiveHourPct >= 65 && claudeUsage.fiveHourPct < 85,
+                        danger: claudeUsage.fiveHourPct >= 85,
+                      }"
+                      :style="{ width: `${Math.min(100, claudeUsage.fiveHourPct)}%` }"
+                    />
+                  </div>
+                  <div v-if="claudeUsage.fiveHourReset" class="usage-reset">
+                    {{ claudeUsage.fiveHourReset }}
+                  </div>
+                </div>
+                <div v-if="claudeUsage.sevenDayPct !== null" class="usage-meter">
+                  <div class="insp-row">
+                    <span class="insp-key">7d Window</span>
+                    <span class="insp-val mono">{{ claudeUsage.sevenDayPct }}%</span>
+                  </div>
+                  <div class="usage-bar-wrap">
+                    <div
+                      class="usage-bar-fill"
+                      :class="{
+                        warn: claudeUsage.sevenDayPct >= 65 && claudeUsage.sevenDayPct < 85,
+                        danger: claudeUsage.sevenDayPct >= 85,
+                      }"
+                      :style="{ width: `${Math.min(100, claudeUsage.sevenDayPct)}%` }"
+                    />
+                  </div>
+                  <div v-if="claudeUsage.sevenDayReset" class="usage-reset">
+                    {{ claudeUsage.sevenDayReset }}
+                  </div>
+                </div>
+              </template>
+            </template>
+          </section>
+
+          <section class="insp-section insp-divider-top">
+            <div class="insp-title">ENVIRONMENT</div>
             <div class="insp-row">
-              <span class="insp-key">In / Out</span>
-              <span class="insp-val mono">
-                {{ formatTokens(claudeUsage.inputTokens) }} / {{ formatTokens(claudeUsage.outputTokens) }}
+              <span class="insp-key">Provider</span>
+              <span class="insp-val">
+                {{
+                  activeChatProvider
+                    ? providerShortLabel(activeChatProvider.provider)
+                    : (agents.activeSession?.provider ?? 'None')
+                }}
               </span>
             </div>
             <div class="insp-row">
-              <span class="insp-key">Cache R / W</span>
-              <span class="insp-val mono">
-                {{ formatTokens(claudeUsage.cacheReadTokens) }} / {{ formatTokens(claudeUsage.cacheCreationTokens) }}
+              <span class="insp-key">Model</span>
+              <span class="insp-val" :title="inspectorContextSummary?.model ?? currentAiOptionLabel">
+                {{ inspectorContextSummary?.model ?? currentAiOptionLabel }}
               </span>
             </div>
-            <div v-if="claudeUsage.fiveHourPct !== null" class="usage-meter">
-              <div class="insp-row">
-                <span class="insp-key">5h Window</span>
-                <span class="insp-val mono">{{ claudeUsage.fiveHourPct }}%</span>
-              </div>
-              <div class="usage-bar-wrap">
-                <div
-                  class="usage-bar-fill"
-                  :class="{
-                    warn: claudeUsage.fiveHourPct >= 65 && claudeUsage.fiveHourPct < 85,
-                    danger: claudeUsage.fiveHourPct >= 85,
-                  }"
-                  :style="{ width: `${Math.min(100, claudeUsage.fiveHourPct)}%` }"
-                />
-              </div>
-              <div v-if="claudeUsage.fiveHourReset" class="usage-reset">
-                {{ claudeUsage.fiveHourReset }}
-              </div>
+            <div v-if="workspace.workspace" class="insp-row">
+              <span class="insp-key">Workspace</span>
+              <span class="insp-val" :title="workspace.workspace.canonicalPath">
+                {{ workspace.workspace.name }}
+              </span>
             </div>
-            <div v-if="claudeUsage.sevenDayPct !== null" class="usage-meter">
-              <div class="insp-row">
-                <span class="insp-key">7d Window</span>
-                <span class="insp-val mono">{{ claudeUsage.sevenDayPct }}%</span>
-              </div>
-              <div class="usage-bar-wrap">
-                <div
-                  class="usage-bar-fill"
-                  :class="{
-                    warn: claudeUsage.sevenDayPct >= 65 && claudeUsage.sevenDayPct < 85,
-                    danger: claudeUsage.sevenDayPct >= 85,
-                  }"
-                  :style="{ width: `${Math.min(100, claudeUsage.sevenDayPct)}%` }"
-                />
-              </div>
-              <div v-if="claudeUsage.sevenDayReset" class="usage-reset">
-                {{ claudeUsage.sevenDayReset }}
-              </div>
+            <div v-if="workspace.gitSummary?.isRepo" class="insp-row">
+              <span class="insp-key">Branch</span>
+              <span class="insp-val mono">{{ workspace.gitSummary.branch ?? 'detached' }}</span>
             </div>
-          </template>
-        </section>
+            <div class="insp-row">
+              <span class="insp-key">Host</span>
+              <span class="insp-val">Local machine</span>
+            </div>
+          </section>
 
-        <section class="insp-section">
-          <div class="insp-title">Context ({{ workspace.openTabs.length }})</div>
-          <div v-if="workspace.openTabs.length === 0" class="insp-empty">
-            Click any file on the left to add context or edit.
-          </div>
-          <button
-            v-for="tab in workspace.openTabs"
-            :key="tab.relativePath"
-            type="button"
-            class="insp-link"
-            :class="{ active: tab.relativePath === workspace.activeTabPath }"
-            :title="`Open ${tab.relativePath} in Split Editor`"
-            @click="openFileInSplit(tab.relativePath)"
-          >
-            <span class="insp-link-name">{{ tab.name }}</span>
-            <span v-if="tab.dirty" class="dirty-dot">●</span>
-          </button>
-        </section>
-
-        <section class="insp-section insp-changes">
-          <div class="insp-title-row">
-            <span class="insp-title">
-              Changes ({{ workspace.gitSummary?.entries.length ?? 0 }})
-            </span>
+          <section class="insp-section insp-divider-top">
+            <div class="insp-title-row">
+              <span class="insp-section-heading">Attached context</span>
+              <button
+                type="button"
+                class="insp-add-btn"
+                title="Browse workspace files in Explorer"
+                aria-label="Browse workspace files"
+                @click="openExplorerToAttachContext"
+              >
+                +
+              </button>
+            </div>
+            <div v-if="workspace.openTabs.length === 0" class="insp-empty">
+              No files attached
+            </div>
             <button
+              v-for="tab in workspace.openTabs"
+              :key="tab.relativePath"
               type="button"
-              class="mini-refresh"
-              :disabled="!workspace.workspace || workspace.gitLoading"
-              title="Refresh git changes"
-              @click="workspace.refreshGit()"
+              class="insp-link"
+              :class="{ active: tab.relativePath === workspace.activeTabPath }"
+              :title="`Open ${tab.relativePath} in Split Editor`"
+              @click="openFileInSplit(tab.relativePath)"
             >
-              ↻
+              <span class="insp-link-name">{{ tab.name }}</span>
+              <span v-if="tab.dirty" class="dirty-dot">●</span>
             </button>
-          </div>
-          <div v-if="!workspace.gitSummary?.entries.length" class="insp-empty">
-            Working tree clean.
-          </div>
-          <button
-            v-for="entry in workspace.gitSummary?.entries ?? []"
-            :key="entry.relativePath"
-            type="button"
-            class="insp-link"
-            :title="`Inspect diff for ${entry.relativePath}`"
-            @click="openChangeDiffInSplit(entry.relativePath, entry.staged, entry.unstaged)"
-          >
-            <span class="git-code">{{ entry.indexStatus }}{{ entry.worktreeStatus }}</span>
-            <span class="insp-link-name mono">{{ entry.relativePath }}</span>
-          </button>
-        </section>
+          </section>
 
-        <details v-if="agents.activeSession" class="insp-section insp-diag">
-          <summary class="insp-title insp-summary">Diagnostics &amp; Attachments</summary>
-          <div class="insp-diag-body">
-            <AgentDiagnosticsBox />
-          </div>
-        </details>
+          <details class="insp-section insp-divider-top insp-working-tree">
+            <summary class="insp-wt-summary">
+              <span class="insp-section-heading">Working tree</span>
+              <span
+                class="insp-wt-count"
+                :class="{ dirty: (workspace.gitSummary?.entries.length ?? 0) > 0 }"
+              >
+                {{
+                  (workspace.gitSummary?.entries.length ?? 0) > 0
+                    ? `${workspace.gitSummary?.entries.length} ${workspace.gitSummary?.entries.length === 1 ? 'change' : 'changes'}`
+                    : 'Clean'
+                }}
+                <svg class="insp-wt-chev" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                  <path
+                    d="M6 3.5L10.5 8 6 12.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
+            </summary>
+            <div class="insp-wt-body">
+              <div class="insp-wt-toolbar">
+                <span class="insp-empty">
+                  {{
+                    workspace.gitSummary?.entries.length
+                      ? 'Click a file to inspect diff'
+                      : 'Working tree clean.'
+                  }}
+                </span>
+                <button
+                  type="button"
+                  class="mini-refresh"
+                  :disabled="!workspace.workspace || workspace.gitLoading"
+                  title="Refresh git changes"
+                  @click="workspace.refreshGit()"
+                >
+                  ↻
+                </button>
+              </div>
+              <button
+                v-for="entry in workspace.gitSummary?.entries ?? []"
+                :key="entry.relativePath"
+                type="button"
+                class="insp-link"
+                :title="`Inspect diff for ${entry.relativePath}`"
+                @click="openChangeDiffInSplit(entry.relativePath, entry.staged, entry.unstaged)"
+              >
+                <span class="git-code">{{ entry.indexStatus }}{{ entry.worktreeStatus }}</span>
+                <span class="insp-link-name mono">{{ entry.relativePath }}</span>
+              </button>
+            </div>
+          </details>
+
+          <details v-if="agents.activeSession" class="insp-section insp-divider-top insp-diag">
+            <summary class="insp-title insp-summary">Diagnostics &amp; Attachments</summary>
+            <div class="insp-diag-body">
+              <AgentDiagnosticsBox />
+            </div>
+          </details>
         </div>
 
         <div v-show="inspectorTab === 'terminal'" class="insp-term-pane">
@@ -2349,21 +2411,47 @@ async function openChangeDiffInSplit(
 .dash-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  padding: 10px 16px;
+  min-height: 40px;
+  padding: 6px 16px;
+  box-sizing: border-box;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+}
+
+.dash-header-switcher {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-subtle);
 }
 
 .chat-sessions-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 16px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.chat-sessions-pills {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   overflow-x: auto;
+}
+
+.session-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -2455,6 +2543,188 @@ async function openChangeDiffInSplit(
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  margin-left: auto;
+}
+
+.provider-picker-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.provider-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 27px;
+  padding: 0 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 190px;
+}
+
+.provider-trigger:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.provider-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.provider-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.provider-caret {
+  display: block;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: transform 120ms ease, color 120ms ease;
+}
+
+.provider-trigger:hover .provider-caret,
+.provider-caret.open {
+  color: var(--text-primary);
+}
+
+.provider-caret.open {
+  transform: rotate(180deg);
+}
+
+.provider-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(260px, 80vw);
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.provider-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.provider-search:focus {
+  border-color: var(--accent);
+}
+
+.provider-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.provider-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.provider-option:hover,
+.provider-option.active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.provider-option-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.provider-option-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-option-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-option-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.provider-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.provider-check {
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.provider-empty {
+  padding: 10px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 .mode-switch {
@@ -2500,11 +2770,11 @@ async function openChangeDiffInSplit(
   min-width: 0;
   min-height: 0;
   width: 100%;
-  max-width: 1080px;
+  max-width: 900px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  padding-bottom: 14px;
+  padding-bottom: 12px;
 }
 
 .events-pane {
@@ -2526,6 +2796,12 @@ async function openChangeDiffInSplit(
   flex-shrink: 0;
   min-width: 0;
   contain: layout style;
+}
+
+.virtual-spacer {
+  flex: 0 0 auto;
+  width: 100%;
+  pointer-events: none;
 }
 
 .welcome-card {
@@ -2631,8 +2907,8 @@ async function openChangeDiffInSplit(
 }
 
 .bubble-text {
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -2659,13 +2935,30 @@ async function openChangeDiffInSplit(
   color: var(--warn);
 }
 
+.context-notice.compact .context-notice-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.context-notice-icon {
+  color: var(--ok);
+  flex-shrink: 0;
+}
+
 .assistant-msg {
   align-self: stretch;
   padding: 4px 2px;
 }
 
 .assistant-text {
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.6;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -2679,6 +2972,108 @@ async function openChangeDiffInSplit(
 
 .md-chat :deep(p:last-child) {
   margin-bottom: 0;
+}
+
+.md-chat :deep(.md-file-link) {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-surface));
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+
+.md-chat :deep(.md-file-link:hover) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border-strong));
+}
+
+.icon-action-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+
+.icon-action-btn.active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.session-menu-wrap {
+  position: relative;
+}
+
+.session-overflow-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 170px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-menu-item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  padding: 6px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.session-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.session-menu-item.danger {
+  color: #f87171;
+}
+
+.session-menu-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--border-subtle);
+}
+
+.rename-inline-form {
+  display: inline-flex;
+  align-items: center;
+}
+
+.rename-inline-input {
+  width: 170px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.export-toast {
+  font-size: 11px;
+  color: var(--ok);
+  padding: 0 4px;
 }
 
 .md-chat :deep(h1),
@@ -2755,6 +3150,38 @@ async function openChangeDiffInSplit(
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
+}
+
+.md-chat :deep(.code-copy-btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  margin-right: -6px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.md-chat :deep(.code-copy-btn:hover) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.md-chat :deep(.code-copy-btn.copied) {
+  color: var(--accent);
+}
+
+.md-chat :deep(.code-copy-btn.failed) {
+  color: var(--warn);
 }
 
 .md-chat :deep(.tok-kw) {
@@ -2957,35 +3384,325 @@ async function openChangeDiffInSplit(
   overflow: hidden;
 }
 
-.tool-group-head {
-  flex: 0 0 auto;
+.tool-group-summary {
+  display: block;
+  list-style: none;
+  cursor: pointer;
+}
+
+.tool-group-summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-group-summary::marker {
+  content: '';
+}
+
+.tool-group-summary:hover {
+  background: var(--bg-hover);
+}
+
+.tool-group-summary-inner {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  padding: 5px 10px;
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+  min-height: 32px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.4;
   min-width: 0;
+  box-sizing: border-box;
 }
 
-.tool-group-head > span:first-child {
-  flex: none;
-}
-
-.tool-group-names {
+.tool-group-main {
   flex: 1;
   min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  font-weight: 400;
-  text-transform: none;
-  letter-spacing: 0;
-  line-height: 1.4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+
+.tool-group-headline {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.tool-group-preview {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tool-group-chevron {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-left: auto;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+}
+
+.tool-group[open] .tool-group-chevron {
+  transform: rotate(90deg);
+}
+
+.tool-group-steps {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.changes-card {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.changes-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.changes-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.changes-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.changes-files-count {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.changes-totals {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.changes-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.changes-row-wrap {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.changes-row-wrap + .changes-row-wrap {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.changes-row-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 10px;
+}
+
+.changes-row-bar:hover {
+  background: var(--bg-hover);
+}
+
+.changes-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.changes-chevron {
+  margin: 0;
+}
+
+.changes-chevron.open {
+  transform: rotate(90deg);
+}
+
+.changes-code-icon {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: color-mix(in srgb, var(--accent) 65%, var(--text-muted));
+}
+
+.changes-file-stack {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.changes-file-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.changes-edit-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.changes-file-dir {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.changes-row-stats {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.diff-stat-add {
+  color: var(--ok);
+}
+
+.diff-stat-del {
+  color: var(--danger);
+}
+
+.changes-open-btn {
+  flex: none;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 3px 7px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.changes-open-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.changes-diff-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.changes-op-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.changes-op-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.changes-op-stats {
+  display: inline-flex;
+  gap: 6px;
+  font-family: var(--font-mono);
+}
+
+.changes-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.changes-footer-link {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.changes-footer-link:hover {
+  color: var(--text-primary);
+}
+
+.changes-footer-review {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+}
+
+.changes-footer-review:hover {
+  text-decoration: underline;
 }
 
 .tool-step {
@@ -3051,6 +3768,10 @@ async function openChangeDiffInSplit(
   border: 1.5px solid var(--border-strong);
   border-top-color: var(--accent);
   animation: tool-spin 0.8s linear infinite;
+}
+
+.tool-status.pending {
+  border: 1.5px solid var(--border-strong);
 }
 
 .tool-main {
@@ -3202,516 +3923,188 @@ async function openChangeDiffInSplit(
   word-break: break-word;
 }
 
-.composer-wrap {
-  position: relative;
-  width: 100%;
-  max-width: 980px;
-  margin: 0 auto 8px;
-  padding: 0 16px;
-  box-sizing: border-box;
-}
-
-.jump-bottom-row {
-  display: flex;
-  justify-content: center;
-  margin-bottom: 8px;
-}
-
-.jump-bottom-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
-}
-
-.jump-bottom-btn:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
-}
-
-.queued-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 6px;
-}
-
-.queued-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 5px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  font-size: 11px;
-}
-
-.queued-badge {
-  flex-shrink: 0;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.queued-text {
-  flex: 1;
-  min-width: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  color: var(--text-primary);
-}
-
-.queued-remove {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 0 4px;
-  font-size: 13px;
-  line-height: 1;
-}
-
-.queued-remove:hover {
-  color: var(--text-primary);
-}
-
-.slash-menu {
-  margin-bottom: 6px;
-  padding: 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  background: var(--bg-elevated);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 240px;
-  overflow-y: auto;
-}
-
-.slash-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  text-align: left;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-primary);
-  padding: 6px 8px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.slash-item:hover,
-.slash-item.active {
-  background: var(--bg-hover);
-}
-
-.slash-cmd {
-  font-family: var(--font-mono);
-  color: var(--accent);
-}
-
-.slash-label {
-  color: var(--text-secondary);
-}
-
-.composer-box {
-  position: relative;
-  padding: 10px 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
-  background: var(--bg-surface);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3);
-}
-
-.composer-box:focus-within {
-  border-color: var(--border-strong);
-  box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.35),
-    0 0 0 1px rgba(173, 255, 47, 0.22);
-}
-
-.composer-textarea {
-  width: 100%;
-  min-height: 24px;
-  max-height: 240px;
-  overflow-y: auto;
-  box-sizing: border-box;
-  resize: none;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 13px;
-  font-family: inherit;
-  line-height: 1.45;
-}
-
-.composer-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.composer-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.composer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  max-width: 100%;
-}
-
-.composer-select {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-family: var(--font-sans);
-  font-weight: 500;
-  padding: 3px 6px;
-  cursor: pointer;
-  outline: none;
-  max-width: 170px;
-}
-
-.composer-select:hover,
-.composer-select:focus {
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-}
-
-.auto-mode-select {
-  color: var(--accent);
-  border-color: var(--accent);
-}
-
-.ai-picker-wrap {
-  position: relative;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.ai-picker-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.ai-picker-trigger > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 190px;
-}
-
-.ai-picker-trigger .caret {
-  flex-shrink: 0;
-  font-size: 9px;
-  color: var(--text-muted);
-}
-
-.ai-picker-menu {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  right: auto;
-  width: min(250px, 82vw);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
-  padding: 6px;
-  z-index: 25;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.ai-picker-search {
-  width: 100%;
-  box-sizing: border-box;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  color: var(--text-primary);
-  font-size: 12px;
-  padding: 5px 8px;
-  outline: none;
-}
-
-.ai-picker-search:focus {
-  border-color: var(--border-strong);
-}
-
-.ai-picker-list {
-  max-height: 190px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.ai-picker-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  background: transparent;
-  border: none;
-  border-radius: 5px;
-  padding: 5px 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  text-align: left;
-}
-
-.ai-picker-item:hover,
-.ai-picker-item.active {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.ai-picker-group {
-  font-size: 10px;
-  color: var(--text-muted);
-}
-
-.ai-picker-empty {
-  padding: 8px;
-  font-size: 11px;
-  color: var(--text-muted);
-  text-align: center;
-}
-
-.account-picker-menu {
-  width: min(290px, 88vw);
-}
-
-.account-menu-head {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 2px 4px;
-}
-
-.account-picker-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.account-select-btn {
-  flex: 1;
-  min-width: 0;
-}
-
-.account-mini-btn {
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-secondary);
-  border-radius: 5px;
-  padding: 3px 6px;
-  font-size: 10px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.account-mini-btn:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
-.account-mini-btn.danger:hover {
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-.account-add-form {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.account-add-form .ai-picker-search {
-  flex: 1;
-  min-width: 0;
-}
-
-.plus-btn {
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-  cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
-}
-
-.attach-btn {
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-  cursor: pointer;
-  font-size: 11px;
-}
-
-.attach-btn:hover {
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-}
-
-.sr-file-input {
-  display: none;
-}
-
-.file-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px 2px 8px;
-  border-radius: 5px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  max-width: 200px;
-}
-
-.file-chip-thumb {
-  width: 18px;
-  height: 18px;
-  border-radius: 3px;
-  object-fit: cover;
-  flex-shrink: 0;
-}
-
-.file-chip-badge {
-  font-size: 9px;
-  font-weight: 600;
-  padding: 1px 3px;
-  border-radius: 3px;
-  background: var(--accent-muted);
-  color: var(--text-primary);
-  flex-shrink: 0;
-}
-
-.composer-box.drop-active {
-  border-color: var(--accent);
-}
-
-.drop-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed var(--accent);
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
-  color: var(--text-primary);
-  font-size: 12px;
-  pointer-events: none;
-}
-
-.attach-notice {
-  font-size: 11px;
-  color: var(--warn);
-  padding: 2px 2px 4px;
-}
-
-.file-chip-open {
-  background: transparent;
-  border: none;
-  padding: 0;
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.file-chip-open:hover {
-  color: var(--text-primary);
-}
-
-.file-chip-remove {
-  background: transparent;
-  border: none;
-  padding: 0 2px;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-  border-radius: 3px;
-}
-
-.file-chip-remove:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
-}
-
-.primary-send {
-  min-width: 28px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 7px;
-  background: var(--accent-muted);
-  border-color: transparent;
-  font-weight: 700;
-}
 
 .inspector-rail {
   width: 310px;
   flex-shrink: 0;
   border-left: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg-sidebar);
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+}
+
+.insp-header {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.insp-header-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.insp-collapse-btn {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.insp-collapse-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.insp-divider-top {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.ctx-hero-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ctx-hero-pct {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--accent);
+}
+
+.ctx-hero-pct.warn {
+  color: var(--warn);
+}
+
+.ctx-hero-pct.danger {
+  color: var(--danger);
+}
+
+.ctx-hero-tokens {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.ctx-bar-wrap {
+  height: 5px;
+  margin-top: 2px;
+}
+
+.ctx-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-top: 6px;
+}
+
+.ctx-metric-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-metric-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ctx-metric-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.insp-section-heading {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.insp-add-btn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.insp-add-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.insp-working-tree {
+  gap: 0;
+}
+
+.insp-wt-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.insp-wt-summary::-webkit-details-marker {
+  display: none;
+}
+
+.insp-wt-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.insp-wt-count.dirty {
+  color: var(--warn);
+}
+
+.insp-wt-chev {
+  transition: transform 0.15s ease;
+}
+
+.insp-working-tree[open] .insp-wt-chev {
+  transform: rotate(90deg);
+}
+
+.insp-wt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.insp-wt-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
 }
 
 .v-resizer {

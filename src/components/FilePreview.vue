@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import type { EditorTab } from '../stores/workspace';
 import { renderMarkdownHtml } from '../utils/markdown';
+import { handleCodeCopyClick } from '../utils/codeCopy';
 
 const props = defineProps<{
   tab: EditorTab;
@@ -116,7 +117,12 @@ const csvTable = computed(() => {
         Source
       </button>
     </div>
-    <div v-if="previewKind === 'markdown'" class="md-body" v-html="markdownHtml" />
+    <div
+      v-if="previewKind === 'markdown'"
+      class="md-body"
+      @click="handleCodeCopyClick"
+      v-html="markdownHtml"
+    />
 
     <div v-else-if="previewKind === 'json' && jsonState" class="json-body">
       <div v-if="jsonState.ok" class="preview-meta">
@@ -235,6 +241,65 @@ const csvTable = computed(() => {
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+.md-body :deep(.code-block) {
+  margin: 10px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.md-body :deep(.code-block pre) {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+}
+
+.md-body :deep(.code-block-head) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.md-body :deep(.code-copy-btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  margin-right: -6px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+
+.md-body :deep(.code-copy-btn:hover) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.md-body :deep(.code-copy-btn.copied) {
+  color: var(--accent);
+}
+
+.md-body :deep(.code-copy-btn.failed) {
+  color: var(--warn);
 }
 
 .md-body :deep(code) {

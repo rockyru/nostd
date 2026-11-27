@@ -111,13 +111,16 @@ async function confirmRename(): Promise<void> {
     </div>
 
     <header class="dash-header">
-      <div>
+      <div class="title-block">
         <h2>{{ profile.name }}</h2>
         <div class="meta-line">
           <span>{{ profile.environment.toUpperCase() }}</span>
           <span>{{ profile.username }}@{{ profile.host }}:{{ profile.port }}</span>
           <span>auth: {{ profile.authMode === 'agent' ? 'ssh-agent' : profile.identityFilePath }}</span>
         </div>
+      </div>
+      <div v-if="$slots['mode-switcher']" class="dash-header-switcher">
+        <slot name="mode-switcher" />
       </div>
       <div class="header-actions">
         <button type="button" class="btn" @click="servers.launchSshTerminal(profile.id)">
@@ -401,11 +404,24 @@ async function confirmRename(): Promise<void> {
 .dash-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
+  min-height: 40px;
+  padding: 6px 16px;
+  box-sizing: border-box;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+}
+
+.dash-header-switcher {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.title-block {
+  min-width: 0;
 }
 
 .dash-header h2 {
@@ -425,6 +441,8 @@ async function confirmRename(): Promise<void> {
 .header-actions {
   display: flex;
   gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .dash-grid {

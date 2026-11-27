@@ -32,7 +32,6 @@ watch(
   () => JSON.stringify(props.questions),
   () => {
     answers.value = props.questions.map((q) => ({
-      // Pre-select the first option on single-select questions for instant ⌘↵ submission
       selected: !q.multiSelect && q.options.length > 0 ? [q.options[0].label] : [],
       other: '',
     }));
@@ -41,8 +40,12 @@ watch(
   { immediate: true },
 );
 
+const isWizard = computed(() => props.questions.length > 1);
+const isFirstStep = computed(() => activeIdx.value === 0);
+const isLastStep = computed(() => activeIdx.value >= props.questions.length - 1);
 const active = computed(() => props.questions[activeIdx.value]);
 const activeAnswer = computed(() => answers.value[activeIdx.value]);
+const activeAnswered = computed(() => answerIsComplete(activeAnswer.value));
 const allAnswered = computed(() => answers.value.every((a) => answerIsComplete(a)));
 const locked = computed(() => props.answered || submitted.value || !!props.disabled);
 
@@ -58,8 +61,6 @@ function toggle(label: string): void {
   }
   a.selected = [label];
   a.other = '';
-  const next = answers.value.findIndex((x, i) => i > activeIdx.value && !answerIsComplete(x));
-  if (next !== -1) activeIdx.value = next;
 }
 
 function selectOther(): void {
@@ -76,6 +77,25 @@ function onOtherInput(): void {
   if (a && !active.value?.multiSelect && a.other.trim()) {
     a.selected = [];
   }
+}
+
+function goPrev(): void {
+  if (locked.value || isFirstStep.value) return;
+  activeIdx.value -= 1;
+}
+
+function goNext(): void {
+  if (locked.value || isLastStep.value || !activeAnswered.value) return;
+  activeIdx.value += 1;
+}
+
+function primaryAction(): void {
+  if (locked.value) return;
+  if (!isLastStep.value) {
+    goNext();
+    return;
+  }
+  submit();
 }
 
 function submit(): void {
@@ -98,21 +118,26 @@ function submit(): void {
 
 function onSkip(): void {
   if (locked.value) return;
+  if (!isLastStep.value) {
+    activeIdx.value += 1;
+    return;
+  }
   submitted.value = true;
   emit('skip');
 }
 
-function tabLabel(q: AgentQuestion, idx: number): string {
-  return q.header ?? `Question ${idx + 1}`;
-}
-
 function onKeydown(ev: KeyboardEvent): void {
-  if (locked.value || !allAnswered.value) return;
+  if (locked.value) return;
   if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
     const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
     if (activeTag === 'TEXTAREA') return;
-    ev.preventDefault();
-    submit();
+    if (!isLastStep.value && activeAnswered.value) {
+      ev.preventDefault();
+      goNext();
+    } else if (isLastStep.value && allAnswered.value) {
+      ev.preventDefault();
+      submit();
+    }
   }
 }
 
@@ -126,22 +151,25 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="q-panel" :class="{ locked }" role="region" aria-label="Question panel">
+  <div class="q-panel" :class="{ locked }" role="region" aria-label="Question wizard">
     <div class="q-header-band">
-      <div v-if="questions.length > 1" class="q-tabs" role="tablist">
-        <button
-          v-for="(q, idx) in questions"
-          :key="idx"
-          type="button"
-          role="tab"
-          class="q-tab"
-          :class="{ active: idx === activeIdx, done: answerIsComplete(answers[idx]) }"
-          :aria-selected="idx === activeIdx"
-          @click="activeIdx = idx"
-        >
-          <span class="q-tab-check">{{ answerIsComplete(answers[idx]) ? '✓' : '○' }}</span>
-          {{ tabLabel(q, idx) }}
-        </button>
+      <div v-if="isWizard" class="q-wizard-meta">
+        <span class="q-step-label">
+          Step {{ activeIdx + 1 }} of {{ questions.length }}
+          <template v-if="active?.header"> · {{ active.header }}</template>
+        </span>
+        <div class="q-step-dots" aria-hidden="true">
+          <button
+            v-for="(_, idx) in questions"
+            :key="idx"
+            type="button"
+            class="q-step-dot"
+            :class="{ active: idx === activeIdx, done: answerIsComplete(answers[idx]) }"
+            :disabled="locked"
+            :title="`Go to question ${idx + 1}`"
+            @click="activeIdx = idx"
+          />
+        </div>
       </div>
       <div v-if="active" class="q-title">{{ active.question }}</div>
       <div v-if="active?.multiSelect" class="q-subtitle">Select all that apply</div>
@@ -163,7 +191,13 @@ onBeforeUnmount(() => {
         :disabled="locked"
         @click="toggle(opt.label)"
       >
-        <span class="q-radio" :class="{ checkbox: active.multiSelect, checked: activeAnswer.selected.includes(opt.label) }" />
+        <span
+          class="q-radio"
+          :class="{
+            checkbox: active.multiSelect,
+            checked: activeAnswer.selected.includes(opt.label),
+          }"
+        />
         <span class="q-row-body">
           <span class="q-row-label">{{ opt.label }}</span>
           <span v-if="opt.description" class="q-row-desc">{{ opt.description }}</span>
@@ -190,27 +224,32 @@ onBeforeUnmount(() => {
           placeholder="Other"
           :disabled="locked"
           @input="onOtherInput"
-          @keydown.enter.prevent="submit"
+          @keydown.enter.prevent="primaryAction"
         />
       </div>
     </div>
 
     <div v-if="!locked" class="q-footer">
-      <span v-if="questions.length > 1" class="q-progress">
-        {{ answers.filter((a) => answerIsComplete(a)).length }} / {{ questions.length }}
-      </span>
+      <button
+        v-if="isWizard && !isFirstStep"
+        type="button"
+        class="q-back-btn"
+        @click="goPrev"
+      >
+        ← Back
+      </button>
       <div class="q-footer-spacer" />
       <button v-if="allowSkip !== false" type="button" class="q-skip-btn" @click="onSkip">
-        Skip
+        {{ isLastStep ? 'Skip' : 'Skip step' }}
       </button>
       <button
         type="button"
         class="q-submit-btn"
-        :disabled="!allAnswered"
-        title="Submit (⌘↵)"
-        @click="submit"
+        :disabled="isLastStep ? !allAnswered : !activeAnswered"
+        :title="isLastStep ? 'Submit (⌘↵)' : 'Next question (⌘↵)'"
+        @click="primaryAction"
       >
-        <span>Submit</span>
+        <span>{{ isLastStep ? 'Submit' : 'Next' }}</span>
         <span class="q-keys" aria-hidden="true">
           <kbd>⌘</kbd><kbd>↵</kbd>
         </span>
@@ -245,29 +284,45 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.q-tabs {
+.q-wizard-meta {
   display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-.q-tab {
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-secondary);
-  border-radius: 6px;
-  padding: 2px 8px;
+.q-step-label {
   font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.q-step-dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.q-step-dot {
+  width: 18px;
+  height: 4px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  background: var(--border-strong);
   cursor: pointer;
+  transition: background-color 120ms ease, width 120ms ease;
 }
 
-.q-tab.active {
-  border-color: var(--text-primary);
-  color: var(--text-primary);
+.q-step-dot.done {
+  background: rgba(59, 130, 246, 0.55);
 }
 
-.q-tab.done .q-tab-check {
-  color: var(--ok);
+.q-step-dot.active {
+  width: 26px;
+  background: #3b82f6;
 }
 
 .q-title {
@@ -405,11 +460,7 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
-.q-progress {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
+.q-back-btn,
 .q-skip-btn {
   border: 1px solid var(--border-strong);
   border-radius: 8px;
@@ -421,6 +472,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.q-back-btn:hover,
 .q-skip-btn:hover {
   filter: brightness(1.1);
 }
