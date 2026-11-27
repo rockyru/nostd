@@ -2,6 +2,7 @@ import { computed, ref, shallowRef } from 'vue';
 import { defineStore } from 'pinia';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { DEFAULT_STREAM_BATCH_MS, StreamBatcher } from '../utils/streamBatcher';
+import { isBusyState } from '../utils/sessionStatus';
 import {
   agentBuildDiagnosticPrompt,
   agentCloseSession,
@@ -50,6 +51,38 @@ export interface ProviderTerminalLaunchRequest {
 
 const ACTIVE_PROFILE_STORAGE_KEY = 'nostd:activeAgentProfiles:v1';
 const SESSION_TITLES_STORAGE_KEY = 'nostd:sessionTitles:v1';
+const PINNED_SESSIONS_STORAGE_KEY = 'nostd:pinnedSessions:v1';
+const ISOLATE_SESSIONS_STORAGE_KEY = 'nostd:isolateAgentSessions:v1';
+
+function loadStoredIsolatePref(): boolean {
+  try {
+    return localStorage.getItem(ISOLATE_SESSIONS_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function loadStoredPinnedSessions(): string[] {
+  try {
+    const raw = localStorage.getItem(PINNED_SESSIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return parsed.filter((v): v is string => typeof v === 'string' && v.length > 0);
+    }
+  } catch {
+    // Non-fatal in headless tests
+  }
+  return [];
+}
+
+function saveStoredPinnedSessions(ids: string[]): void {
+  try {
+    localStorage.setItem(PINNED_SESSIONS_STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // Non-fatal in headless tests
+  }
+}
 
 function loadStoredSessionTitles(): Record<string, string> {
   try {
@@ -164,6 +197,48 @@ export const useAgentsStore = defineStore('agents', () => {
   const sessionTitles = ref<Record<string, string>>(loadStoredSessionTitles());
   /** Subscription profile each live session was started with (null = default). */
   const sessionProfiles = new Map<string, string | null>();
+  /** Sessions shown as tabs above the conversation (sidebar lists all sessions). */
+  const pinnedSessionIds = ref<string[]>(loadStoredPinnedSessions());
+  /** Sessions whose turn finished while the user wasn't viewing them. */
+  const finishedUnseenIds = ref<string[]>([]);
+  /** When the in-flight prompt for a session started (ms epoch). */
+  const promptStartedAt = ref<Record<string, number>>({});
+  /** Start new sessions in their own git worktree + branch. */
+  const isolateNewSessions = ref<boolean>(loadStoredIsolatePref());
+
+  function setIsolateNewSessions(value: boolean): void {
+    isolateNewSessions.value = value;
+    try {
+      localStorage.setItem(ISOLATE_SESSIONS_STORAGE_KEY, value ? '1' : '0');
+    } catch {
+      // Non-fatal in headless tests
+    }
+  }
+
+  function isSessionPinned(sessionId: string): boolean {
+    return pinnedSessionIds.value.includes(sessionId);
+  }
+
+  function togglePinSession(sessionId: string): void {
+    pinnedSessionIds.value = isSessionPinned(sessionId)
+      ? pinnedSessionIds.value.filter((id) => id !== sessionId)
+      : [...pinnedSessionIds.value, sessionId];
+    saveStoredPinnedSessions(pinnedSessionIds.value);
+  }
+
+  function isFinishedUnseen(sessionId: string): boolean {
+    return finishedUnseenIds.value.includes(sessionId);
+  }
+
+  function markSessionSeen(sessionId: string): void {
+    if (isFinishedUnseen(sessionId)) {
+      finishedUnseenIds.value = finishedUnseenIds.value.filter((id) => id !== sessionId);
+    }
+  }
+
+  function isViewingSession(sessionId: string): boolean {
+    return showDashboard.value && activeSessionId.value === sessionId;
+  }
 
   function getSessionTitle(sessionId: string): string | null {
     const custom = sessionTitles.value[sessionId];
@@ -339,6 +414,16 @@ export const useAgentsStore = defineStore('agents', () => {
 
   function upsertSessionSummary(summary: AgentSessionSummary): void {
     const idx = sessions.value.findIndex((s) => s.id === summary.id);
+    const prev = idx === -1 ? null : sessions.value[idx];
+    if (
+      prev &&
+      isBusyState(prev.state) &&
+      summary.state === 'ready' &&
+      !isViewingSession(summary.id) &&
+      !isFinishedUnseen(summary.id)
+    ) {
+      finishedUnseenIds.value = [...finishedUnseenIds.value, summary.id];
+    }
     if (idx === -1) {
       sessions.value = [summary, ...sessions.value];
     } else {
@@ -371,6 +456,7 @@ export const useAgentsStore = defineStore('agents', () => {
       let summary = await agentStartAcpSession(
         provider,
         profileId !== 'default' ? profileId : null,
+        isolateNewSessions.value,
       );
       if (approvalMode.value === 'auto') {
         try {
@@ -645,6 +731,7 @@ export const useAgentsStore = defineStore('agents', () => {
     let nextText: string | null = cleanPrompt;
     let nextAttachments: PromptAttachment[] = attachments;
     loading.value = true;
+    promptStartedAt.value = { ...promptStartedAt.value, [sid]: Date.now() };
 
     try {
       while (nextText && activeSessionId.value === sid) {
@@ -695,12 +782,19 @@ export const useAgentsStore = defineStore('agents', () => {
           queuedPrompts.value = queuedPrompts.value.filter((q) => q.id !== nextItem.id);
           nextText = nextItem.text;
           nextAttachments = nextItem.attachments;
+          promptStartedAt.value = { ...promptStartedAt.value, [sid]: Date.now() };
         } else {
           nextText = null;
         }
       }
     } finally {
       loading.value = false;
+      const nextStarts = { ...promptStartedAt.value };
+      delete nextStarts[sid];
+      promptStartedAt.value = nextStarts;
+      if (!isViewingSession(sid) && !isFinishedUnseen(sid)) {
+        finishedUnseenIds.value = [...finishedUnseenIds.value, sid];
+      }
     }
   }
 
@@ -734,6 +828,7 @@ export const useAgentsStore = defineStore('agents', () => {
       // The saved copy stays resumable from "Saved conversations".
       sessionProfiles.delete(sessionId);
       sessions.value = sessions.value.filter((s) => s.id !== sessionId);
+      markSessionSeen(sessionId);
       pendingPermissions.value = pendingPermissions.value.filter((p) => p.sessionId !== sessionId);
       userPrompts.value = userPrompts.value.filter((u) => u.sessionId !== sessionId);
       queuedPrompts.value = queuedPrompts.value.filter((q) => q.sessionId !== sessionId);
@@ -756,6 +851,7 @@ export const useAgentsStore = defineStore('agents', () => {
     activeSessionId.value = sessionId;
     lastDetailFingerprint = '';
     showDashboard.value = true;
+    markSessionSeen(sessionId);
     void refreshActiveSession(true);
   }
 
@@ -771,17 +867,14 @@ export const useAgentsStore = defineStore('agents', () => {
     showDashboard.value = true;
   }
 
+  /**
+   * Picks the provider for the next chat. Switching between existing sessions
+   * lives in the sidebar (and pinned tabs), so this never jumps to another session.
+   */
   function selectChatProvider(provider: AgentProviderId): void {
     preferredProvider.value = provider;
     if (activeSession.value?.provider === provider) return;
-    const existing = [...sessions.value]
-      .reverse()
-      .find((s) => s.provider === provider && s.state !== 'closed');
-    if (existing) {
-      openSession(existing.id);
-    } else {
-      startNewChat();
-    }
+    startNewChat();
   }
 
   async function setSessionModel(sessionId: string, modelId: string): Promise<void> {
@@ -875,6 +968,15 @@ export const useAgentsStore = defineStore('agents', () => {
     sessions,
     activeSessionId,
     activeSession,
+    pinnedSessionIds,
+    isSessionPinned,
+    togglePinSession,
+    finishedUnseenIds,
+    isFinishedUnseen,
+    markSessionSeen,
+    promptStartedAt,
+    isolateNewSessions,
+    setIsolateNewSessions,
     activeDetail,
     pendingPermissions,
     pendingProviderTerminal,

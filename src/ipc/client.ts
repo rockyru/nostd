@@ -9,6 +9,7 @@ import type {
   AgentProviderId,
   AgentSessionDetail,
   AgentSessionSummary,
+  AgentSessionEnvironment,
   AppErrorPayload,
   AppSettings,
   DeploymentRecord,
@@ -490,11 +491,17 @@ export async function agentDeleteProfile(
 export async function agentStartAcpSession(
   provider: AgentProviderId,
   profileId?: string | null,
+  isolate = false,
 ): Promise<AgentSessionSummary> {
   return invoke<AgentSessionSummary>('agent_start_acp_session', {
     provider,
     profileId: profileId ?? null,
+    isolate,
   });
+}
+
+export async function agentSessionEnvironment(sessionId: string): Promise<AgentSessionEnvironment> {
+  return invoke<AgentSessionEnvironment>('agent_session_environment', { sessionId });
 }
 
 export async function agentSendPrompt(

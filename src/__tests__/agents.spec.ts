@@ -389,7 +389,7 @@ describe('agents store', () => {
     });
 
     await store.startAcpSession('claude-terminal');
-    expect(ipcClient.agentStartAcpSession).toHaveBeenCalledWith('claude-terminal', 'work-max-1234');
+    expect(ipcClient.agentStartAcpSession).toHaveBeenCalledWith('claude-terminal', 'work-max-1234', false);
   });
 
   it('switches approval mode between ask and auto and clears pending approvals on auto', async () => {

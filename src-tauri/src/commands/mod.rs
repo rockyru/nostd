@@ -797,8 +797,18 @@ pub async fn agent_start_acp_session(
     state: State<'_, AppState>,
     provider: Provider,
     profile_id: Option<String>,
+    isolate: Option<bool>,
 ) -> Result<AgentSessionSummary, AppError> {
-    let cwd = state.workspace.current_root()?;
+    let root = state.workspace.current_root()?;
+    let cwd = if isolate.unwrap_or(false) {
+        // Each isolated session gets its own worktree + branch so concurrent
+        // agents never write into the main working tree or each other's.
+        let short = uuid::Uuid::new_v4().simple().to_string();
+        let wt = git::create_agent_session_worktree(&root, &short[..8])?;
+        std::path::PathBuf::from(wt.path)
+    } else {
+        root
+    };
     let agents = Arc::clone(&state.agents);
     let app_perm = app.clone();
     let app_state = app;
@@ -897,6 +907,49 @@ pub struct ResumedConversation {
     pub prompts: serde_json::Value,
 }
 
+/// Where an agent session runs and what it has changed, so concurrent
+/// sessions' edits can be told apart.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionEnvironment {
+    pub session_id: String,
+    pub workspace_root: String,
+    pub workdir: String,
+    /// True when the session runs in its own linked git worktree.
+    pub isolated: bool,
+    pub is_repo: bool,
+    pub branch: Option<String>,
+    pub changed_files: usize,
+    pub host: String,
+}
+
+#[tauri::command]
+pub async fn agent_session_environment(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<AgentSessionEnvironment, AppError> {
+    let root = state.workspace.current_root()?;
+    let workdir = state.agents.session_workdir(&session_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let workdir_path = PathBuf::from(&workdir);
+        let isolated = workdir_path != root
+            && git::registered_linked_worktree(&root, &workdir_path)?.is_some();
+        let status = git::git_status(&workdir_path)?;
+        Ok(AgentSessionEnvironment {
+            session_id,
+            workspace_root: root.to_string_lossy().to_string(),
+            workdir,
+            isolated,
+            is_repo: status.is_repo,
+            branch: status.branch,
+            changed_files: status.entries.len(),
+            host: "local".to_string(),
+        })
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Session environment task failed: {e}")))?
+}
+
 fn workspace_key(state: &AppState) -> Result<String, AppError> {
     Ok(state
         .workspace
@@ -953,6 +1006,7 @@ pub fn agent_save_conversation(
             title: &title,
             events_json: &events_json,
             prompts_json: &prompts_json,
+            workdir: (snapshot.workdir != workspace_path).then_some(snapshot.workdir.as_str()),
         })?;
     Ok(true)
 }
@@ -1000,6 +1054,15 @@ pub async fn agent_resume_conversation(
         .map_err(|e| AppError::StorageError(format!("Corrupt saved transcript: {e}")))?;
     let prompts: serde_json::Value = serde_json::from_str(&record.prompts_json)
         .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
+    // Resume inside the session's isolated worktree only if it is still a
+    // registered worktree of this repository; otherwise use the workspace root.
+    let cwd = match record.workdir.as_deref() {
+        Some(wd) => match git::registered_linked_worktree(&cwd, std::path::Path::new(wd))? {
+            Some(wt) => std::path::PathBuf::from(wt.path),
+            None => cwd,
+        },
+        None => cwd,
+    };
 
     let agents = Arc::clone(&state.agents);
     let app_perm = app.clone();

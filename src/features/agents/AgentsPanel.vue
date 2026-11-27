@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue';
-import type { AgentSessionState, ProviderDescriptor } from '../../ipc/types';
+import type { AgentSessionSummary, ProviderDescriptor } from '../../ipc/types';
+import { resolveSessionStatus, type SessionStatus } from '../../utils/sessionStatus';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 
@@ -35,22 +36,23 @@ function providerLabel(provider: string): string {
   return provider;
 }
 
-function sessionStateLabel(state: AgentSessionState, isActive: boolean): string {
-  if (isActive && agents.loading) return 'Running';
-  if (state === 'running') return 'Running';
-  if (state === 'awaiting-approval') return 'Awaiting approval';
-  if (state === 'auth-required') return 'Sign-in required';
-  if (state === 'failed') return 'Failed';
-  if (state === 'starting') return 'Starting';
-  if (state === 'closed') return 'Completed';
-  return 'Ready';
+/** Branch/tree label for a session row; isolated sessions show their worktree. */
+function sessionTreeLabel(s: AgentSessionSummary): string {
+  const root = workspace.workspace?.canonicalPath;
+  if (s.workdir && root && s.workdir !== root) {
+    const dir = s.workdir.split(/[\\/]/).filter(Boolean).pop() ?? s.workdir;
+    return `worktree / ${dir}`;
+  }
+  return workspaceBranchLabel.value;
 }
 
-function sessionDotClass(state: AgentSessionState, isActive: boolean): string {
-  if ((isActive && agents.loading) || state === 'running' || state === 'ready') return 'live';
-  if (state === 'awaiting-approval' || state === 'auth-required') return 'warn';
-  if (state === 'failed') return 'danger';
-  return 'idle';
+function sessionStatus(s: AgentSessionSummary): SessionStatus {
+  return resolveSessionStatus({
+    state: s.state,
+    promptInFlight: s.id === agents.activeSessionId && agents.loading,
+    hasPendingPermission: agents.pendingPermissions.some((p) => p.sessionId === s.id),
+    finishedUnseen: agents.isFinishedUnseen(s.id),
+  });
 }
 
 function displaySessionTitle(sessionId: string, provider: string, idx: number): string {
@@ -173,10 +175,32 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
             </span>
             <span class="session-row-end">
               <span
-                class="status-dot"
-                :class="sessionDotClass(s.state, s.id === agents.activeSessionId)"
-                :title="sessionStateLabel(s.state, s.id === agents.activeSessionId)"
+                class="agent-status-dot"
+                :class="`is-${sessionStatus(s).kind}`"
+                role="img"
+                :aria-label="sessionStatus(s).label"
+                :title="`${sessionStatus(s).label} · ${sessionStatus(s).detail}`"
               />
+              <button
+                type="button"
+                class="row-pin-btn"
+                :class="{ pinned: agents.isSessionPinned(s.id) }"
+                :title="agents.isSessionPinned(s.id) ? 'Unpin tab' : 'Pin as tab'"
+                :aria-label="agents.isSessionPinned(s.id) ? 'Unpin tab' : 'Pin as tab'"
+                :aria-pressed="agents.isSessionPinned(s.id)"
+                @click.stop="agents.togglePinSession(s.id)"
+              >
+                <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                  <path
+                    d="M6 2.5h4l-.5 4 2 2v1H4.5v-1l2-2zM8 9.5v4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linejoin="round"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </button>
               <button
                 type="button"
                 class="row-close-btn"
@@ -189,14 +213,17 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
             </span>
           </div>
           <div class="session-meta">
-            {{ providerLabel(s.provider) }} · {{ sessionStateLabel(s.state, s.id === agents.activeSessionId) }}
+            {{ providerLabel(s.provider) }} ·
+            <span class="session-state" :class="`is-${sessionStatus(s).kind}`">{{
+              sessionStatus(s).label
+            }}</span>
           </div>
           <div
-            v-if="s.id === agents.activeSessionId && workspaceBranchLabel"
+            v-if="s.id === agents.activeSessionId && sessionTreeLabel(s)"
             class="session-branch"
-            :title="workspaceBranchLabel"
+            :title="s.workdir ?? sessionTreeLabel(s)"
           >
-            {{ workspaceBranchLabel }}
+            {{ sessionTreeLabel(s) }}
           </div>
         </div>
       </div>
@@ -434,23 +461,48 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   gap: 4px;
 }
 
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-muted);
+.session-state.is-running {
+  color: var(--status-running);
 }
 
-.status-dot.live {
-  background: var(--accent);
+.session-state.is-awaiting {
+  color: var(--status-awaiting);
 }
 
-.status-dot.warn {
-  background: var(--warn);
+.session-state.is-completed {
+  color: var(--status-completed);
 }
 
-.status-dot.danger {
-  background: var(--danger);
+.session-state.is-failed {
+  color: var(--status-failed);
+}
+
+.row-pin-btn {
+  display: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.row-pin-btn.pinned {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.session-row:hover .row-pin-btn {
+  display: grid;
+  place-items: center;
+}
+
+.row-pin-btn:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary);
 }
 
 .row-close-btn {
@@ -473,7 +525,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   place-items: center;
 }
 
-.session-row:hover .status-dot {
+.session-row:hover .agent-status-dot {
   display: none;
 }
 

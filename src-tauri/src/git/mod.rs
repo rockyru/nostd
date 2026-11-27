@@ -355,6 +355,39 @@ pub fn git_worktree_create(
         .ok_or_else(|| AppError::GitError("Created worktree not found in git worktree list".into()))
 }
 
+/// Creates an isolated worktree for an agent session on a fresh
+/// `nostd/agent-<id>` branch based on the current HEAD.
+pub fn create_agent_session_worktree(
+    root: &Path,
+    short_id: &str,
+) -> Result<GitWorktreeInfo, AppError> {
+    let clean: String = short_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if clean.is_empty() {
+        return Err(AppError::GitError("Invalid agent session id".into()));
+    }
+    git_worktree_create(root, &format!("nostd/agent-{clean}"), true, None)
+}
+
+/// Returns the registered, non-main worktree of `root` at `workdir`, if any.
+/// Used to verify a saved session's worktree before resuming in it.
+pub fn registered_linked_worktree(
+    root: &Path,
+    workdir: &Path,
+) -> Result<Option<GitWorktreeInfo>, AppError> {
+    let Ok(canon) = fs::canonicalize(workdir) else {
+        return Ok(None);
+    };
+    let canon_str = canon.to_string_lossy().to_string();
+    Ok(git_worktrees(root)?
+        .into_iter()
+        .find(|w| !w.is_main && w.path == canon_str))
+}
+
 pub fn git_worktree_remove(root: &Path, worktree_path: &str) -> Result<(), AppError> {
     if !is_inside_work_tree(root)? {
         return Err(AppError::GitError(
@@ -766,6 +799,51 @@ mod tests {
         assert!(!summary.is_repo);
         assert!(git_branches(dir.path()).expect("branches").is_empty());
         assert!(git_worktrees(dir.path()).expect("worktrees").is_empty());
+    }
+
+    #[test]
+    fn agent_session_worktree_is_isolated_and_resolvable() {
+        let container = tempdir().expect("container");
+        let repo = container.path().join("agent-repo");
+        fs::create_dir_all(&repo).expect("create repo dir");
+        git_cmd(&repo, &["init", "-b", "main"]);
+        fs::write(repo.join("README.md"), "hello\n").expect("write README");
+        git_cmd(&repo, &["add", "README.md"]);
+        git_cmd(&repo, &["commit", "-m", "initial commit"]);
+
+        assert!(create_agent_session_worktree(&repo, "--/..").is_err());
+
+        let wt = create_agent_session_worktree(&repo, "AbC12345").expect("agent worktree");
+        assert_eq!(wt.branch.as_deref(), Some("nostd/agent-abc12345"));
+        assert!(!wt.is_main);
+
+        // Edits in the session worktree never show up in the main working tree.
+        fs::write(Path::new(&wt.path).join("agent.txt"), "agent edit\n").expect("agent edit");
+        assert_eq!(
+            git_status(Path::new(&wt.path))
+                .expect("wt status")
+                .entries
+                .len(),
+            1
+        );
+        assert!(!git_status(&repo).expect("main status").dirty);
+
+        let found = registered_linked_worktree(&repo, Path::new(&wt.path))
+            .expect("lookup")
+            .expect("registered");
+        assert_eq!(found.path, wt.path);
+        // The main tree and unrelated paths are never treated as session worktrees.
+        assert!(registered_linked_worktree(&repo, &repo)
+            .expect("main")
+            .is_none());
+        assert!(registered_linked_worktree(&repo, container.path())
+            .expect("unrelated")
+            .is_none());
+        assert!(
+            registered_linked_worktree(&repo, &container.path().join("missing"))
+                .expect("missing")
+                .is_none()
+        );
     }
 
     #[test]

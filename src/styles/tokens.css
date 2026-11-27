@@ -20,6 +20,12 @@
   --warn: #e5b567;
   --danger: #ba1a1a;
   --ok: #22c55e;
+  /* Agent session status colours: each state is distinct at a glance. */
+  --status-running: #b5fa48;
+  --status-ready: #7a7a7a;
+  --status-awaiting: #e5b567;
+  --status-completed: #6fbf8a;
+  --status-failed: #e06c6c;
   --code-kw: #c792ea;
   --code-str: #b5fa48;
   --code-num: #f78c6c;
@@ -52,6 +58,11 @@
   --warn: #d97706;
   --danger: #dc2626;
   --ok: #16a34a;
+  --status-running: #65a30d;
+  --status-ready: #9ca3af;
+  --status-awaiting: #d97706;
+  --status-completed: #0f766e;
+  --status-failed: #dc2626;
   /* Darker syntax colors so code stays readable on light backgrounds. */
   --code-kw: #7c3aed;
   --code-str: #3f6212;
@@ -97,4 +108,55 @@ select {
   background-position: right 7px center !important;
   background-size: 12px 12px !important;
   padding-right: 24px !important;
+}
+
+/* Agent session status indicator (sidebar rows and pinned tabs). */
+.agent-status-dot {
+  flex: none;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-ready);
+}
+
+.agent-status-dot.is-running {
+  background: var(--status-running);
+  box-shadow: 0 0 0 0 var(--status-running);
+  animation: status-pulse 1.6s ease-out infinite;
+}
+
+.agent-status-dot.is-starting {
+  background: transparent;
+  border: 1.5px solid var(--status-running);
+}
+
+.agent-status-dot.is-awaiting {
+  background: var(--status-awaiting);
+}
+
+.agent-status-dot.is-completed {
+  background: var(--status-completed);
+}
+
+.agent-status-dot.is-failed {
+  background: var(--status-failed);
+}
+
+@keyframes status-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-running) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 5px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-status-dot.is-running {
+    animation: none;
+  }
 }

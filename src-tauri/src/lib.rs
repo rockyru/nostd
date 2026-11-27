@@ -116,6 +116,7 @@ pub fn run() {
             commands::agent_create_profile,
             commands::agent_delete_profile,
             commands::agent_start_acp_session,
+            commands::agent_session_environment,
             commands::agent_send_prompt,
             commands::agent_respond_permission,
             commands::agent_set_approval_mode,
