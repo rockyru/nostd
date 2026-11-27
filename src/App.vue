@@ -289,7 +289,7 @@ const topbarAgentStatus = computed(() => {
   const statuses = live.map((sess) =>
     resolveSessionStatus({
       state: sess.state,
-      promptInFlight: sess.id === agentsStore.activeSessionId && agentsStore.loading,
+      promptInFlight: agentsStore.isTurnRunning(sess.id),
       hasPendingPermission: agentsStore.pendingPermissions.some((p) => p.sessionId === sess.id),
       finishedUnseen: agentsStore.isFinishedUnseen(sess.id),
     }),

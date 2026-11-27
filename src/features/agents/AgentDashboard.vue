@@ -886,8 +886,9 @@ let telemetryTimer: ReturnType<typeof setInterval> | null = null;
 let telemetryFallbackStart: number | null = null;
 
 watch(
-  () => agents.loading,
-  (loading, prevLoading) => {
+  () => [agents.loading, agents.activeSessionId] as const,
+  ([loading, sid], prev) => {
+    const [prevLoading, prevSid] = prev ?? [false, null];
     if (loading) {
       telemetryNow.value = Date.now();
       telemetryFallbackStart = Date.now();
@@ -897,8 +898,9 @@ watch(
         }, 1000);
       }
     } else {
-      const sid = agents.activeSessionId;
-      if (prevLoading && sid) {
+      // Record the turn time only when that session's turn ended, not when
+      // the user switched away from a running session.
+      if (prevLoading && sid && sid === prevSid) {
         const startedAt = agents.promptStartedAt[sid] || telemetryFallbackStart;
         if (startedAt) {
           lastTurnElapsedBySession.value = {
@@ -1331,7 +1333,7 @@ const tabSessions = computed(() =>
       pinned: agents.isSessionPinned(session.id),
       status: resolveSessionStatus({
         state: session.state,
-        promptInFlight: session.id === agents.activeSessionId && agents.loading,
+        promptInFlight: agents.isTurnRunning(session.id),
         hasPendingPermission: agents.pendingPermissions.some((p) => p.sessionId === session.id),
         finishedUnseen: agents.isFinishedUnseen(session.id),
       }),
