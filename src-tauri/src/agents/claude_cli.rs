@@ -36,6 +36,7 @@ pub struct ClaudeCliClient {
     stderr_buffer: Arc<Mutex<BoundedStderrBuffer>>,
     active_child: Arc<Mutex<Option<ActiveProcess>>>,
     closed: Arc<AtomicBool>,
+    cancel_requested: AtomicBool,
 }
 
 struct ActiveProcess {
@@ -72,6 +73,7 @@ impl ClaudeCliClient {
             ))),
             active_child: Arc::new(Mutex::new(None)),
             closed: Arc::new(AtomicBool::new(false)),
+            cancel_requested: AtomicBool::new(false),
         })
     }
 
@@ -140,6 +142,7 @@ impl ClaudeCliClient {
             *guard
         };
 
+        self.cancel_requested.store(false, Ordering::SeqCst);
         let perm_flag = match approval_mode {
             ApprovalMode::Ask => "acceptEdits",
             ApprovalMode::Auto => "bypassPermissions",
@@ -436,6 +439,10 @@ impl ClaudeCliClient {
         });
 
         let exit_status = loop {
+            // A stop that arrived before the process was registered.
+            if self.cancel_requested.load(Ordering::SeqCst) {
+                self.terminate_active_child();
+            }
             if self.closed.load(Ordering::SeqCst) {
                 self.terminate_active_child();
                 let _ = stdout_handle.join();
@@ -479,6 +486,17 @@ impl ClaudeCliClient {
         let _ = stdout_handle.join();
         let _ = stderr_handle.join();
 
+        if self.cancel_requested.swap(false, Ordering::SeqCst) {
+            // Claude saves the conversation once it starts answering; resume it
+            // next turn when any output arrived, otherwise reuse the fresh id.
+            if last_activity_ms.load(Ordering::SeqCst) > 0 {
+                if let Ok(mut guard) = self.has_started_turn.lock() {
+                    *guard = true;
+                }
+            }
+            return Ok(json!({ "stopReason": "cancelled" }));
+        }
+
         if let Some(err_msg) = auth_error.lock().ok().and_then(|g| g.clone()) {
             return Err(AppError::AgentError(err_msg));
         }
@@ -505,6 +523,25 @@ impl ClaudeCliClient {
             .and_then(|g| g.clone())
             .unwrap_or_else(|| json!({ "status": "completed" }));
         Ok(result)
+    }
+
+    /// Appends a client-side marker event (e.g. "stopped by you").
+    pub fn push_local_event(&self, method: &str, payload: Value) {
+        push_coalesced_event(
+            &self.events,
+            &self.next_seq,
+            u64::MAX,
+            method,
+            payload,
+            MAX_EVENTS,
+        );
+    }
+
+    /// Stops the running turn by terminating the `claude` process group.
+    /// `prompt` then returns `stopReason: "cancelled"`.
+    pub fn cancel(&self) {
+        self.cancel_requested.store(true, Ordering::SeqCst);
+        self.terminate_active_child();
     }
 
     pub fn shutdown(&self) {
@@ -757,6 +794,41 @@ fn normalize_claude_event(val: &Value, streamed_msg_ids: &mut HashSet<String>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_stops_a_running_turn_and_keeps_the_session_resumable() {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .join("fixtures/fake-agents/fake_claude_slow.sh");
+        let cwd = script.parent().unwrap().to_path_buf();
+        let client = Arc::new(ClaudeCliClient::new(&script, &cwd).expect("client"));
+        let runner = Arc::clone(&client);
+        let started = Instant::now();
+        let handle = thread::spawn(move || {
+            runner.prompt(
+                "hi",
+                &[],
+                None,
+                None,
+                ApprovalMode::Ask,
+                Duration::from_secs(60),
+            )
+        });
+        thread::sleep(Duration::from_millis(400));
+        client.cancel();
+        let res = handle
+            .join()
+            .expect("join")
+            .expect("cancelled turn is not an error");
+        assert_eq!(res["stopReason"], "cancelled");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(
+            client.has_started_turn(),
+            "output arrived, so the next turn resumes"
+        );
+        assert!(client.events().iter().any(|e| e.method == "session/update"));
+    }
 
     #[test]
     fn normalizes_stream_deltas_without_duplicating_final_assistant_message() {

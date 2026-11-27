@@ -16,6 +16,7 @@ import {
   agentGetSession,
   agentListProfiles,
   agentListProviders,
+  agentCancelPrompt,
   agentRespondPermission,
   agentSanitizeAttachment,
   agentSendPrompt,
@@ -182,9 +183,14 @@ export const useAgentsStore = defineStore('agents', () => {
   const lastFixPlan = ref<ProposedFixPlan | null>(null);
   const userPrompts = ref<ChatUserPrompt[]>([]);
   const queuedPrompts = ref<QueuedPrompt[]>([]);
+  /** Sessions whose running reply the user asked to stop. */
+  const stoppingSessionIds = ref<string[]>([]);
   const claudeModel = ref<string>('default');
   const claudeEffort = ref<string>('default');
   const antigravityModel = ref<string>('default');
+  /** Codex model id ('default' = Codex's own default) and reasoning effort. */
+  const codexModel = ref<string>('default');
+  const codexEffort = ref<string>('default');
   const preferredProvider = ref<AgentProviderId>('claude-terminal');
   const approvalMode = ref<AgentApprovalMode>('ask');
   const profilesByProvider = ref<Partial<Record<AgentProviderId, AgentAccountProfile[]>>>({});
@@ -710,6 +716,19 @@ export const useAgentsStore = defineStore('agents', () => {
     }
   }
 
+  /** Stops the active session's running reply (all providers). */
+  async function stopPrompt(sessionId: string | null = activeSessionId.value): Promise<void> {
+    if (!sessionId || stoppingSessionIds.value.includes(sessionId)) return;
+    stoppingSessionIds.value = [...stoppingSessionIds.value, sessionId];
+    try {
+      clearError();
+      upsertSessionSummary(await agentCancelPrompt(sessionId));
+    } catch (err) {
+      error.value = formatIpcError(err);
+      stoppingSessionIds.value = stoppingSessionIds.value.filter((id) => id !== sessionId);
+    }
+  }
+
   function removeQueuedPrompt(id: string): void {
     queuedPrompts.value = queuedPrompts.value.filter((q) => q.id !== id);
   }
@@ -734,6 +753,7 @@ export const useAgentsStore = defineStore('agents', () => {
 
     let nextText: string | null = cleanPrompt;
     let nextAttachments: PromptAttachment[] = attachments;
+    let stoppedTurn = false;
     loading.value = true;
     promptStartedAt.value = { ...promptStartedAt.value, [sid]: Date.now() };
 
@@ -757,13 +777,19 @@ export const useAgentsStore = defineStore('agents', () => {
 
         try {
           clearError();
-          await agentSendPrompt(
+          const isCodex = sessions.value.find((s) => s.id === sid)?.provider === 'codex';
+          const pickedModel = isCodex ? codexModel.value : claudeModel.value;
+          const pickedEffort = isCodex ? codexEffort.value : claudeEffort.value;
+          const res = await agentSendPrompt(
             sid,
             nextText,
-            claudeModel.value !== 'default' ? claudeModel.value : null,
-            claudeEffort.value !== 'default' ? claudeEffort.value : null,
+            pickedModel !== 'default' ? pickedModel : null,
+            pickedEffort !== 'default' ? pickedEffort : null,
             nextAttachments,
           );
+          if ((res.result as { stopReason?: unknown } | null)?.stopReason === 'cancelled') {
+            stoppedTurn = true;
+          }
           clearInterval(pollTimer);
           await refreshActiveSession(false, true);
         } catch (err) {
@@ -780,6 +806,11 @@ export const useAgentsStore = defineStore('agents', () => {
           nextText = null;
           break;
         }
+        // Stopped: leave queued messages waiting instead of starting the next one.
+        if (stoppedTurn || stoppingSessionIds.value.includes(sid)) {
+          nextText = null;
+          break;
+        }
         const nextIdx = queuedPrompts.value.findIndex((q) => q.sessionId === sid);
         if (nextIdx !== -1) {
           const nextItem = queuedPrompts.value[nextIdx];
@@ -793,6 +824,7 @@ export const useAgentsStore = defineStore('agents', () => {
       }
     } finally {
       loading.value = false;
+      stoppingSessionIds.value = stoppingSessionIds.value.filter((id) => id !== sid);
       const nextStarts = { ...promptStartedAt.value };
       delete nextStarts[sid];
       promptStartedAt.value = nextStarts;
@@ -1034,9 +1066,13 @@ export const useAgentsStore = defineStore('agents', () => {
     lastFixPlan,
     userPrompts,
     queuedPrompts,
+    stoppingSessionIds,
+    stopPrompt,
     removeQueuedPrompt,
     claudeModel,
     claudeEffort,
+    codexModel,
+    codexEffort,
     antigravityModel,
     preferredProvider,
     selectChatProvider,

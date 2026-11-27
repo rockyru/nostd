@@ -44,6 +44,8 @@ const props = defineProps<{
   sessionState?: AgentSessionState | null;
   hasPendingApproval?: boolean;
   statusLabel?: string;
+  /** Reasoning efforts the picked Codex model supports (empty = hide selector). */
+  codexEffortOptions?: string[];
 }>();
 
 const emit = defineEmits<{
@@ -379,6 +381,10 @@ const executionStatus = computed<{
   }
   return { visible: false, tone: 'idle', label: 'Ready' };
 });
+
+const isStopping = computed(
+  () => Boolean(agents.activeSessionId && agents.stoppingSessionIds.includes(agents.activeSessionId)),
+);
 
 function onComposerEscape(): void {
   if (showSlashMenu.value) {
@@ -817,7 +823,9 @@ defineExpose({ setDraftAndFocus });
                       activeChatProvider?.provider === item.provider &&
                       (item.provider === 'claude-terminal'
                         ? agents.claudeModel === item.model
-                        : agents.antigravityModel === item.model),
+                        : item.provider === 'codex'
+                          ? agents.codexModel === item.model
+                          : agents.antigravityModel === item.model),
                   }"
                   @click="selectAiOption(item)"
                 >
@@ -847,6 +855,20 @@ defineExpose({ setDraftAndFocus });
             <option value="xhigh">XHigh</option>
             <option value="max">Max</option>
           </select>
+          <select
+            v-else-if="
+              activeChatProvider?.provider === 'codex' && (codexEffortOptions?.length ?? 0) > 0
+            "
+            v-model="agents.codexEffort"
+            class="composer-select"
+            title="Codex reasoning effort"
+            aria-label="Codex reasoning effort"
+          >
+            <option value="default">Effort: Default</option>
+            <option v-for="e in codexEffortOptions" :key="e" :value="e">
+              {{ e.charAt(0).toUpperCase() + e.slice(1) }}
+            </option>
+          </select>
           <span v-else-if="aiOptionItems.length === 0" class="mono-muted">
             No provider
           </span>
@@ -854,8 +876,9 @@ defineExpose({ setDraftAndFocus });
             v-if="agents.loading"
             type="button"
             class="btn stop-btn"
-            title="Interrupt agent (Esc)"
-            aria-label="Interrupt agent"
+            :disabled="isStopping"
+            :title="isStopping ? 'Stopping…' : 'Stop the reply (Esc). The conversation is kept.'"
+            :aria-label="isStopping ? 'Stopping' : 'Stop reply'"
             @click="emit('interrupt')"
           >
             <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
@@ -888,7 +911,7 @@ defineExpose({ setDraftAndFocus });
         <span>⌘↵ Allow once · ⇧⌘↵ Always allow</span>
       </template>
       <template v-else-if="agents.loading">
-        <span>↵ Queue message · Esc Interrupt agent</span>
+        <span>↵ Queue message · Esc Stop reply</span>
       </template>
       <template v-else>
         <span>↵ Send · ⇧↵ New line · / Commands</span>
