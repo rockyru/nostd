@@ -48,6 +48,7 @@ import {
 import { resolveSessionStatus } from '../../utils/sessionStatus';
 import { claudeContextTokens } from '../../utils/claudeUsage';
 import { CODEX_RATE_LIMITS_METHOD, CODEX_USAGE_METHOD, codexUsage } from '../../utils/codexUsage';
+import { asOfLabel, loadLimits, saveLimits, type CachedLimits } from '../../utils/limitsCache';
 import {
   computeTurnTelemetry,
   formatElapsed,
@@ -873,43 +874,86 @@ const sessionWorkdirLabel = computed(() => {
   return parts[parts.length - 1] ?? env.workdir;
 });
 
-/** Subscription rate-limit windows, coloured by how close they are to the limit. */
-const subscriptionMeters = computed(() => {
-  const meters: Array<{ key: string; label: string; pct: number; reset: string | null; tone: string }> =
-    [];
-  if (activeChatProvider.value?.provider === 'codex') {
-    for (const w of codexUsageInfo.value?.limits ?? []) {
-      meters.push({
-        key: w.key,
-        label: w.label,
-        pct: w.pct,
-        reset: formatResetTime(w.resetsAt),
-        tone: usageTone(w.pct),
-      });
-    }
-    return meters;
-  }
+type SubscriptionMeter = {
+  key: string;
+  label: string;
+  pct: number;
+  reset: string | null;
+  tone: string;
+  /** Set when the numbers come from an earlier reply, e.g. "as of 14:05". */
+  asOf: string | null;
+};
+
+/** Live Claude limit windows from this session's replies (raw reset epochs). */
+const claudeLiveLimits = computed<CachedLimits | null>(() => {
   const u = claudeUsage.value;
-  if (!u) return [];
+  if (!u) return null;
+  const windows: CachedLimits['windows'] = [];
   if (u.fiveHourPct !== null) {
-    meters.push({
-      key: '5h',
-      label: '5-hour window',
-      pct: u.fiveHourPct,
-      reset: u.fiveHourReset,
-      tone: usageTone(u.fiveHourPct),
-    });
+    windows.push({ key: '5h', label: '5-hour window', pct: u.fiveHourPct, resetsAt: u.fiveHourResetsAt });
   }
   if (u.sevenDayPct !== null) {
-    meters.push({
-      key: '7d',
-      label: '7-day window',
-      pct: u.sevenDayPct,
-      reset: u.sevenDayReset,
-      tone: usageTone(u.sevenDayPct),
-    });
+    windows.push({ key: '7d', label: '7-day window', pct: u.sevenDayPct, resetsAt: u.sevenDayResetsAt });
   }
-  return meters;
+  return windows.length > 0 ? { at: Date.now(), windows } : null;
+});
+
+/** Limits Claude reported in an earlier chat for the active account. */
+const cachedClaudeLimits = ref<CachedLimits | null>(null);
+
+function reloadCachedClaudeLimits(): void {
+  cachedClaudeLimits.value =
+    activeChatProvider.value?.provider === 'claude-terminal'
+      ? loadLimits('claude-terminal', agents.getActiveProfileId('claude-terminal'))
+      : null;
+}
+
+watch(
+  () => [
+    activeChatProvider.value?.provider,
+    agents.getActiveProfileId('claude-terminal'),
+    agents.activeSession?.id,
+  ],
+  reloadCachedClaudeLimits,
+  { immediate: true },
+);
+
+// Remember the latest live limits so the next Claude chat can show them first.
+watch(
+  () => (claudeLiveLimits.value ? JSON.stringify(claudeLiveLimits.value.windows) : ''),
+  (key) => {
+    const live = claudeLiveLimits.value;
+    if (!key || !live) return;
+    saveLimits('claude-terminal', agents.getActiveProfileId('claude-terminal'), live);
+  },
+);
+
+/** Subscription rate-limit windows, coloured by how close they are to the limit. */
+const subscriptionMeters = computed<SubscriptionMeter[]>(() => {
+  const provider = activeChatProvider.value?.provider;
+  if (provider === 'codex') {
+    return (codexUsageInfo.value?.limits ?? []).map((w) => ({
+      key: w.key,
+      label: w.label,
+      pct: w.pct,
+      reset: formatResetTime(w.resetsAt),
+      tone: usageTone(w.pct),
+      asOf: null,
+    }));
+  }
+  if (provider !== 'claude-terminal') return [];
+  const live = claudeLiveLimits.value;
+  const source = live ?? cachedClaudeLimits.value;
+  if (!source) return [];
+  const asOf = live ? null : asOfLabel(source.at);
+  return source.windows.map((w) => ({
+    key: w.key,
+    label: w.label,
+    pct: w.pct,
+    reset: formatResetTime(w.resetsAt),
+    tone: usageTone(w.pct),
+    asOf,
+  }));
 });
 
 const telemetryStats = computed(() => {
@@ -1400,8 +1444,8 @@ const claudeUsage = computed(() => {
   let contextWindow = 0;
   let fiveHourPct: number | null = null;
   let sevenDayPct: number | null = null;
-  let fiveHourReset: string | null = null;
-  let sevenDayReset: string | null = null;
+  let fiveHourResetsAt: number | null = null;
+  let sevenDayResetsAt: number | null = null;
   let numTurns = 0;
   const discoveredCommands: string[] = [];
 
@@ -1434,8 +1478,10 @@ const claudeUsage = computed(() => {
       const seven = windows.seven_day?.utilization;
       if (typeof five === 'number') fiveHourPct = Math.round(five * 100);
       if (typeof seven === 'number') sevenDayPct = Math.round(seven * 100);
-      fiveHourReset = formatResetTime(windows.five_hour?.resetsAt) ?? fiveHourReset;
-      sevenDayReset = formatResetTime(windows.seven_day?.resetsAt) ?? sevenDayReset;
+      const fiveAt = windows.five_hour?.resetsAt;
+      const sevenAt = windows.seven_day?.resetsAt;
+      if (typeof fiveAt === 'number') fiveHourResetsAt = fiveAt;
+      if (typeof sevenAt === 'number') sevenDayResetsAt = sevenAt;
     }
   }
 
@@ -1456,8 +1502,8 @@ const claudeUsage = computed(() => {
     cacheCreationTokens,
     fiveHourPct,
     sevenDayPct,
-    fiveHourReset,
-    sevenDayReset,
+    fiveHourResetsAt,
+    sevenDayResetsAt,
     numTurns,
     discoveredCommands,
   };
@@ -1589,6 +1635,20 @@ const inspectorContextSummary = computed<{
         { label: 'Output', value: formatTokens(u.outputTokens) },
         { label: 'Cache read', value: formatTokens(u.cachedReadTokens) },
         { label: 'Thought', value: formatTokens(u.thoughtTokens) },
+      ],
+    };
+  }
+  // Nothing reported yet: a chat that has not sent a prompt uses no context.
+  if (provider) {
+    return {
+      pct: 0,
+      usedLabel: '0',
+      windowLabel: 'tokens',
+      hasWindow: false,
+      model: currentAiOptionLabel.value,
+      metrics: [
+        { label: 'Input', value: '0' },
+        { label: 'Output', value: '0' },
       ],
     };
   }
@@ -2511,7 +2571,9 @@ async function openChangeDiffInSplit(
                       :style="{ width: `${Math.min(100, meter.pct)}%` }"
                     />
                   </div>
-                  <div v-if="meter.reset" class="usage-reset">{{ meter.reset }}</div>
+                  <div v-if="meter.reset || meter.asOf" class="usage-reset">
+                    {{ [meter.reset, meter.asOf].filter(Boolean).join(' · ') }}
+                  </div>
                 </div>
               </template>
             </template>
