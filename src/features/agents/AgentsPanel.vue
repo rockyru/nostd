@@ -299,14 +299,27 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
       <details class="providers-drawer">
         <summary class="providers-summary">
           <span>Providers ({{ agents.providers.filter((p) => p.enabled).length }})</span>
-          <button
-            type="button"
-            class="mini-btn"
-            title="Refresh installed CLIs"
-            @click.stop.prevent="agents.refreshProviders()"
-          >
-            ↻
-          </button>
+          <span class="providers-summary-actions">
+            <button
+              type="button"
+              class="mini-btn"
+              title="Refresh installed CLIs"
+              @click.stop.prevent="agents.refreshProviders()"
+            >
+              ↻
+            </button>
+            <!-- Up when collapsed (the list opens upward), down when expanded. -->
+            <svg class="providers-caret" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path
+                d="M4 10l4-4 4 4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.75"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </span>
         </summary>
         <div class="providers-list">
           <div v-for="p in agents.providers" :key="p.provider" class="provider-row">
@@ -680,6 +693,21 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 
 .providers-summary::-webkit-details-marker {
   display: none;
+}
+
+.providers-summary-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.providers-caret {
+  color: var(--text-muted);
+  transition: transform 140ms ease;
+}
+
+.providers-drawer[open] .providers-caret {
+  transform: rotate(180deg);
 }
 
 .providers-list {
