@@ -39,6 +39,7 @@ import CodeReviewPanel from './CodeReviewPanel.vue';
 import { useReviewStore } from '../../stores/review';
 import {
   formatSeveritySummary,
+  isAutoFixEligible,
   lastTurnAssistantText,
   originalRequirements,
   reviewDepthForWorkflow,
@@ -3407,6 +3408,14 @@ const orchestrationRunning = computed(
             :starting="review.starting"
             :error="review.error"
             :reviewer-busy="agents.loading && viewingReviewSession"
+            :auto-fix-eligible="isAutoFixEligible(agents.activeSession?.billingMode)"
+            :auto-fix-enabled="review.autoFixApi"
+            :auto-fix-rounds="review.autoFixRounds"
+            :max-auto-fix-rounds="review.maxAutoFixRounds"
+            :loop-active="review.isLoopActive(reviewRun)"
+            :below-threshold="review.belowThresholdCount(reviewRun)"
+            @set-auto-fix="review.setAutoFix"
+            @stop-loop="review.stopLoop"
             @start="onStartReview"
             @open-session="agents.openSession"
             @open-file="onOpenReviewFile"

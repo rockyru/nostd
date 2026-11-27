@@ -1,14 +1,27 @@
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { defineStore } from 'pinia';
-import { agentBuildReview, agentParseReview, formatIpcError } from '../ipc/client';
+import {
+  agentBuildReview,
+  agentParseReview,
+  formatIpcError,
+  projectConfigLoad,
+} from '../ipc/client';
 import type {
+  AgentBillingMode,
   AgentProviderId,
+  RepoReviewPolicy,
   ReviewDepth,
   ReviewDiffScope,
   ReviewFinding,
   ReviewReport,
 } from '../ipc/types';
-import { buildFixPrompt } from '../utils/codeReview';
+import {
+  MAX_AUTO_FIX_ROUNDS,
+  atOrAboveSeverity,
+  buildFixPrompt,
+  clampAutoFixRounds,
+  isAutoFixEligible,
+} from '../utils/codeReview';
 import { useAgentsStore } from './agents';
 
 export interface ReviewRun {
@@ -17,6 +30,7 @@ export interface ReviewRun {
   /** The session whose changes were reviewed. */
   sourceSessionId: string;
   provider: AgentProviderId;
+  billingMode: AgentBillingMode;
   depth: ReviewDepth;
   scope: ReviewDiffScope;
   branch: string | null;
@@ -27,18 +41,45 @@ export interface ReviewRun {
   finishedAt: number | null;
   report: ReviewReport | null;
   dismissedIds: string[];
+  /** Repo policy from nostd.yaml at the time of the review. */
+  policy: RepoReviewPolicy | null;
+  requirements: string | null;
+  sourceTitle: string;
+  /** Groups the reviews of one auto-fix loop; equals the first review's session id. */
+  chainId: string;
+  /** 1 for the first review, +1 per automatic re-review. */
+  round: number;
+  /** Max fix rounds for this chain; 0 when the loop is off. */
+  autoFixRounds: number;
+  /** Why the loop stopped, once it has. */
+  loopEnded: string | null;
 }
 
+const AUTO_FIX_KEY = 'nostd.review.autoFixApi';
+const AUTO_FIX_ROUNDS_KEY = 'nostd.review.autoFixRounds';
+
 /**
- * User-triggered, read-only code review. Nothing here starts a review or a
- * fix round on its own: every reviewer session and every remediation prompt
- * comes from an explicit click (see docs/MASTER_PLAN.md agent rules).
+ * Read-only code review. Reviews start on a click. The only automatic
+ * behaviour is the bounded fix → re-review loop, which the user must switch
+ * on and which runs only for metered-API providers; subscription and local
+ * providers stay one click per round (docs/MASTER_PLAN.md agent rules).
  */
 export const useReviewStore = defineStore('review', () => {
   const agents = useAgentsStore();
   const runs = ref<ReviewRun[]>([]);
   const starting = ref(false);
   const error = ref<string | null>(null);
+  const stoppedChains = ref<string[]>([]);
+
+  const autoFixApi = ref(localStorage.getItem(AUTO_FIX_KEY) === '1');
+  const autoFixRounds = ref(clampAutoFixRounds(Number(localStorage.getItem(AUTO_FIX_ROUNDS_KEY) ?? 2)));
+  watch(autoFixApi, (v) => localStorage.setItem(AUTO_FIX_KEY, v ? '1' : '0'));
+  watch(autoFixRounds, (v) => localStorage.setItem(AUTO_FIX_ROUNDS_KEY, String(v)));
+
+  function setAutoFix(enabled: boolean, rounds?: number): void {
+    autoFixApi.value = enabled;
+    if (rounds !== undefined) autoFixRounds.value = clampAutoFixRounds(rounds);
+  }
 
   function latestFor(sessionId: string | null): ReviewRun | null {
     if (!sessionId) return null;
@@ -53,12 +94,42 @@ export const useReviewStore = defineStore('review', () => {
     return !!sessionId && runs.value.some((r) => r.reviewSessionId === sessionId);
   }
 
+  /** Findings not dismissed and at or above the repo's minimum severity. */
   function openFindings(run: ReviewRun | null): ReviewFinding[] {
     if (!run?.report) return [];
-    return run.report.findings.filter((f) => !run.dismissedIds.includes(f.id));
+    const min = run.policy?.minSeverity ?? null;
+    return run.report.findings.filter(
+      (f) => !run.dismissedIds.includes(f.id) && atOrAboveSeverity(f.severity, min),
+    );
+  }
+
+  /** Findings hidden by the repo's minimum severity. */
+  function belowThresholdCount(run: ReviewRun | null): number {
+    if (!run?.report) return 0;
+    const min = run.policy?.minSeverity ?? null;
+    return run.report.findings.filter((f) => !atOrAboveSeverity(f.severity, min)).length;
+  }
+
+  function isLoopActive(run: ReviewRun | null): boolean {
+    return !!run && run.autoFixRounds > 0 && !run.loopEnded && !stoppedChains.value.includes(run.chainId);
   }
 
   const runningCount = computed(() => runs.value.filter((r) => r.status === 'running').length);
+
+  function patch(reviewSessionId: string, update: Partial<ReviewRun>): void {
+    runs.value = runs.value.map((r) =>
+      r.reviewSessionId === reviewSessionId ? { ...r, ...update } : r,
+    );
+  }
+
+  async function loadPolicy(): Promise<RepoReviewPolicy | null> {
+    try {
+      return (await projectConfigLoad())?.reviewPolicy ?? null;
+    } catch {
+      // A malformed nostd.yaml should not block a review.
+      return null;
+    }
+  }
 
   async function startReview(opts: {
     sourceSessionId: string;
@@ -68,18 +139,23 @@ export const useReviewStore = defineStore('review', () => {
     requirements: string | null;
     validationSummary: string | null;
     sourceTitle: string;
+    chain?: { id: string; round: number; autoFixRounds: number };
   }): Promise<ReviewRun | null> {
     if (starting.value) return null;
     starting.value = true;
     error.value = null;
     try {
-      const request = await agentBuildReview(opts.sourceSessionId, {
-        scope: opts.scope,
-        depth: opts.depth,
-        requirements: opts.requirements,
-        validationSummary: opts.validationSummary,
-      });
       const source = agents.sessions.find((s) => s.id === opts.sourceSessionId);
+      const billingMode: AgentBillingMode = source?.billingMode ?? 'unknown';
+      const [request, policy] = await Promise.all([
+        agentBuildReview(opts.sourceSessionId, {
+          scope: opts.scope,
+          depth: opts.depth,
+          requirements: opts.requirements,
+          validationSummary: opts.validationSummary,
+        }),
+        loadPolicy(),
+      ]);
       // Same working directory as the source so the reviewer can read the
       // changed files; always "ask" so nothing it tries is auto-approved.
       const summary = await agents.startAcpSession(opts.provider, {
@@ -90,11 +166,19 @@ export const useReviewStore = defineStore('review', () => {
         error.value = agents.error ?? 'Could not start the review session.';
         return null;
       }
-      agents.renameSession(summary.id, `Review: ${opts.sourceTitle}`);
+      const round = opts.chain?.round ?? 1;
+      agents.renameSession(
+        summary.id,
+        round > 1 ? `Review ${round}: ${opts.sourceTitle}` : `Review: ${opts.sourceTitle}`,
+      );
+      const loopRounds =
+        opts.chain?.autoFixRounds ??
+        (autoFixApi.value && isAutoFixEligible(billingMode) ? autoFixRounds.value : 0);
       const run: ReviewRun = {
         reviewSessionId: summary.id,
         sourceSessionId: opts.sourceSessionId,
         provider: opts.provider,
+        billingMode,
         depth: opts.depth,
         scope: opts.scope,
         branch: request.branch,
@@ -105,6 +189,13 @@ export const useReviewStore = defineStore('review', () => {
         finishedAt: null,
         report: null,
         dismissedIds: [],
+        policy,
+        requirements: opts.requirements,
+        sourceTitle: opts.sourceTitle,
+        chainId: opts.chain?.id ?? summary.id,
+        round,
+        autoFixRounds: loopRounds,
+        loopEnded: null,
       };
       runs.value = [...runs.value, run];
       void agents.sendPrompt(request.prompt);
@@ -117,30 +208,76 @@ export const useReviewStore = defineStore('review', () => {
     }
   }
 
-  function patch(reviewSessionId: string, update: Partial<ReviewRun>): void {
-    runs.value = runs.value.map((r) =>
-      r.reviewSessionId === reviewSessionId ? { ...r, ...update } : r,
-    );
-  }
-
   async function completeReview(reviewSessionId: string, assistantText: string): Promise<void> {
     const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
     if (!run || run.status !== 'running') return;
     patch(reviewSessionId, { status: 'done', finishedAt: Date.now() });
+    let report: ReviewReport;
     try {
-      const report = await agentParseReview(assistantText);
-      patch(reviewSessionId, { report });
+      report = await agentParseReview(assistantText);
     } catch (err) {
-      patch(reviewSessionId, {
-        report: {
-          verdict: 'unknown',
-          summary: '',
-          findings: [],
-          categories: [],
-          parseError: formatIpcError(err),
-        },
-      });
+      report = {
+        verdict: 'unknown',
+        summary: '',
+        findings: [],
+        categories: [],
+        parseError: formatIpcError(err),
+      };
     }
+    patch(reviewSessionId, { report });
+    await continueLoop(reviewSessionId);
+  }
+
+  /**
+   * Bounded auto-fix loop for metered-API sessions: send open findings to the
+   * implementation session, wait for that turn, then re-review. Stops when the
+   * review is clean, on a parse error, at the round cap, or when the user stops it.
+   */
+  async function continueLoop(reviewSessionId: string): Promise<void> {
+    const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
+    if (!run || !isLoopActive(run)) return;
+    // Re-check eligibility every round; never loop on subscription or local billing.
+    if (!isAutoFixEligible(run.billingMode)) {
+      patch(reviewSessionId, { loopEnded: 'Auto-fix runs only on metered API providers.' });
+      return;
+    }
+    if (run.report?.parseError) {
+      patch(reviewSessionId, { loopEnded: 'Stopped: the review result could not be read.' });
+      return;
+    }
+    if (!openFindings(run).length) {
+      patch(reviewSessionId, { loopEnded: 'Clean review. Ready for your approval.' });
+      return;
+    }
+    if (run.round > run.autoFixRounds) {
+      patch(reviewSessionId, {
+        loopEnded: `Stopped after ${run.autoFixRounds} fix round${run.autoFixRounds === 1 ? '' : 's'}. Remaining findings need you.`,
+      });
+      return;
+    }
+
+    const sent = await fixFindings(reviewSessionId, { awaitTurn: true });
+    const after = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
+    if (!sent || !after || !isLoopActive(after)) return;
+    patch(reviewSessionId, { loopEnded: `Fix round ${run.round} sent; re-reviewing.` });
+
+    await startReview({
+      sourceSessionId: run.sourceSessionId,
+      provider: run.provider,
+      depth: run.depth,
+      scope: run.scope,
+      requirements: run.requirements,
+      validationSummary: null,
+      sourceTitle: run.sourceTitle,
+      chain: { id: run.chainId, round: run.round + 1, autoFixRounds: run.autoFixRounds },
+    });
+  }
+
+  function stopLoop(chainId: string): void {
+    if (!stoppedChains.value.includes(chainId)) stoppedChains.value = [...stoppedChains.value, chainId];
+    runs.value = runs.value.map((r) =>
+      r.chainId === chainId && !r.loopEnded ? { ...r, loopEnded: 'Stopped by you.' } : r,
+    );
   }
 
   function dismiss(reviewSessionId: string, findingIds: string[]): void {
@@ -151,8 +288,11 @@ export const useReviewStore = defineStore('review', () => {
     });
   }
 
-  /** Sends the open findings to the implementation session — one round per click. */
-  async function fixFindings(reviewSessionId: string): Promise<boolean> {
+  /** Sends the open findings to the implementation session — one round per call. */
+  async function fixFindings(
+    reviewSessionId: string,
+    opts: { awaitTurn?: boolean } = {},
+  ): Promise<boolean> {
     const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
     const findings = openFindings(run ?? null);
     if (!run || !findings.length) return false;
@@ -161,7 +301,9 @@ export const useReviewStore = defineStore('review', () => {
       return false;
     }
     agents.openSession(run.sourceSessionId);
-    void agents.sendPrompt(buildFixPrompt(findings));
+    const turn = agents.sendPrompt(buildFixPrompt(findings));
+    if (opts.awaitTurn) await turn;
+    else void turn;
     return true;
   }
 
@@ -174,11 +316,18 @@ export const useReviewStore = defineStore('review', () => {
     starting,
     error,
     runningCount,
+    autoFixApi,
+    autoFixRounds,
+    maxAutoFixRounds: MAX_AUTO_FIX_ROUNDS,
+    setAutoFix,
     latestFor,
     isReviewSession,
     openFindings,
+    belowThresholdCount,
+    isLoopActive,
     startReview,
     completeReview,
+    stopLoop,
     dismiss,
     fixFindings,
     clearError,

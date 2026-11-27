@@ -172,6 +172,7 @@ export interface ProjectConfigSummary {
   environments: ProjectEnvConfig[];
   untrustedWarnings: string[];
   agentWorkflow?: AgentWorkflowConfig | null;
+  reviewPolicy?: RepoReviewPolicy | null;
 }
 
 export interface DirEntry {
@@ -861,4 +862,11 @@ export interface ReviewReport {
   findings: ReviewFinding[];
   categories: ReviewCategorySummary[];
   parseError: string | null;
+}
+
+/** `review:` section of a repository's nostd.yaml (untrusted; can only tighten review). */
+export interface RepoReviewPolicy {
+  minSeverity: ReviewSeverity | null;
+  exclude: string[];
+  requireHumanApproval: boolean;
 }

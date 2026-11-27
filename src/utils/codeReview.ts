@@ -1,4 +1,5 @@
 import type {
+  AgentBillingMode,
   AgentWorkflowConfig,
   ReviewDepth,
   ReviewFinding,
@@ -98,4 +99,24 @@ export function buildFixPrompt(findings: readonly ReviewFinding[]): string {
     if (f.suggestion) out.push(`   Suggested fix: ${f.suggestion}`);
   });
   return out.join('\n');
+}
+
+/** Hard cap on automatic fix rounds, whatever the user sets. */
+export const MAX_AUTO_FIX_ROUNDS = 5;
+
+export function clampAutoFixRounds(n: number): number {
+  if (!Number.isFinite(n)) return 2;
+  return Math.min(MAX_AUTO_FIX_ROUNDS, Math.max(1, Math.round(n)));
+}
+
+/** The auto-fix loop is only allowed on pay-per-token API billing. */
+export function isAutoFixEligible(billingMode: AgentBillingMode | undefined): boolean {
+  return billingMode === 'api-metered';
+}
+
+/** True when `severity` meets the minimum; no minimum means everything counts. */
+export function atOrAboveSeverity(severity: ReviewSeverity, min: string | null | undefined): boolean {
+  const minIdx = SEVERITY_ORDER.indexOf((min ?? '') as ReviewSeverity);
+  if (minIdx === -1) return true;
+  return SEVERITY_ORDER.indexOf(severity) <= minIdx;
 }

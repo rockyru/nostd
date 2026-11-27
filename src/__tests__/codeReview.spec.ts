@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { ReviewFinding } from '../ipc/types';
 import { DEFAULT_AGENT_WORKFLOW_CONFIG, workflowPreset } from '../utils/agentWorkflow';
 import {
+  atOrAboveSeverity,
   buildFixPrompt,
+  clampAutoFixRounds,
+  isAutoFixEligible,
   formatSeveritySummary,
   lastTurnAssistantText,
   originalRequirements,
@@ -62,5 +65,24 @@ describe('codeReview', () => {
     expect(prompt).toContain('Suggested fix: bound it');
     expect(prompt).toContain('2. [low] Unused const');
     expect(prompt).toContain('explain why instead of changing the code');
+  });
+
+  it('allows the auto-fix loop only on metered API billing', () => {
+    expect(isAutoFixEligible('api-metered')).toBe(true);
+    expect(isAutoFixEligible('subscription')).toBe(false);
+    expect(isAutoFixEligible('local')).toBe(false);
+    expect(isAutoFixEligible('unknown')).toBe(false);
+    expect(isAutoFixEligible(undefined)).toBe(false);
+  });
+
+  it('clamps fix rounds to 1–5 and filters by minimum severity', () => {
+    expect(clampAutoFixRounds(0)).toBe(1);
+    expect(clampAutoFixRounds(9)).toBe(5);
+    expect(clampAutoFixRounds(Number.NaN)).toBe(2);
+    expect(atOrAboveSeverity('high', 'medium')).toBe(true);
+    expect(atOrAboveSeverity('medium', 'medium')).toBe(true);
+    expect(atOrAboveSeverity('low', 'medium')).toBe(false);
+    expect(atOrAboveSeverity('low', null)).toBe(true);
+    expect(atOrAboveSeverity('info', 'bogus')).toBe(true);
   });
 });

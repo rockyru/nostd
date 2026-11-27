@@ -19,8 +19,8 @@ use crate::agents::providers::{
 };
 use crate::agents::redaction::{redact_json_strings, redact_secrets};
 use crate::agents::review::{
-    build_review_request, parse_review_report, ReviewReport, ReviewRequest, ReviewRequestInput,
-    DEFAULT_REVIEW_EXCLUDES,
+    build_review_request, merged_excludes, parse_review_report, ReviewReport, ReviewRequest,
+    ReviewRequestInput,
 };
 use crate::agents::secrets::{
     delete_provider_api_key, list_provider_key_statuses, save_ollama_endpoint,
@@ -1594,12 +1594,12 @@ pub async fn agent_build_review(
         if dir != root && git::registered_linked_worktree(&root, &dir)?.is_none() {
             return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
         }
-        let excludes: Vec<String> = input.excludes.clone().unwrap_or_else(|| {
-            DEFAULT_REVIEW_EXCLUDES
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect()
-        });
+        // Repo policy can only add excludes; a malformed nostd.yaml is ignored here.
+        let policy = std::fs::read_to_string(root.join("nostd.yaml"))
+            .ok()
+            .and_then(|c| crate::workspace::project_config::parse_project_config_yaml(&c).ok())
+            .and_then(|cfg| cfg.review_policy);
+        let excludes = merged_excludes(policy.as_ref(), input.excludes.as_deref());
         let diff = git::git_review_diff(&dir, input.scope, &excludes)?;
         if diff.files.is_empty() {
             return Err(AppError::GitError("There are no changes to review.".into()));

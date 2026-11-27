@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::agents::review::RepoReviewPolicy;
 use crate::agents::workflow::AgentWorkflowConfig;
 use crate::error::AppError;
 
@@ -25,6 +26,8 @@ pub struct ProjectConfigSummary {
     pub untrusted_warnings: Vec<String>,
     #[serde(default)]
     pub agent_workflow: Option<AgentWorkflowConfig>,
+    #[serde(default)]
+    pub review_policy: Option<RepoReviewPolicy>,
 }
 
 /// Parses a repository-supplied `nostd.yaml` with strict safety validation.
@@ -36,6 +39,8 @@ pub fn parse_project_config_yaml(content: &str) -> Result<ProjectConfigSummary, 
     let mut environments: Vec<ProjectEnvConfig> = Vec::new();
     let mut untrusted_warnings: Vec<String> = Vec::new();
     let mut agent_workflow: Option<AgentWorkflowConfig> = None;
+    let mut review_policy: Option<RepoReviewPolicy> = None;
+    let mut review_list = "";
 
     let mut section = "";
     let mut current_env: Option<usize> = None;
@@ -73,6 +78,9 @@ pub fn parse_project_config_yaml(content: &str) -> Result<ProjectConfigSummary, 
                 if agent_workflow.is_none() {
                     agent_workflow = Some(AgentWorkflowConfig::default());
                 }
+            } else if trimmed == "review:" {
+                section = "review";
+                review_policy.get_or_insert_with(RepoReviewPolicy::default);
             } else {
                 section = "";
             }
@@ -117,6 +125,22 @@ pub fn parse_project_config_yaml(content: &str) -> Result<ProjectConfigSummary, 
                         environments[eidx].approval_required =
                             strip_quotes(v).eq_ignore_ascii_case("true");
                     }
+                }
+            }
+        } else if section == "review" {
+            let policy = review_policy.get_or_insert_with(RepoReviewPolicy::default);
+            if indent == 2 {
+                review_list = "";
+                if let Some(v) = trimmed.strip_prefix("min_severity:") {
+                    policy.min_severity = Some(strip_quotes(v));
+                } else if let Some(v) = trimmed.strip_prefix("require_human_approval:") {
+                    policy.require_human_approval = strip_quotes(v).eq_ignore_ascii_case("true");
+                } else if trimmed == "exclude:" {
+                    review_list = "exclude";
+                }
+            } else if review_list == "exclude" {
+                if let Some(v) = trimmed.strip_prefix("- ") {
+                    policy.exclude.push(strip_quotes(v));
                 }
             }
         } else if section == "agent_workflow" && indent == 2 {
@@ -187,6 +211,7 @@ pub fn parse_project_config_yaml(content: &str) -> Result<ProjectConfigSummary, 
         environments,
         untrusted_warnings,
         agent_workflow: agent_workflow.map(|cfg| cfg.sanitized()),
+        review_policy: review_policy.map(|p| p.sanitized()),
     })
 }
 
@@ -369,5 +394,23 @@ environments:
             reparsed_legacy.agent_workflow.expect("workflow").profile,
             "economy"
         );
+    }
+
+    #[test]
+    fn parses_review_policy_section() {
+        let yaml = "schema_version: 1\nproject:\n  name: Demo\nreview:\n  min_severity: high\n  require_human_approval: true\n  exclude:\n    - \"docs/**\"\n    - '*.snap'\nagent_workflow:\n  enabled: true\n";
+        let parsed = parse_project_config_yaml(yaml).expect("parse");
+        let policy = parsed.review_policy.expect("review policy");
+        assert_eq!(policy.min_severity.as_deref(), Some("high"));
+        assert!(policy.require_human_approval);
+        assert_eq!(
+            policy.exclude,
+            vec!["docs/**".to_string(), "*.snap".to_string()]
+        );
+        assert!(parsed.agent_workflow.is_some());
+
+        let none =
+            parse_project_config_yaml("schema_version: 1\nproject:\n  name: X\n").expect("parse");
+        assert!(none.review_policy.is_none());
     }
 }

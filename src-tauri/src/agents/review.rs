@@ -27,6 +27,75 @@ pub const DEFAULT_REVIEW_EXCLUDES: &[&str] = &[
     "**/sbom.cdx.json",
 ];
 
+const MAX_POLICY_EXCLUDES: usize = 50;
+const MAX_EXCLUDE_CHARS: usize = 200;
+
+/// Review policy from a repository's `nostd.yaml`. Repository files are
+/// untrusted, so this can only make review stricter or narrower: it cannot
+/// enable automatic remediation, pick a provider, or remove default excludes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoReviewPolicy {
+    /// Lowest severity shown: `critical`, `high`, `medium`, `low` or `info`.
+    pub min_severity: Option<String>,
+    pub exclude: Vec<String>,
+    pub require_human_approval: bool,
+}
+
+fn clean_exclude(raw: &str) -> Option<String> {
+    let p = raw.trim().trim_matches('"').trim_matches('\'');
+    if p.is_empty()
+        || p.len() > MAX_EXCLUDE_CHARS
+        || p.chars().any(|c| c.is_control())
+        || p.starts_with(':')
+    {
+        return None;
+    }
+    Some(p.to_string())
+}
+
+impl RepoReviewPolicy {
+    pub fn sanitized(&self) -> Self {
+        let min_severity = self.min_severity.as_deref().and_then(|s| {
+            let s = s.trim().to_ascii_lowercase();
+            ["critical", "high", "medium", "low", "info"]
+                .contains(&s.as_str())
+                .then_some(s)
+        });
+        let mut exclude: Vec<String> = Vec::new();
+        for e in self.exclude.iter().filter_map(|e| clean_exclude(e)) {
+            if !exclude.contains(&e) && exclude.len() < MAX_POLICY_EXCLUDES {
+                exclude.push(e);
+            }
+        }
+        Self {
+            min_severity,
+            exclude,
+            require_human_approval: self.require_human_approval,
+        }
+    }
+}
+
+/// Defaults, then repo policy, then caller extras; deduplicated and sanitized.
+pub fn merged_excludes(policy: Option<&RepoReviewPolicy>, extra: Option<&[String]>) -> Vec<String> {
+    let mut out: Vec<String> = DEFAULT_REVIEW_EXCLUDES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let repo = policy.map(|p| p.sanitized().exclude).unwrap_or_default();
+    for e in repo
+        .iter()
+        .map(String::as_str)
+        .chain(extra.unwrap_or_default().iter().map(String::as_str))
+        .filter_map(clean_exclude)
+    {
+        if !out.contains(&e) && out.len() < DEFAULT_REVIEW_EXCLUDES.len() + MAX_POLICY_EXCLUDES {
+            out.push(e);
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ReviewDepth {
@@ -49,7 +118,7 @@ pub struct ReviewRequestInput {
     pub requirements: Option<String>,
     /// Test/lint/build results the user wants the reviewer to consider.
     pub validation_summary: Option<String>,
-    /// Glob patterns to exclude; `None` uses [`DEFAULT_REVIEW_EXCLUDES`].
+    /// Extra glob patterns to exclude, on top of the defaults and repo policy.
     pub excludes: Option<Vec<String>>,
 }
 
@@ -536,5 +605,39 @@ mod tests {
             .unwrap();
         assert_eq!(q.status, "passed");
         assert_eq!(s.status, "notChecked");
+    }
+
+    #[test]
+    fn repo_policy_is_sanitized_and_only_adds_excludes() {
+        let policy = RepoReviewPolicy {
+            min_severity: Some(" Medium ".into()),
+            exclude: vec![
+                "docs/**".into(),
+                "docs/**".into(),
+                ":(top)".into(),
+                "bad\nline".into(),
+                String::new(),
+            ],
+            require_human_approval: true,
+        };
+        let clean = policy.sanitized();
+        assert_eq!(clean.min_severity.as_deref(), Some("medium"));
+        assert_eq!(clean.exclude, vec!["docs/**".to_string()]);
+        let bad = RepoReviewPolicy {
+            min_severity: Some("urgent".into()),
+            ..Default::default()
+        };
+        assert_eq!(bad.sanitized().min_severity, None);
+
+        let merged = merged_excludes(Some(&policy), Some(&["*.snap".to_string()]));
+        for d in DEFAULT_REVIEW_EXCLUDES {
+            assert!(
+                merged.contains(&(*d).to_string()),
+                "defaults are never removed"
+            );
+        }
+        assert!(merged.contains(&"docs/**".to_string()));
+        assert!(merged.contains(&"*.snap".to_string()));
+        assert!(!merged.iter().any(|e| e.starts_with(':')));
     }
 }

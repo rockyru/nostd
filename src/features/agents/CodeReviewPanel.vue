@@ -19,6 +19,13 @@ const props = defineProps<{
   error: string | null;
   /** True while the reviewer session's turn is still streaming. */
   reviewerBusy: boolean;
+  /** Active session is billed as metered API, so the auto-fix loop may run. */
+  autoFixEligible: boolean;
+  autoFixEnabled: boolean;
+  autoFixRounds: number;
+  maxAutoFixRounds: number;
+  loopActive: boolean;
+  belowThreshold: number;
 }>();
 
 const emit = defineEmits<{
@@ -27,6 +34,8 @@ const emit = defineEmits<{
   openFile: [file: string, line: number | null];
   dismiss: [findingIds: string[]];
   fix: [];
+  setAutoFix: [enabled: boolean, rounds: number];
+  stopLoop: [chainId: string];
 }>();
 
 const scope = ref<ReviewDiffScope>('workingTree');
@@ -81,8 +90,9 @@ function start(): void {
       </div>
       <p class="rv-text">
         Starts a separate, read-only {{ providerLabel }} session that reviews this session's changes
-        against your original request, project instructions and test results. It uses your plan's
-        quota and only runs when you click.
+        against your original request, project instructions and test results.
+        <template v-if="autoFixEligible">It is billed to your API key.</template>
+        <template v-else>It uses your plan's quota and only runs when you click.</template>
       </p>
       <div class="rv-fields">
         <label class="rv-field">
@@ -102,6 +112,35 @@ function start(): void {
         </label>
       </div>
       <p class="rv-muted">Default depth follows the {{ strategyLabel }} strategy.</p>
+      <div v-if="autoFixEligible" class="rv-auto">
+        <label class="rv-check">
+          <input
+            type="checkbox"
+            :checked="autoFixEnabled"
+            aria-label="Auto-fix and re-review"
+            @change="emit('setAutoFix', ($event.target as HTMLInputElement).checked, autoFixRounds)"
+          />
+          Auto-fix and re-review
+        </label>
+        <select
+          :value="autoFixRounds"
+          :disabled="!autoFixEnabled"
+          aria-label="Maximum fix rounds"
+          @change="emit('setAutoFix', autoFixEnabled, Number(($event.target as HTMLSelectElement).value))"
+        >
+          <option v-for="n in maxAutoFixRounds" :key="n" :value="n">
+            up to {{ n }} round{{ n === 1 ? '' : 's' }}
+          </option>
+        </select>
+        <p class="rv-muted">
+          Metered API: each round sends the findings back for a fix, then reviews again. Every round
+          costs tokens; it stops when the review is clean or the cap is reached.
+        </p>
+      </div>
+      <p v-else class="rv-muted">
+        Fixes are sent one round per click. The automatic loop is available only for metered API
+        providers.
+      </p>
       <p v-if="error" class="rv-error" role="alert">{{ error }}</p>
       <button
         type="button"
@@ -118,6 +157,15 @@ function start(): void {
     <div v-else-if="run.status === 'running'" class="rv-card">
       <div class="rv-head">
         <span class="rv-title"><span class="rv-dot running" aria-hidden="true" /> Review in progress</span>
+      </div>
+      <div v-if="run.autoFixRounds > 0" class="rv-loop">
+        <span>
+          Auto-fix · review {{ run.round }} of {{ run.autoFixRounds + 1 }}
+          <template v-if="run.loopEnded"> · {{ run.loopEnded }}</template>
+        </span>
+        <button v-if="loopActive" type="button" class="rv-link" @click="emit('stopLoop', run.chainId)">
+          Stop
+        </button>
       </div>
       <p class="rv-text">
         Reviewing {{ run.files.length }} file{{ run.files.length === 1 ? '' : 's' }}
@@ -141,6 +189,22 @@ function start(): void {
         </span>
         <span class="rv-time mono">{{ elapsed }}</span>
       </div>
+      <div v-if="run.autoFixRounds > 0" class="rv-loop">
+        <span>
+          Auto-fix · review {{ run.round }} of {{ run.autoFixRounds + 1 }}
+          <template v-if="run.loopEnded"> · {{ run.loopEnded }}</template>
+        </span>
+        <button v-if="loopActive" type="button" class="rv-link" @click="emit('stopLoop', run.chainId)">
+          Stop
+        </button>
+      </div>
+      <p v-if="run.policy" class="rv-muted">
+        Repo policy:
+        <template v-if="run.policy.minSeverity">{{ run.policy.minSeverity }} and above</template>
+        <template v-else>all severities</template>
+        <template v-if="run.policy.exclude.length"> · {{ run.policy.exclude.length }} excluded path{{ run.policy.exclude.length === 1 ? '' : 's' }}</template>
+        <template v-if="run.policy.requireHumanApproval"> · human approval required</template>
+      </p>
 
       <template v-if="report?.parseError">
         <p class="rv-error" role="alert">{{ report.parseError }}</p>
@@ -208,9 +272,18 @@ function start(): void {
           </li>
         </ul>
         <p v-else class="rv-muted">No open findings. No findings does not guarantee the absence of defects.</p>
+        <p v-if="belowThreshold" class="rv-muted">
+          {{ belowThreshold }} finding{{ belowThreshold === 1 ? '' : 's' }} below the repo's minimum severity hidden.
+        </p>
 
         <div class="rv-verdict" :class="openFindings.length ? 'changes' : 'approved'">
-          {{ openFindings.length ? 'Changes requested' : 'Approved by reviewer — ready for your approval' }}
+          {{
+            openFindings.length
+              ? 'Changes requested'
+              : run.policy?.requireHumanApproval
+                ? 'Approved by reviewer — your approval is required before commit'
+                : 'Approved by reviewer — ready for your approval'
+          }}
         </div>
 
         <div class="rv-actions">
@@ -538,6 +611,46 @@ function start(): void {
 
 .rv-verdict.approved {
   color: var(--status-completed);
+}
+
+.rv-auto {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px;
+  border-radius: 7px;
+  background: var(--bg-canvas);
+}
+
+.rv-auto select {
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.rv-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.rv-loop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--accent-muted);
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .rv-actions {
