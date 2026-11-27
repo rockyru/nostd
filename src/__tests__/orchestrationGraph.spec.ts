@@ -25,7 +25,7 @@ describe('orchestrationGraph', () => {
     expect(runningEditSnap.modeLabel).toBe('Live workflow');
     expect(runningEditSnap.orchestratorEyebrow).toBe('ORCHESTRATOR');
     expect(runningEditSnap.orchestratorTitle).toBe('Antigravity');
-    expect(runningEditSnap.subagentsCount).toBe(3);
+    expect(runningEditSnap.subagentsCount).toBe(0);
     expect(runningEditSnap.completedCount).toBe(1);
     expect(runningEditSnap.executionTime).toBe('01:34');
     expect(runningEditSnap.stages.map((s) => `${s.title}:${s.status}`)).toEqual([
@@ -74,5 +74,49 @@ describe('orchestrationGraph', () => {
     expect(manualSnap.orchestratorEyebrow).toBe('DIRECT SESSION');
     expect(manualSnap.subagentsCount).toBe(0);
     expect(manualSnap.completedCount).toBe(0);
+  });
+
+  it('counts only detected subagent dispatches', () => {
+    const snap = computeOrchestrationSnapshot({
+      items: [
+        { id: 'u1', kind: 'user' },
+        { id: 't1', kind: 'tool', title: 'Task: explore repo', status: 'completed', raw: { toolName: 'Task' } },
+        { id: 't2', kind: 'tool', title: 'Task: find tests', status: 'completed', raw: { toolName: 'Task' } },
+      ],
+      workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+      providerLabel: 'Claude Code',
+      isLoading: false,
+      elapsedLabel: '00:10',
+    });
+    expect(snap.subagentsCount).toBe(2);
+  });
+
+  it('does not mark Validation for non-test commands', () => {
+    const snap = computeOrchestrationSnapshot({
+      items: [
+        { id: 'u1', kind: 'user' },
+        { id: 'c1', kind: 'tool', title: 'git status', status: 'completed', raw: { kind: 'execute' } },
+        { id: 'c2', kind: 'tool', title: 'Run command', status: 'completed', raw: { kind: 'execute', rawInput: { command: 'ls -la' } } },
+      ],
+      workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+      providerLabel: 'Claude Code',
+      isLoading: false,
+      elapsedLabel: '00:05',
+    });
+    expect(snap.stages.find((s) => s.id === 'validation')?.status).toBe('queued');
+  });
+
+  it('marks Validation running for a test command found in raw input', () => {
+    const snap = computeOrchestrationSnapshot({
+      items: [
+        { id: 'u1', kind: 'user' },
+        { id: 'c1', kind: 'tool', title: 'Bash', status: 'in_progress', raw: { kind: 'execute', rawInput: { command: 'pnpm vitest run' } } },
+      ],
+      workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+      providerLabel: 'Claude Code',
+      isLoading: true,
+      elapsedLabel: '00:05',
+    });
+    expect(snap.stages.find((s) => s.id === 'validation')?.status).toBe('running');
   });
 });
