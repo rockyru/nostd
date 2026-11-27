@@ -467,6 +467,102 @@ pub fn git_worktree_remove(root: &Path, worktree_path: &str) -> Result<(), AppEr
     Ok(())
 }
 
+/// A worktree of one repository, as shown per repository in Source Control (W6).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoWorktreeInfo {
+    pub path: String,
+    pub branch: Option<String>,
+    pub is_main: bool,
+    /// Created by nostd for an agent session (`<repo>-wt-*`, linked, not main).
+    pub is_agent: bool,
+    /// A live agent session currently runs in this worktree.
+    pub in_use: bool,
+    pub is_dirty: bool,
+}
+
+fn is_agent_worktree(root: &Path, wt: &GitWorktreeInfo) -> bool {
+    if wt.is_main {
+        return false;
+    }
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return false;
+    };
+    let (Some(repo_name), Some(parent)) = (
+        canon_root.file_name().and_then(|n| n.to_str()),
+        canon_root.parent(),
+    ) else {
+        return false;
+    };
+    let wt_path = Path::new(&wt.path);
+    wt_path.parent() == Some(parent)
+        && wt_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(&format!("{repo_name}-wt-")))
+}
+
+fn workdir_in_use(wt_path: &str, active_workdirs: &[String]) -> bool {
+    active_workdirs.iter().any(|w| {
+        w == wt_path
+            || fs::canonicalize(w)
+                .map(|c| c.to_string_lossy() == wt_path)
+                .unwrap_or(false)
+    })
+}
+
+/// Worktrees of `root`, flagged with agent ownership and live-session use.
+pub fn repo_worktrees(
+    root: &Path,
+    active_workdirs: &[String],
+) -> Result<Vec<RepoWorktreeInfo>, AppError> {
+    Ok(git_worktrees(root)?
+        .into_iter()
+        .map(|wt| RepoWorktreeInfo {
+            is_agent: is_agent_worktree(root, &wt),
+            in_use: workdir_in_use(&wt.path, active_workdirs),
+            path: wt.path,
+            branch: wt.branch,
+            is_main: wt.is_main,
+            is_dirty: wt.is_dirty,
+        })
+        .collect())
+}
+
+/// Removes an agent worktree of `root` only when it is clean and no live
+/// session uses it. Never forces: dirty work is always kept.
+pub fn remove_agent_worktree(
+    root: &Path,
+    worktree_path: &str,
+    active_workdirs: &[String],
+) -> Result<(), AppError> {
+    let canon = fs::canonicalize(worktree_path)
+        .map_err(|_| AppError::NotFound(format!("Worktree path not found: {worktree_path}")))?;
+    let canon_str = canon.to_string_lossy().to_string();
+    let wt = repo_worktrees(root, active_workdirs)?
+        .into_iter()
+        .find(|w| w.path == canon_str)
+        .ok_or_else(|| {
+            AppError::GitError(format!(
+                "Path is not a registered worktree of this repository: {canon_str}"
+            ))
+        })?;
+    if !wt.is_agent {
+        return Err(AppError::GitError(
+            "Only agent worktrees can be removed here".into(),
+        ));
+    }
+    if wt.in_use {
+        return Err(AppError::GitError(
+            "Worktree is in use by a running agent session".into(),
+        ));
+    }
+    if wt.is_dirty {
+        return Err(AppError::GitDirtyWorktree(canon_str));
+    }
+    git_worktree_remove(root, &canon_str)
+}
+
 /// GitHub `owner/repo` parsed from a workspace's `origin` remote.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -918,6 +1014,80 @@ mod tests {
                 .expect("missing")
                 .is_none()
         );
+    }
+
+    fn init_repo(container: &Path, name: &str) -> PathBuf {
+        let repo = container.join(name);
+        fs::create_dir_all(&repo).expect("create repo dir");
+        git_cmd(&repo, &["init", "-b", "main"]);
+        fs::write(repo.join("README.md"), "hello\n").expect("write README");
+        git_cmd(&repo, &["add", "README.md"]);
+        git_cmd(&repo, &["commit", "-m", "initial commit"]);
+        fs::canonicalize(&repo).expect("canon")
+    }
+
+    #[test]
+    fn two_repositories_hold_isolated_agent_worktrees_independently() {
+        let container = tempdir().expect("container");
+        let a = init_repo(container.path(), "alpha");
+        let b = init_repo(container.path(), "beta");
+
+        let wa = create_agent_session_worktree(&a, "aaaa1111").expect("wt a");
+        let wb = create_agent_session_worktree(&b, "bbbb2222").expect("wt b");
+        assert!(wa.path.contains("alpha-wt-"));
+        assert!(wb.path.contains("beta-wt-"));
+
+        // Each repository only lists its own worktrees.
+        let la = repo_worktrees(&a, std::slice::from_ref(&wa.path)).expect("list a");
+        let lb = repo_worktrees(&b, &[]).expect("list b");
+        assert_eq!(la.len(), 2);
+        assert_eq!(lb.len(), 2);
+        assert!(la.iter().all(|w| w.path != wb.path));
+        assert!(lb.iter().all(|w| w.path != wa.path));
+        let agent_a = la.iter().find(|w| w.path == wa.path).expect("agent a");
+        assert!(agent_a.is_agent && agent_a.in_use && !agent_a.is_dirty);
+        assert!(la.iter().any(|w| w.is_main && !w.is_agent));
+
+        // A worktree of the other repository is never removable through this one.
+        assert!(remove_agent_worktree(&a, &wb.path, &[]).is_err());
+        // The main worktree is never an agent worktree.
+        assert!(remove_agent_worktree(&a, a.to_str().unwrap(), &[]).is_err());
+        // In use: refused.
+        assert!(remove_agent_worktree(&a, &wa.path, std::slice::from_ref(&wa.path)).is_err());
+
+        // Dirty: refused and the work is kept.
+        let dirty_file = Path::new(&wb.path).join("work.txt");
+        fs::write(&dirty_file, "unsaved\n").expect("dirty");
+        let err = remove_agent_worktree(&b, &wb.path, &[]).unwrap_err();
+        assert!(matches!(err, AppError::GitDirtyWorktree(_)));
+        assert!(dirty_file.exists());
+
+        // Clean and unused: removed, other repository untouched.
+        remove_agent_worktree(&a, &wa.path, &[]).expect("remove a");
+        assert!(!Path::new(&wa.path).exists());
+        assert_eq!(repo_worktrees(&a, &[]).expect("a").len(), 1);
+        assert_eq!(repo_worktrees(&b, &[]).expect("b").len(), 2);
+
+        // A non-agent linked worktree is listed but not removable here.
+        let manual = container.path().join("manual-checkout");
+        git_cmd(
+            &b,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "manual",
+                manual.to_str().unwrap(),
+            ],
+        );
+        let lb = repo_worktrees(&b, &[]).expect("list b");
+        let m = lb
+            .iter()
+            .find(|w| w.branch.as_deref() == Some("manual"))
+            .expect("manual");
+        assert!(!m.is_agent);
+        assert!(remove_agent_worktree(&b, &m.path, &[]).is_err());
     }
 
     #[test]

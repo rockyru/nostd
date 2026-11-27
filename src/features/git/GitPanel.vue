@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { requestConfirm } from '../../utils/confirm';
-import { changeChip } from '../../utils/gitStatus';
+import { changeChip, worktreeRemovalBlocker } from '../../utils/gitStatus';
+import type { RepoWorktreeInfo } from '../../ipc/types';
 
 const store = useWorkspaceStore();
 const newBranchName = ref('');
@@ -16,6 +17,27 @@ function repoLine(repoId: string): string {
   if (!st || !st.isRepo) return 'not a Git repository';
   const n = st.entries.length;
   return `${st.branch ?? 'detached'} · ${n ? `${n} change${n === 1 ? '' : 's'}` : 'clean'}`;
+}
+
+/** Linked worktrees of a repository (the main checkout is the repo line itself). */
+function linkedWorktrees(repoId: string): RepoWorktreeInfo[] {
+  return (store.repoWorktreeLists[repoId] ?? []).filter((w) => !w.isMain);
+}
+
+function worktreeLabel(wt: RepoWorktreeInfo): string {
+  return wt.path.split('/').pop() || wt.path;
+}
+
+async function onRemoveRepoWorktree(repoId: string, repoName: string, wt: RepoWorktreeInfo): Promise<void> {
+  if (worktreeRemovalBlocker(wt)) return;
+  const ok = await requestConfirm({
+    title: 'Remove agent worktree',
+    message: `Remove the agent worktree "${worktreeLabel(wt)}" of ${repoName}? Its branch ${wt.branch ?? ''} is kept.`,
+    confirmLabel: 'Remove',
+    danger: true,
+  });
+  if (!ok) return;
+  await store.removeRepoWorktree(repoId, wt.path);
 }
 
 async function onCreateWorktree(): Promise<void> {
@@ -59,23 +81,51 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
 
     <section v-if="multiRoot && store.activeGroup" class="section repo-list" data-testid="git-repo-list">
       <div class="section-title">REPOSITORIES</div>
-      <button
-        v-for="r in store.activeGroup.repos"
-        :key="r.workspaceId"
-        type="button"
-        class="repo-line"
-        :class="{ focused: r.workspaceId === store.focusedRepoId }"
-        :title="r.canonicalPath"
-        @click="r.workspaceId !== store.focusedRepoId && store.switchRepository(r.workspaceId)"
-      >
-        <span class="repo-line-name">{{ r.name }}</span>
-        <span
-          class="repo-line-meta"
-          :class="{ dirty: (store.repoStatuses[r.workspaceId]?.entries.length ?? 0) > 0 }"
+      <template v-for="r in store.activeGroup.repos" :key="r.workspaceId">
+        <button
+          type="button"
+          class="repo-line"
+          :class="{ focused: r.workspaceId === store.focusedRepoId }"
+          :title="r.canonicalPath"
+          @click="r.workspaceId !== store.focusedRepoId && store.switchRepository(r.workspaceId)"
         >
-          {{ repoLine(r.workspaceId) }}
-        </span>
-      </button>
+          <span class="repo-line-name">{{ r.name }}</span>
+          <span
+            class="repo-line-meta"
+            :class="{ dirty: (store.repoStatuses[r.workspaceId]?.entries.length ?? 0) > 0 }"
+          >
+            {{ repoLine(r.workspaceId) }}
+          </span>
+        </button>
+        <ul v-if="linkedWorktrees(r.workspaceId).length" class="repo-wt-list" data-testid="repo-worktree-list">
+          <li
+            v-for="wt in linkedWorktrees(r.workspaceId)"
+            :key="wt.path"
+            class="repo-wt"
+            data-testid="repo-worktree"
+            :title="wt.path"
+          >
+            <span class="repo-wt-name">{{ wt.branch ?? worktreeLabel(wt) }}</span>
+            <span v-if="wt.isAgent" class="repo-wt-tag">agent</span>
+            <span v-if="wt.inUse" class="repo-wt-tag busy">in use</span>
+            <span class="repo-wt-tag" :class="wt.isDirty ? 'dirty' : 'clean'">
+              {{ wt.isDirty ? 'dirty' : 'clean' }}
+            </span>
+            <button
+              v-if="wt.isAgent"
+              type="button"
+              class="repo-wt-remove"
+              data-testid="repo-worktree-remove"
+              :disabled="worktreeRemovalBlocker(wt) !== null"
+              :title="worktreeRemovalBlocker(wt) ?? 'Remove this agent worktree'"
+              :aria-label="`Remove worktree ${worktreeLabel(wt)}`"
+              @click="onRemoveRepoWorktree(r.workspaceId, r.name, wt)"
+            >
+              ×
+            </button>
+          </li>
+        </ul>
+      </template>
     </section>
 
     <div v-if="!store.workspace" class="empty">Open a workspace to inspect Git status.</div>
@@ -263,6 +313,59 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
   font-size: 10.5px;
   font-weight: 400;
   color: var(--text-muted);
+}
+
+.repo-wt-list {
+  list-style: none;
+  margin: 0 0 2px;
+  padding: 0 10px 0 22px;
+}
+
+.repo-wt {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 1px 0;
+}
+
+.repo-wt-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, monospace);
+}
+
+.repo-wt-tag {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle);
+}
+
+.repo-wt-tag.dirty,
+.repo-wt-tag.busy {
+  color: var(--warning, #d6a64a);
+}
+
+.repo-wt-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 3px;
+}
+
+.repo-wt-remove:hover:not(:disabled) {
+  color: var(--danger, #e06c6c);
+}
+
+.repo-wt-remove:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .repo-line-meta.dirty {

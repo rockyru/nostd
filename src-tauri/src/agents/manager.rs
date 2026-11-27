@@ -1228,6 +1228,14 @@ impl AgentManager {
         Ok(())
     }
 
+    /// Working directories of every live session (worktree in-use checks).
+    pub fn active_workdirs(&self) -> Vec<String> {
+        self.sessions
+            .lock()
+            .map(|m| m.values().map(|s| s.workdir.clone()).collect())
+            .unwrap_or_default()
+    }
+
     pub fn active_session_count(&self) -> usize {
         self.sessions.lock().map(|m| m.len()).unwrap_or(0)
     }

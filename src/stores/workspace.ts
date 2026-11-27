@@ -7,6 +7,8 @@ import {
   deleteWorkspaceGroup as ipcDeleteWorkspaceGroup,
   listWorkspaceGroups,
   repoGitStatus,
+  repoWorktrees as fetchRepoWorktrees,
+  repoWorktreeRemove,
   repoListDirectory,
   repoSearch,
   removeRepoFromWorkspaceGroup,
@@ -45,6 +47,7 @@ import type {
   ExternalEditorInfo,
   GitBranchInfo,
   GitStatusSummary,
+  RepoWorktreeInfo,
   GitWorktreeInfo,
   PersistedTab,
   SearchMatch,
@@ -105,6 +108,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   );
   /** Git status of every repository in the current workspace (W4). */
   const repoStatuses = ref<Record<string, GitStatusSummary | null>>({});
+  /** Worktrees per workspace repository (W6); `null` when listing failed. */
+  const repoWorktreeLists = ref<Record<string, RepoWorktreeInfo[] | null>>({});
   /** Read-only trees of the workspace's other repositories, by repo then directory. */
   const repoEntries = ref<Record<string, Record<string, DirEntry[]>>>({});
   const repoExpanded = ref<Record<string, Record<string, boolean>>>({});
@@ -264,6 +269,41 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       }),
     );
     repoStatuses.value = next;
+    await refreshRepoWorktrees();
+  }
+
+  async function refreshRepoWorktrees(): Promise<void> {
+    const g = activeGroup.value;
+    if (!g) {
+      repoWorktreeLists.value = {};
+      return;
+    }
+    const next: Record<string, RepoWorktreeInfo[] | null> = {};
+    await Promise.all(
+      g.repos.map(async (r) => {
+        try {
+          next[r.workspaceId] = await fetchRepoWorktrees(r.workspaceId);
+        } catch {
+          next[r.workspaceId] = null;
+        }
+      }),
+    );
+    repoWorktreeLists.value = next;
+  }
+
+  /** Removes a clean, unused agent worktree of one repository. */
+  async function removeRepoWorktree(repoId: string, worktreePath: string): Promise<boolean> {
+    try {
+      clearError();
+      await repoWorktreeRemove(repoId, worktreePath);
+      statusMessage.value = `Removed worktree ${worktreePath}`;
+      if (repoId === focusedRepoId.value) await refreshGit();
+      await refreshRepoWorktrees();
+      return true;
+    } catch (err) {
+      setError(err);
+      return false;
+    }
   }
 
   async function loadRepoDirectory(repoId: string, relativePath = ''): Promise<void> {
@@ -1103,6 +1143,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     activeGroup,
     focusedRepoId,
     repoStatuses,
+    repoWorktreeLists,
+    refreshRepoWorktrees,
+    removeRepoWorktree,
     repoEntries,
     repoExpanded,
     searchAllRepos,

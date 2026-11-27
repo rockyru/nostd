@@ -189,6 +189,14 @@ export async function installTauriMock(
       const invokedCommands: Array<{ cmd: string; args: unknown }> = [];
 
       let groupClock = 0;
+      // Worktrees per repository path (W6); only the second repository has agent worktrees.
+      const repoWorktreeState: Record<string, Array<Record<string, unknown>>> = {
+        '/tmp/pulse-api': [
+          { path: '/tmp/pulse-api', branch: 'develop', isMain: true, isAgent: false, inUse: false, isDirty: true },
+          { path: '/tmp/pulse-api-wt-nostd-agent-aaaa1111', branch: 'nostd/agent-aaaa1111', isMain: false, isAgent: true, inUse: false, isDirty: false },
+          { path: '/tmp/pulse-api-wt-nostd-agent-bbbb2222', branch: 'nostd/agent-bbbb2222', isMain: false, isAgent: true, inUse: false, isDirty: true },
+        ],
+      };
       const workspaceGroups: Array<{
         id: string;
         name: string;
@@ -318,6 +326,18 @@ export async function installTauriMock(
               truncated: false,
               engine: 'mock',
             };
+          case 'repo_worktrees': {
+            const path = String(args.workspaceId ?? '').replace(/^w-/, '');
+            return structuredClone(repoWorktreeState[path] ?? []);
+          }
+          case 'repo_worktree_remove': {
+            const path = String(args.workspaceId ?? '').replace(/^w-/, '');
+            const list = repoWorktreeState[path] ?? [];
+            const wt = list.find((w) => w.path === args.worktreePath);
+            if (!wt || !wt.isAgent || wt.inUse || wt.isDirty) throw new Error('Refusing to remove worktree');
+            repoWorktreeState[path] = list.filter((w) => w !== wt);
+            return null;
+          }
           case 'repo_git_status':
             return {
               isRepo: true,

@@ -92,6 +92,8 @@ pub fn run() {
             commands::git_worktrees,
             commands::git_worktree_create,
             commands::git_worktree_remove,
+            commands::repo_worktrees,
+            commands::repo_worktree_remove,
             commands::list_server_profiles,
             commands::upsert_server_profile,
             commands::delete_server_profile,
