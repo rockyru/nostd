@@ -47,4 +47,20 @@ test.describe('multi-repository workspaces', () => {
 
     expect(tracker.errors).toEqual([]);
   });
+
+  test('explorer creates files and folders from a single New menu', async ({ page }) => {
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    const newBtn = page.getByTestId('explorer-new');
+    await newBtn.click();
+    await expect(page.getByRole('menuitem', { name: 'File' })).toBeVisible();
+    await page.getByRole('menuitem', { name: 'Folder' }).click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(page.locator('.new-file-input')).toHaveAttribute('placeholder', 'e.g. src/components');
+
+    await newBtn.click();
+    await page.getByRole('menuitem', { name: 'File' }).click();
+    await expect(page.locator('.new-file-input')).toHaveAttribute('placeholder', 'e.g. src/notes.md');
+  });
 });
