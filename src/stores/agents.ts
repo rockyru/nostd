@@ -442,7 +442,10 @@ export const useAgentsStore = defineStore('agents', () => {
     }
   }
 
-  async function startAcpSession(provider: AgentProviderId): Promise<AgentSessionSummary | null> {
+  async function startAcpSession(
+    provider: AgentProviderId,
+    options: { workdir?: string | null } = {},
+  ): Promise<AgentSessionSummary | null> {
     const desc = providers.value.find((p) => p.provider === provider);
     if (desc && !desc.enabled) {
       error.value = desc.disabledReason ?? `Provider ${provider} is disabled.`;
@@ -456,7 +459,8 @@ export const useAgentsStore = defineStore('agents', () => {
       let summary = await agentStartAcpSession(
         provider,
         profileId !== 'default' ? profileId : null,
-        isolateNewSessions.value,
+        options.workdir ? false : isolateNewSessions.value,
+        options.workdir ?? null,
       );
       if (approvalMode.value === 'auto') {
         try {
@@ -941,6 +945,48 @@ export const useAgentsStore = defineStore('agents', () => {
     attachments.value = attachments.value.filter((a) => a.id !== id);
   }
 
+  /**
+   * Starts a new session (optionally inside an existing worktree, e.g. a PR
+   * checkout), names it, pins it as a tab and sends the first prompt.
+   */
+  async function startTaskSession(
+    provider: AgentProviderId,
+    title: string,
+    prompt: string,
+    options: { workdir?: string | null } = {},
+  ): Promise<AgentSessionSummary | null> {
+    const summary = await startAcpSession(provider, options);
+    if (!summary) return null;
+    renameSession(summary.id, title);
+    if (!isSessionPinned(summary.id)) togglePinSession(summary.id);
+    void sendPrompt(prompt);
+    return summary;
+  }
+
+  /** Sends sanitized logs to a new agent session for diagnosis. */
+  async function startDiagnosisSession(
+    provider: AgentProviderId,
+    title: string,
+    sourceKind: DiagnosticSourceKind,
+    rawLogs: string,
+    question: string,
+  ): Promise<AgentSessionSummary | null> {
+    const att = await attachDiagnosticLog(title, sourceKind, rawLogs);
+    if (!att) return null;
+    const summary = await startAcpSession(provider);
+    if (!summary) return null;
+    renameSession(summary.id, title);
+    if (!isSessionPinned(summary.id)) togglePinSession(summary.id);
+    try {
+      const prompt = await agentBuildDiagnosticPrompt(question, [att]);
+      attachments.value = attachments.value.filter((a) => a.id !== att.id);
+      void sendPrompt(prompt);
+    } catch (err) {
+      error.value = formatIpcError(err);
+    }
+    return summary;
+  }
+
   async function sendDiagnosticPrompt(userQuestion: string): Promise<void> {
     try {
       clearError();
@@ -1033,5 +1079,7 @@ export const useAgentsStore = defineStore('agents', () => {
     removeDiagnosticAttachment,
     sendDiagnosticPrompt,
     extractProposedFixes,
+    startTaskSession,
+    startDiagnosisSession,
   };
 });

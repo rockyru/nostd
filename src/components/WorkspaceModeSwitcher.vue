@@ -50,10 +50,11 @@ const modeTabs: Array<{ id: WorkspaceMode; label: string; shortcut: string }> = 
             <path d="m16 7 5 5-5 5" />
             <path d="m13.5 4-3 16" />
           </template>
-          <!-- Agents: sparkles -->
+          <!-- Agents: bot -->
           <template v-else-if="m.id === 'agents'">
-            <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" />
-            <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" />
+            <path d="M12 4v3M9.5 4h5" />
+            <rect x="4" y="7" width="16" height="12" rx="3" />
+            <path d="M2 12v3M22 12v3M9 12v1.5M15 12v1.5M9.5 16h5" />
           </template>
           <!-- Ops: server stack -->
           <template v-else>

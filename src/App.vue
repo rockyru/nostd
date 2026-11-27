@@ -4,12 +4,10 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import FileTree from './features/explorer/FileTree.vue';
 import SearchPanel from './features/search/SearchPanel.vue';
 import GitPanel from './features/git/GitPanel.vue';
-import GitHubPanel from './features/github/GitHubPanel.vue';
-import GitHubDashboard from './features/github/GitHubDashboard.vue';
 import AgentsPanel from './features/agents/AgentsPanel.vue';
 import AgentDashboard from './features/agents/AgentDashboard.vue';
-import ServersPanel from './features/servers/ServersPanel.vue';
-import ServerDashboard from './features/servers/ServerDashboard.vue';
+import OpsPanel from './features/ops/OpsPanel.vue';
+import OpsWorkspace from './features/ops/OpsWorkspace.vue';
 import SettingsPanel from './features/settings/SettingsPanel.vue';
 import LocalPreviewPane from './features/preview/LocalPreviewPane.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
@@ -23,18 +21,22 @@ import ThemeSwitch from './components/ThemeSwitch.vue';
 import WorkspaceModeSwitcher from './components/WorkspaceModeSwitcher.vue';
 import AgentProviderPicker from './components/AgentProviderPicker.vue';
 import AgentSessionMenu from './components/AgentSessionMenu.vue';
+import ProviderIcon from './components/ProviderIcon.vue';
 import { requestConfirm } from './utils/confirm';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
 import { useAgentsStore } from './stores/agents';
 import { useGitHubStore } from './stores/github';
+import { useOpsStore } from './stores/ops';
 import { useServersStore } from './stores/servers';
+import { resolveSessionStatus } from './utils/sessionStatus';
 import { useWorkspaceStore, type WorkspaceMode } from './stores/workspace';
 
 const store = useWorkspaceStore();
 const serversStore = useServersStore();
 const githubStore = useGitHubStore();
 const agentsStore = useAgentsStore();
+const opsStore = useOpsStore();
 const terminalState = ref('idle');
 const showPreview = ref(false);
 const showCommandPalette = ref(false);
@@ -218,17 +220,12 @@ function switchWorkspaceMode(mode: WorkspaceMode, keepCurrentSidebar = false): v
   ) {
     store.setSidebarPanel('servers');
   }
-  if (store.settings.sidebarPanel === 'github') {
-    serversStore.closeDashboard();
-    githubStore.showDashboard = true;
-  } else if (serversStore.selectedServer) {
-    githubStore.closeDashboard();
-    serversStore.showDashboard = true;
-  }
+  // The Ops sidebar (ops store) decides which module is shown.
 }
 
 function openOpsSection(section: 'servers' | 'github'): void {
   sidebarCollapsed.value = false;
+  opsStore.openModule(section === 'github' ? 'pulls' : 'servers');
   store.setSidebarPanel(section);
   rememberSidebarForMode('ops', section, false);
   switchWorkspaceMode('ops', true);
@@ -237,20 +234,10 @@ function openOpsSection(section: 'servers' | 'github'): void {
 function syncModeForSidebarPanel(panel: SidebarPanelId): void {
   if (panel === 'agents') {
     switchWorkspaceMode('agents', true);
-  } else if (panel === 'servers') {
+  } else if (panel === 'servers' || panel === 'github') {
     applyWorkspaceModeState('ops');
     agentsStore.showDashboard = false;
     agentsStore.splitEditor = false;
-    githubStore.closeDashboard();
-    if (serversStore.selectedServer) {
-      serversStore.showDashboard = true;
-    }
-  } else if (panel === 'github') {
-    applyWorkspaceModeState('ops');
-    agentsStore.showDashboard = false;
-    agentsStore.splitEditor = false;
-    serversStore.closeDashboard();
-    githubStore.showDashboard = true;
   } else if (
     (panel === 'explorer' || panel === 'search' || panel === 'git') &&
     currentMode.value === 'ops'
@@ -280,36 +267,51 @@ const isPreviewableFile = computed(() => {
   return /\.(md|markdown|mdx|json|jsonc|csv|tsv)$/.test(name);
 });
 
+/** Global indicator for agents working in the background, from any workspace. */
 const topbarAgentStatus = computed(() => {
-  const sess = agentsStore.activeSession;
-  if (sess) {
-    const state = agentsStore.loading ? 'running' : sess.state;
+  const live = agentsStore.sessions.filter((sess) => sess.state !== 'closed');
+  const statuses = live.map((sess) =>
+    resolveSessionStatus({
+      state: sess.state,
+      promptInFlight: sess.id === agentsStore.activeSessionId && agentsStore.loading,
+      hasPendingPermission: agentsStore.pendingPermissions.some((p) => p.sessionId === sess.id),
+      finishedUnseen: agentsStore.isFinishedUnseen(sess.id),
+    }),
+  );
+  const count = (kind: string) => statuses.filter((st) => st.kind === kind).length;
+  // Distinct providers with live sessions (active session first), else the preferred one.
+  const providerIds = [
+    ...new Set(
+      [agentsStore.activeSession, ...live]
+        .filter((sess): sess is NonNullable<typeof sess> => Boolean(sess))
+        .map((sess) => sess.provider),
+    ),
+  ].slice(0, 3);
+  const awaiting = count('awaiting');
+  const running = count('running');
+  const failed = count('failed');
+  const completed = count('completed');
+  if (live.length === 0) {
+    const anyProvider = agentsStore.providers.some(
+      (p) => (p.provider === 'claude-terminal' || p.transport === 'acp-v1') && p.enabled,
+    );
     return {
-      name: sess.agentName ?? sess.provider,
-      state,
-      tone:
-        state === 'ready'
-          ? 'ok'
-          : state === 'running'
-            ? 'run'
-            : state === 'awaiting-approval' || state === 'auth-required'
-              ? 'warn'
-              : '',
+      label: 'No agents running',
+      detail: anyProvider ? 'Start one from Agents' : 'No agent CLI installed',
+      tone: 'idle',
+      providers: anyProvider ? [agentsStore.preferredProvider] : [],
     };
   }
-  const enabledProvider = agentsStore.providers.find(
-    (p) => (p.provider === 'claude-terminal' || p.transport === 'acp-v1') && p.enabled,
-  );
+  const parts: string[] = [];
+  if (running) parts.push(`${running} running`);
+  if (awaiting) parts.push(`${awaiting} need${awaiting === 1 ? 's' : ''} you`);
+  if (completed) parts.push(`${completed} finished`);
+  if (failed) parts.push(`${failed} failed`);
   return {
-    name: enabledProvider
-      ? enabledProvider.provider === 'antigravity'
-        ? 'Antigravity'
-        : enabledProvider.provider === 'claude-terminal'
-          ? 'Claude Code'
-          : enabledProvider.displayName
-      : store.workspace?.name ?? 'nostd AI',
-    state: enabledProvider ? 'ready' : 'cli not installed',
-    tone: enabledProvider ? 'ok' : '',
+    label: `${live.length} agent${live.length === 1 ? '' : 's'}`,
+    detail: parts.length > 0 ? parts.join(' · ') : 'all ready',
+    tone: awaiting ? 'awaiting' : failed ? 'failed' : running ? 'running' : completed ? 'completed' : 'ready',
+    providers: providerIds,
   };
 });
 
@@ -348,9 +350,8 @@ const railItems: Array<{ id: SidebarPanelId; label: string; short: string }> = [
   { id: 'explorer', label: 'Explorer', short: 'Files' },
   { id: 'search', label: 'Search', short: 'Find' },
   { id: 'git', label: 'Source Control', short: 'Git' },
-  { id: 'github', label: 'GitHub', short: 'GH' },
   { id: 'agents', label: 'AI Agents', short: 'AI' },
-  { id: 'servers', label: 'Servers & SSH', short: 'SSH' },
+  { id: 'servers', label: 'Operations', short: 'Ops' },
   { id: 'settings', label: 'Settings', short: 'Prefs' },
 ];
 
@@ -546,6 +547,7 @@ watch(
     void serversStore.refreshProfiles(wsId);
     void githubStore.loadWorkspaceBinding();
     githubStore.closeDashboard();
+    opsStore.reset();
   },
 );
 
@@ -575,6 +577,7 @@ watch(
   () => serversStore.showDashboard,
   (open) => {
     if (open) {
+      opsStore.openModule('servers');
       githubStore.closeDashboard();
       agentsStore.showDashboard = false;
       agentsStore.splitEditor = false;
@@ -587,6 +590,13 @@ watch(
   () => githubStore.showDashboard,
   (open) => {
     if (open) {
+      opsStore.openModule(
+        githubStore.activeTab === 'pulls'
+          ? 'pulls'
+          : githubStore.activeTab === 'actions'
+            ? 'actions'
+            : 'deployments',
+      );
       serversStore.closeDashboard();
       agentsStore.showDashboard = false;
       agentsStore.splitEditor = false;
@@ -726,13 +736,20 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="topbar-agent-status"
-          title="Active AI agent status (switch to Agents)"
+          :title="`${topbarAgentStatus.label}: ${topbarAgentStatus.detail} (open Agents)`"
           @click="switchWorkspaceMode('agents')"
         >
-          <span class="topbar-agent-name">{{ topbarAgentStatus.name }}</span>
-          <span class="topbar-agent-badge" :class="topbarAgentStatus.tone">
-            {{ topbarAgentStatus.state }}
+          <span class="agent-status-dot" :class="`is-${topbarAgentStatus.tone}`" aria-hidden="true" />
+          <span v-if="topbarAgentStatus.providers.length" class="topbar-agent-icons" aria-hidden="true">
+            <ProviderIcon
+              v-for="pid in topbarAgentStatus.providers"
+              :key="pid"
+              :provider="pid"
+              :size="14"
+            />
           </span>
+          <span class="topbar-agent-name">{{ topbarAgentStatus.label }}</span>
+          <span class="topbar-agent-detail">{{ topbarAgentStatus.detail }}</span>
         </button>
       </div>
 
@@ -772,7 +789,10 @@ onBeforeUnmount(() => {
           type="button"
           class="rail-btn"
           :class="{
-            active: !sidebarCollapsed && store.settings.sidebarPanel === item.id,
+            active:
+              !sidebarCollapsed &&
+              (store.settings.sidebarPanel === item.id ||
+                (item.id === 'servers' && store.settings.sidebarPanel === 'github')),
             'rail-bottom': item.id === 'settings',
           }"
           :title="item.label"
@@ -788,9 +808,10 @@ onBeforeUnmount(() => {
           <FileTree v-if="store.settings.sidebarPanel === 'explorer'" />
           <SearchPanel v-else-if="store.settings.sidebarPanel === 'search'" />
           <GitPanel v-else-if="store.settings.sidebarPanel === 'git'" />
-          <GitHubPanel v-else-if="store.settings.sidebarPanel === 'github'" />
           <AgentsPanel v-else-if="store.settings.sidebarPanel === 'agents'" />
-          <ServersPanel v-else-if="store.settings.sidebarPanel === 'servers'" />
+          <OpsPanel
+            v-else-if="store.settings.sidebarPanel === 'servers' || store.settings.sidebarPanel === 'github'"
+          />
           <SettingsPanel v-else />
         </div>
         <div
@@ -802,37 +823,7 @@ onBeforeUnmount(() => {
 
       <section class="center-pane">
         <template v-if="currentMode === 'ops'">
-          <ServerDashboard v-if="serversStore.showDashboard && serversStore.selectedServer" />
-          <GitHubDashboard v-else-if="githubStore.showDashboard" />
-          <div v-else class="ops-landing-wrap">
-            <div class="ops-landing">
-              <div class="ops-landing-shell">
-                <div class="ops-landing-head">
-                  <h2>Operations Control Plane</h2>
-                  <p>
-                    Connect to remote Linux hosts over SSH, inspect GitHub Actions workflows and PRs,
-                    and manage deployments from one workspace.
-                  </p>
-                </div>
-                <div class="ops-cards">
-                  <button type="button" class="ops-card" @click="openOpsSection('servers')">
-                    <RailIcon name="servers" :size="20" />
-                    <div class="ops-card-title">Servers &amp; SSH</div>
-                    <div class="ops-card-desc">
-                      Manage server profiles, host-key fingerprints, SFTP transfers, and live metrics.
-                    </div>
-                  </button>
-                  <button type="button" class="ops-card" @click="openOpsSection('github')">
-                    <RailIcon name="github" :size="20" />
-                    <div class="ops-card-title">GitHub Pipelines &amp; PRs</div>
-                    <div class="ops-card-desc">
-                      Browse repository pull requests, workflow runs, redacted logs, and environments.
-                    </div>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
+          <OpsWorkspace />
         </template>
 
         <template v-else>
@@ -1304,29 +1295,20 @@ onBeforeUnmount(() => {
   max-width: 185px;
 }
 
-.topbar-agent-badge {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-  flex-shrink: 0;
+.topbar-agent-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
 }
 
-.topbar-agent-badge.ok {
-  background: var(--accent-muted);
-  color: var(--accent);
-}
-
-.topbar-agent-badge.run {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-}
-
-.topbar-agent-badge.warn {
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
-  color: var(--warn);
+.topbar-agent-detail {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 200px;
 }
 
 .topbar-search {
@@ -1664,110 +1646,6 @@ onBeforeUnmount(() => {
   background: var(--accent);
   color: var(--on-accent);
   font-weight: 600;
-}
-
-.ops-landing-wrap {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.ops-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 40px;
-  padding: 6px 16px;
-  box-sizing: border-box;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  flex-shrink: 0;
-}
-
-.ops-header-switcher {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  padding-left: 12px;
-  border-left: 1px solid var(--border-subtle);
-}
-
-.ops-header-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.ops-landing {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 32px 24px;
-  overflow-y: auto;
-  background: var(--bg-canvas);
-}
-
-.ops-landing-shell {
-  width: 100%;
-  max-width: 640px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.ops-landing-head h2 {
-  margin: 0 0 6px;
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.ops-landing-head p {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-}
-
-.ops-cards {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.ops-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 16px;
-  border-radius: 8px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
-  text-align: left;
-  cursor: pointer;
-}
-
-.ops-card:hover {
-  background: var(--bg-elevated);
-  border-color: var(--accent);
-}
-
-.ops-card-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.ops-card-desc {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.45;
 }
 
 .tab {

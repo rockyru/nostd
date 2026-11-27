@@ -29,6 +29,7 @@ import type {
   GitHubEnvironment,
   GitHubJobLogs,
   GitHubPullRequest,
+  GitHubPullFile,
   GitHubRepoSlug,
   GitHubRepoSummary,
   GitHubWorkflowDef,
@@ -402,6 +403,28 @@ export async function githubListPulls(
   });
 }
 
+export async function githubListPullFiles(
+  slug: string,
+  number: number,
+  requestId?: string,
+): Promise<GitHubApiResult<GitHubPullFile[]>> {
+  return invoke<GitHubApiResult<GitHubPullFile[]>>('github_list_pull_files', {
+    slug,
+    number,
+    requestId: requestId ?? null,
+  });
+}
+
+/** Opens an https://github.com/ page in the system browser (validated in Rust). */
+export async function openGithubUrl(url: string): Promise<void> {
+  return invoke<void>('open_github_url', { url });
+}
+
+/** Checks out a pull request into a `nostd/pr-<n>` worktree. */
+export async function gitWorktreeForPull(number: number): Promise<GitWorktreeInfo> {
+  return invoke<GitWorktreeInfo>('git_worktree_for_pull', { number });
+}
+
 export async function githubListWorkflowRuns(
   slug: string,
   page = 1,
@@ -492,11 +515,13 @@ export async function agentStartAcpSession(
   provider: AgentProviderId,
   profileId?: string | null,
   isolate = false,
+  workdir: string | null = null,
 ): Promise<AgentSessionSummary> {
   return invoke<AgentSessionSummary>('agent_start_acp_session', {
     provider,
     profileId: profileId ?? null,
     isolate,
+    workdir,
   });
 }
 
