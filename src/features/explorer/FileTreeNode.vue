@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import FileTypeIcon from '../../components/FileTypeIcon.vue';
+import TreeCaret from '../../components/TreeCaret.vue';
 import type { DirEntry } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
@@ -104,9 +105,7 @@ async function onDeleteEntry(entry: DirEntry): Promise<void> {
       @contextmenu.prevent.stop="onContextMenu($event)"
     >
       <span class="chevron">
-        <template v-if="entry.isDir">
-          {{ store.expandedDirs[entry.relativePath] ? '▾' : '▸' }}
-        </template>
+        <TreeCaret v-if="entry.isDir" :open="Boolean(store.expandedDirs[entry.relativePath])" />
       </span>
       <FileTypeIcon
         :name="entry.name"
@@ -222,8 +221,10 @@ async function onDeleteEntry(entry: DirEntry): Promise<void> {
 }
 
 .chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 12px;
-  text-align: center;
   color: var(--text-muted);
   flex-shrink: 0;
 }

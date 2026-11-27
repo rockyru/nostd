@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import FileTreeNode from './FileTreeNode.vue';
+import RepoTreeNode from './RepoTreeNode.vue';
+import TreeCaret from '../../components/TreeCaret.vue';
 
 const store = useWorkspaceStore();
 const agents = useAgentsStore();
@@ -11,6 +13,30 @@ const createMode = ref<'file' | 'folder'>('file');
 const createPath = ref('');
 const createInputRef = ref<HTMLInputElement | null>(null);
 const newMenuOpen = ref(false);
+
+/** Multi-root view when the current workspace has more than one repository. */
+const multiRoot = computed(() => (store.activeGroup?.repos.length ?? 0) > 1);
+const openRoots = ref<Record<string, boolean>>({});
+
+function isRootOpen(repoId: string): boolean {
+  // The focused repository starts open; others start collapsed.
+  return openRoots.value[repoId] ?? repoId === store.focusedRepoId;
+}
+
+function toggleRoot(repoId: string): void {
+  const open = !isRootOpen(repoId);
+  openRoots.value = { ...openRoots.value, [repoId]: open };
+  if (open && repoId !== store.focusedRepoId && !store.repoEntries[repoId]?.['']) {
+    void store.loadRepoDirectory(repoId, '');
+  }
+}
+
+function rootMeta(repoId: string): string {
+  const st = store.repoStatuses[repoId];
+  if (!st?.isRepo) return '';
+  const n = st.entries.length;
+  return `${st.branch ?? 'detached'}${n ? ` · ${n} change${n === 1 ? '' : 's'}` : ''}`;
+}
 
 function pickNew(mode: 'file' | 'folder'): void {
   newMenuOpen.value = false;
@@ -120,12 +146,51 @@ async function submitCreate(): Promise<void> {
 
     <div class="explorer-list">
       <div v-if="!store.workspace" class="empty">Open a workspace folder to browse files.</div>
-      <FileTreeNode
-        v-for="entry in store.entriesByDir[''] ?? []"
-        :key="entry.relativePath"
-        :entry="entry"
-        :depth="0"
-      />
+      <template v-else-if="multiRoot && store.activeGroup">
+        <section v-for="repo in store.activeGroup.repos" :key="repo.workspaceId" class="repo-root">
+          <button
+            type="button"
+            class="repo-root-head"
+            :class="{ focused: repo.workspaceId === store.focusedRepoId }"
+            :title="repo.canonicalPath"
+            data-testid="explorer-repo-root"
+            @click="toggleRoot(repo.workspaceId)"
+          >
+            <span class="chev"><TreeCaret :open="isRootOpen(repo.workspaceId)" /></span>
+            <span class="repo-root-name">{{ repo.name }}</span>
+            <span class="repo-root-meta" :title="rootMeta(repo.workspaceId)">{{
+              rootMeta(repo.workspaceId)
+            }}</span>
+          </button>
+          <template v-if="isRootOpen(repo.workspaceId)">
+            <template v-if="repo.workspaceId === store.focusedRepoId">
+              <FileTreeNode
+                v-for="entry in store.entriesByDir[''] ?? []"
+                :key="entry.relativePath"
+                :entry="entry"
+                :depth="0"
+              />
+            </template>
+            <template v-else>
+              <RepoTreeNode
+                v-for="entry in store.repoEntries[repo.workspaceId]?.[''] ?? []"
+                :key="entry.relativePath"
+                :repo-id="repo.workspaceId"
+                :entry="entry"
+                :depth="0"
+              />
+            </template>
+          </template>
+        </section>
+      </template>
+      <template v-else>
+        <FileTreeNode
+          v-for="entry in store.entriesByDir[''] ?? []"
+          :key="entry.relativePath"
+          :entry="entry"
+          :depth="0"
+        />
+      </template>
     </div>
   </aside>
 </template>
@@ -263,6 +328,58 @@ async function submitCreate(): Promise<void> {
   flex: 1;
   overflow-y: auto;
   padding: 4px 0;
+}
+
+.repo-root-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.repo-root-head:hover {
+  background: var(--bg-hover);
+}
+
+.repo-root-head.focused .repo-root-name {
+  color: var(--text-primary);
+}
+
+.repo-root-head .chev {
+  display: inline-flex;
+  width: 12px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.repo-root-name {
+  flex-shrink: 0;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Branch and changes give way first, truncating on the right. */
+.repo-root-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-weight: 400;
+  font-size: 10.5px;
+  color: var(--text-muted);
 }
 
 .empty {

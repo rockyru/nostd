@@ -259,7 +259,7 @@ export async function installTauriMock(
           case 'plugin:dialog|open':
             return (window as unknown as { __nextPickedFolder?: string | null }).__nextPickedFolder ?? null;
           case 'workspace_group_list':
-            return [...workspaceGroups].sort((a, b) => b.lastOpenedMs - a.lastOpenedMs);
+            return structuredClone(workspaceGroups).sort((a, b) => b.lastOpenedMs - a.lastOpenedMs);
           case 'workspace_group_create': {
             const g = {
               id: `g-${workspaceGroups.length + 1}`,
@@ -269,7 +269,7 @@ export async function installTauriMock(
               repos: [] as Array<{ workspaceId: string; name: string; canonicalPath: string; role: null }>,
             };
             workspaceGroups.push(g);
-            return g;
+            return structuredClone(g);
           }
           case 'workspace_group_add_repo': {
             const g = workspaceGroups.find((x) => x.id === args.groupId)!;
@@ -280,25 +280,61 @@ export async function installTauriMock(
             }
             g.activeRepoId = repoId;
             g.lastOpenedMs = ++groupClock;
-            return g;
+            return structuredClone(g);
           }
           case 'workspace_group_activate': {
             const g = workspaceGroups.find((x) => x.id === args.groupId)!;
             if (args.workspaceId) g.activeRepoId = String(args.workspaceId);
             g.lastOpenedMs = ++groupClock;
-            return g;
+            return structuredClone(g);
           }
           case 'workspace_group_rename': {
             const g = workspaceGroups.find((x) => x.id === args.groupId)!;
             g.name = String(args.name);
-            return g;
+            return structuredClone(g);
           }
           case 'workspace_group_remove_repo': {
             const g = workspaceGroups.find((x) => x.id === args.groupId)!;
             g.repos = g.repos.filter((r) => r.workspaceId !== args.workspaceId);
             if (g.activeRepoId === args.workspaceId) g.activeRepoId = g.repos[0]?.workspaceId ?? null;
-            return g;
+            return structuredClone(g);
           }
+          case 'search_workspace':
+            return {
+              matches: [{ relativePath: 'src/main.ts', lineNumber: 1, column: 1, lineText: 'login()' }],
+              truncated: false,
+              engine: 'mock',
+            };
+          case 'repo_list_directory':
+            return String(args.relativePath ?? '') === ''
+              ? [
+                  { name: 'routes', relativePath: 'routes', isDir: true, isSymlink: false, sizeBytes: null },
+                  { name: 'composer.json', relativePath: 'composer.json', isDir: false, isSymlink: false, sizeBytes: 12 },
+                ]
+              : [{ name: 'api.php', relativePath: 'routes/api.php', isDir: false, isSymlink: false, sizeBytes: 20 }];
+          case 'repo_search':
+            return {
+              matches: [{ relativePath: 'routes/api.php', lineNumber: 4, column: 1, lineText: 'Route::post("login")' }],
+              truncated: false,
+              engine: 'mock',
+            };
+          case 'repo_git_status':
+            return {
+              isRepo: true,
+              branch: 'develop',
+              headSha: 'ffff000',
+              dirty: true,
+              ahead: 0,
+              behind: 0,
+              entries: ['routes/api.php', 'composer.json'].map((relativePath) => ({
+                relativePath,
+                indexStatus: ' ',
+                worktreeStatus: 'M',
+                staged: false,
+                unstaged: true,
+                untracked: false,
+              })),
+            };
           case 'workspace_group_delete': {
             const i = workspaceGroups.findIndex((x) => x.id === args.groupId);
             if (i >= 0) workspaceGroups.splice(i, 1);

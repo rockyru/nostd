@@ -25,6 +25,11 @@ vi.mock('../ipc/client', async (importOriginal) => {
     addRepoToWorkspaceGroup: vi.fn(),
     removeRepoFromWorkspaceGroup: vi.fn(),
     activateWorkspaceGroup: vi.fn(),
+    searchWorkspace: vi.fn(),
+    readFile: vi.fn(),
+    repoSearch: vi.fn(),
+    repoGitStatus: vi.fn(),
+    repoListDirectory: vi.fn(),
   };
 });
 
@@ -159,6 +164,85 @@ describe('workspace groups', () => {
     expect(ipcClient.createWorkspaceGroup).toHaveBeenCalledTimes(1);
     expect(store.activeGroup?.repos.map((r) => r.name)).toEqual(['pulse-api', 'pulse-web']);
     expect(store.workspace?.canonicalPath).toBe('/src/pulse-web');
+  });
+
+  it('searches every repository, tags matches, and opens a match in another repository', async () => {
+    vi.mocked(ipcClient.listWorkspaceGroups).mockResolvedValue([group()]);
+    vi.mocked(ipcClient.searchWorkspace).mockResolvedValue({
+      matches: [{ relativePath: 'src/App.vue', lineNumber: 3, column: 1, lineText: 'login()' }],
+      truncated: false,
+      engine: 'rg',
+    });
+    vi.mocked(ipcClient.repoSearch).mockResolvedValue({
+      matches: [{ relativePath: 'routes/api.php', lineNumber: 9, column: 1, lineText: 'login' }],
+      truncated: true,
+      engine: 'rg',
+    });
+    vi.mocked(ipcClient.readFile).mockResolvedValue({
+      relativePath: 'routes/api.php',
+      content: '<?php\n',
+      sizeBytes: 6,
+      modifiedMs: 1,
+    } as Awaited<ReturnType<typeof ipcClient.readFile>>);
+    const store = useWorkspaceStore();
+    await store.initApp();
+    expect(store.focusedRepoId).toBe('w-web');
+
+    await store.runSearch('login');
+    expect(ipcClient.repoSearch).toHaveBeenCalledWith('w-api', 'login', false, 150);
+    expect(store.searchResults.map((m) => `${m.repoName}:${m.relativePath}`)).toEqual([
+      'pulse-web:src/App.vue',
+      'pulse-api:routes/api.php',
+    ]);
+    expect(store.searchTruncated).toBe(true);
+
+    // Focused-only search skips the other repositories.
+    vi.mocked(ipcClient.repoSearch).mockClear();
+    store.searchAllRepos = false;
+    await store.runSearch('login');
+    expect(ipcClient.repoSearch).not.toHaveBeenCalled();
+    expect(store.searchResults).toHaveLength(1);
+
+    vi.mocked(ipcClient.activateWorkspaceGroup).mockResolvedValueOnce(group({ activeRepoId: 'w-api' }));
+    await store.openSearchMatch({
+      relativePath: 'routes/api.php',
+      lineNumber: 9,
+      column: 1,
+      lineText: 'login',
+      repoId: 'w-api',
+      repoName: 'pulse-api',
+    });
+    expect(ipcClient.openWorkspace).toHaveBeenLastCalledWith('/src/pulse-api');
+    expect(store.focusedRepoId).toBe('w-api');
+    expect(store.activeTabPath).toBe('routes/api.php');
+  });
+
+  it('loads Git status and read-only trees for repositories that are not focused', async () => {
+    vi.mocked(ipcClient.listWorkspaceGroups).mockResolvedValue([group()]);
+    vi.mocked(ipcClient.repoGitStatus).mockResolvedValue({
+      isRepo: true,
+      branch: 'main',
+      headSha: 'abc',
+      dirty: true,
+      ahead: 0,
+      behind: 0,
+      entries: [{ path: 'a.php', status: 'M', staged: false }],
+    } as unknown as Awaited<ReturnType<typeof ipcClient.repoGitStatus>>);
+    vi.mocked(ipcClient.repoListDirectory).mockResolvedValue([
+      { name: 'routes', relativePath: 'routes', isDir: true, isSymlink: false, sizeBytes: null },
+    ]);
+    const store = useWorkspaceStore();
+    await store.initApp();
+
+    await store.refreshRepoStatuses();
+    expect(ipcClient.repoGitStatus).toHaveBeenCalledWith('w-api');
+    expect(ipcClient.repoGitStatus).not.toHaveBeenCalledWith('w-web');
+    expect(store.repoStatuses['w-api']?.branch).toBe('main');
+
+    await store.toggleRepoDirectory('w-api', 'routes');
+    expect(ipcClient.repoListDirectory).toHaveBeenCalledWith('w-api', 'routes');
+    expect(store.repoExpanded['w-api']?.routes).toBe(true);
+    expect(store.repoEntries['w-api']?.routes).toHaveLength(1);
   });
 
   it('deleting the active workspace falls back to the next one', async () => {

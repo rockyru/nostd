@@ -670,6 +670,20 @@ impl StorageService {
             .ok_or_else(|| AppError::NotFound(format!("Workspace {group_id}")))
     }
 
+    /// Canonical path of a repository, but only if some workspace contains it.
+    pub fn grouped_repo_path(&self, workspace_id: &str) -> Result<Option<String>, AppError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT w.canonical_path FROM workspaces w
+             WHERE w.id = ?1
+               AND EXISTS (SELECT 1 FROM workspace_group_repos r WHERE r.workspace_id = w.id)",
+            params![workspace_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)
+    }
+
     pub fn create_workspace_group(&self, name: &str) -> Result<WorkspaceGroup, AppError> {
         let name = validate_group_name(name)?;
         let id = Uuid::new_v4().to_string();
@@ -2170,6 +2184,30 @@ mod tests {
             .expect("list ws")
             .iter()
             .any(|w| w.id == api));
+    }
+
+    #[test]
+    fn grouped_repo_path_only_resolves_repositories_in_a_workspace() {
+        let svc = StorageService::open_in_memory().expect("in-memory db");
+        let loose = svc
+            .upsert_workspace("/tmp/loose", "loose")
+            .expect("upsert loose");
+        let g = svc.create_workspace_group("W").expect("create");
+        let g = svc
+            .add_repo_to_workspace_group(&g.id, "/tmp/member", "member")
+            .expect("add");
+        let member = g.repos[0].workspace_id.clone();
+
+        assert_eq!(
+            svc.grouped_repo_path(&member).expect("lookup").as_deref(),
+            Some("/tmp/member")
+        );
+        assert_eq!(svc.grouped_repo_path(&loose.id).expect("lookup"), None);
+        assert_eq!(svc.grouped_repo_path("missing").expect("lookup"), None);
+
+        svc.remove_repo_from_workspace_group(&g.id, &member)
+            .expect("remove");
+        assert_eq!(svc.grouped_repo_path(&member).expect("lookup"), None);
     }
 
     #[test]
