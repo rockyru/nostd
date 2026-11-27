@@ -5,12 +5,12 @@
 
 ## 1. Local Provider CLI Inventory
 
-| Provider | CLI / Binary Checked | Local Status (2026-11-26) | Auth / Billing Mode (MVP) | Gate Status |
+| Provider | CLI / Binary Checked | Local Status (2026-11-27) | Auth / Billing Mode (MVP) | Gate Status |
 |---|---|---|---|---|
-| **Google Antigravity** | `/Users/rutherbergonia/.local/bin/agy` (`1.5.17`) | **Installed** (`agy acp --stdio` available) | Interactive ACP v1 (`oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform` observed in `initialize`) | **Protocol smoke PASSED; live prompt/billing test DEFERRED** (requires explicit owner login + Phase 4) |
-| **OpenAI Codex** | `/opt/homebrew/bin/codex` (`0.172.0`, Homebrew cask) | **Installed** 2026-11-27; owner signed in via Codex (ChatGPT Plus) | Official Codex CLI in PTY; App Server chat eligible for personal local use (see §5) | **App Server read-only smoke PASSED** (2026-11-27); live prompt test pending owner go-ahead |
-| **Anthropic Claude** | `claude` | **Not installed** on local machine | Official interactive `claude` terminal in PTY ONLY; never intercept tokens or claim unauthorized consumer OAuth adapter | **BLOCKED (CLI absent)** for live auth/billing check |
-| **Ollama / Local** | Local endpoint | Not required in Phase 0B | Local inference (user-managed models) | Deferred |
+| **Google Antigravity** | `/Users/rutherbergonia/.local/bin/agy` (`1.5.18`; `1.5.17` at Phase 0B) | **Installed** (`agy acp --stdio` available) | Interactive ACP v1 (`oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform` observed in `initialize`) | **Protocol smoke PASSED; live prompt/billing test DEFERRED** (requires explicit owner login before public release) |
+| **OpenAI Codex** | `/opt/homebrew/bin/codex` (`0.172.0`, Homebrew cask) | **Installed** 2026-11-27; owner signed in via Codex (ChatGPT Plus) | Official Codex CLI in PTY; App Server chat eligible for personal local use (see §5; SIWC required before public distribution) | **Live App Server tests PASSED** (`live_codex_turn` & `live_codex_interrupt` against `codex` `0.172.0`) |
+| **Anthropic Claude** | `/Users/rutherbergonia/.local/bin/claude` (`2.1.332`) | **Installed** locally | Unmodified official `claude` binary (stream-json prompt mode & interactive PTY); user-managed login, no token interception | **CLI installed; live owner-authed billing smoke DEFERRED** before public release |
+| **Ollama / Local** | Local endpoint | Pending Phase 9+ implementation | Local inference (user-managed models) | Pending |
 
 ## 2. Real Observed `agy acp --stdio` v1 Smoke Output
 
