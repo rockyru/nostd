@@ -8,6 +8,7 @@ import { ciHealth, memoryPct, pullState, serverHealth } from '../../utils/ops';
 import { usageTone } from '../../utils/turnTelemetry';
 import OpsIcon from './OpsIcon.vue';
 import WorkspaceOpsOverview from './WorkspaceOpsOverview.vue';
+import WorkspaceReleases from './WorkspaceReleases.vue';
 
 const github = useGitHubStore();
 const servers = useServersStore();
@@ -130,6 +131,7 @@ function healthLabel(h: string): string {
     </div>
 
     <WorkspaceOpsOverview />
+    <WorkspaceReleases />
 
     <section class="infra">
       <h3>Connected infrastructure</h3>

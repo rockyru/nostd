@@ -15,6 +15,11 @@ use crate::workspace::MAX_FILE_BYTES;
 
 mod orchestration;
 pub use orchestration::{Orchestration, OrchestrationRepo, OrchestrationRepoStatus};
+mod release;
+pub use release::{
+    release_step_unlocked, ReleasePlan, ReleaseStep, ReleaseStepInput, ReleaseStepKind,
+    ReleaseStepStatus,
+};
 
 const DEFAULT_SETTINGS_KEY: &str = "workbench";
 const MAX_REPO_SLUG_PART_LEN: usize = 100;
@@ -714,7 +719,7 @@ impl StorageService {
         Ok(out)
     }
 
-    fn get_workspace_group(&self, group_id: &str) -> Result<WorkspaceGroup, AppError> {
+    pub(crate) fn get_workspace_group(&self, group_id: &str) -> Result<WorkspaceGroup, AppError> {
         self.list_workspace_groups()?
             .into_iter()
             .find(|g| g.id == group_id)
@@ -2156,6 +2161,59 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (10, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v11: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 11",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v11.is_none() {
+        // Coordinated release plans (W11): redacted name, per-repository
+        // layer, action and step status. Removed with their workspace.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workspace_release_plans (
+                id TEXT PRIMARY KEY,
+                group_id TEXT NOT NULL REFERENCES workspace_groups(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                created_ms INTEGER NOT NULL,
+                updated_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_workspace_release_plans_group
+                ON workspace_release_plans(group_id, created_ms DESC);
+            CREATE TABLE IF NOT EXISTS workspace_release_steps (
+                plan_id TEXT NOT NULL
+                    REFERENCES workspace_release_plans(id) ON DELETE CASCADE,
+                repo_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                layer INTEGER NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('dispatch-workflow', 'manual')),
+                workflow_id TEXT,
+                workflow_name TEXT,
+                git_ref TEXT,
+                environment TEXT,
+                label TEXT,
+                status TEXT NOT NULL
+                    CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'skipped')),
+                run_id INTEGER,
+                run_url TEXT,
+                note TEXT,
+                started_ms INTEGER,
+                updated_ms INTEGER NOT NULL,
+                PRIMARY KEY (plan_id, repo_id)
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (11, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;
