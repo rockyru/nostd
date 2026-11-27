@@ -10,7 +10,8 @@
 | **Google Antigravity** | `/Users/rutherbergonia/.local/bin/agy` (`1.5.18`; `1.5.17` at Phase 0B) | **Installed** (`agy acp --stdio` available) | Interactive ACP v1 (`oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform` observed in `initialize`) | **Protocol smoke PASSED; live prompt/billing test DEFERRED** (requires explicit owner login before public release) |
 | **OpenAI Codex** | `/opt/homebrew/bin/codex` (`0.172.0`, Homebrew cask) | **Installed** 2026-11-27; owner signed in via Codex (ChatGPT Plus) | Official Codex CLI in PTY; App Server chat eligible for personal local use (see §5; SIWC required before public distribution) | **Live App Server tests PASSED** (`live_codex_turn` & `live_codex_interrupt` against `codex` `0.172.0`) |
 | **Anthropic Claude** | `/Users/rutherbergonia/.local/bin/claude` (`2.1.332`) | **Installed** locally | Unmodified official `claude` binary (stream-json prompt mode & interactive PTY); user-managed login, no token interception | **CLI installed; live owner-authed billing smoke DEFERRED** before public release |
-| **Ollama / Local** | Local endpoint | Pending Phase 9+ implementation | Local inference (user-managed models) | Pending |
+| **Ollama / Local** | Loopback HTTP (`http://127.0.0.1:11434`, configurable in Settings) | **Implemented** (`ollama` daemon not installed locally; unit & mock-HTTP streaming tests passing) | Local loopback-only inference (no credentials sent; non-loopback URLs rejected) | **Implemented & verified via mock HTTP/E2E** (see §6) |
+| **OpenRouter / OpenAI API / Anthropic API** | HTTPS API (`ureq` + native TLS) | **Implemented** (opt-in only; mock-HTTP SSE/auth/429/cancel tests passing) | Opt-in metered API billing; OS Keychain (`keyring`) or process env var only | **Implemented & verified via mock HTTP/E2E** (see §6) |
 
 ## 2. Real Observed `agy acp --stdio` v1 Smoke Output
 
@@ -68,3 +69,17 @@ Sources read 2026-11-27:
 - Stream: `item/agentMessage/delta`, `item/reasoning/*`, `item/commandExecution/outputDelta`, `item/started`/`item/completed`, `turn/completed` (`completed` | `interrupted` | `failed`), `error` (`willRetry`).
 - Approvals (server → client): `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`; decisions `accept`, `acceptForSession`, `decline`, `cancel`. Map to nostd's Ask / Auto-allow; never auto-accept in Ask mode.
 - Quota/auth errors must stop and show provider state (`account/rateLimits/read`, `account/updated`); never fall back to API keys.
+
+## 6. Local Ollama & Opt-In Metered API Providers (`AI-05`, 2026-11-27)
+
+Implemented in `src-tauri/src/agents/secrets.rs`, `src-tauri/src/agents/http_provider.rs`, `src-tauri/src/agents/manager.rs`, and `src/features/settings/AiProvidersCard.vue`:
+
+1. **Ollama (`local`):**
+   - Connects strictly to validated loopback HTTP endpoints (`127.0.0.1`, `localhost`, or `[::1]`; default `http://127.0.0.1:11434`) via `validate_ollama_endpoint`. Non-loopback hostnames, credentials in URLs, and non-`http` schemes are rejected.
+   - Discovers installed models via `GET /api/tags` and streams responses via `POST /api/chat` NDJSON with mid-stream cancellation and token usage reporting. No API keys or external requests are issued.
+2. **Opt-In Metered API Providers (`openrouter`, `openai-api`, `anthropic-api`):**
+   - Explicitly labelled `API` in the provider picker and gated behind explicit user opt-in in **Settings → AI Providers** (`AiProvidersCard.vue`).
+   - API keys are resolved exclusively from OS Keychain (`keyring` crate: Apple Keychain, Windows Credential Manager, Linux Secret Service) or user-set process environment variables (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`). Keys are **never** stored in SQLite, `localStorage`, or workspace files.
+   - Raw configured API keys are scrubbed from error messages and bounded stderr buffers before secret redaction (`redact_secrets`), and `HTTP 401/403` or `HTTP 429` responses surface actionable provider errors directly.
+3. **Zero Silent Fallback Preserved:**
+   - Configuring an API key for OpenRouter, OpenAI API, or Anthropic API never causes `claude-terminal`, `codex`, or `antigravity` subscription sessions to fall back to metered API billing on auth expiry or rate limits. Each provider runs only when explicitly selected by the user.

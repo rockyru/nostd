@@ -1,0 +1,194 @@
+{
+  "generatedAt": "2026-11-27T11:35:11.736Z",
+  "environment": {
+    "arch": "arm64",
+    "osProductVersion": "27.0.1",
+    "osBuildVersion": "26A434",
+    "hwModel": "Mac17,9",
+    "memGb": 24
+  },
+  "repoCommit": "d5df1e4",
+  "nostdVersion": "0.1.0",
+  "nostdAppSizeMib": 19.14,
+  "vscodeVersion": "1.148.0",
+  "launchState": {
+    "dbExists": true,
+    "persistedLastWorkspace": true,
+    "matchesRepoRoot": true
+  },
+  "scenario1ActiveWorkspace": {
+    "runs": 5,
+    "nostd": {
+      "totalTreeRssMb": {
+        "count": 5,
+        "min": 518.47,
+        "median": 543.83,
+        "p95": 619.47,
+        "max": 619.47
+      },
+      "editorOnlyRssMb": {
+        "count": 5,
+        "min": 364.69,
+        "median": 381.22,
+        "p95": 392.78,
+        "max": 392.78
+      },
+      "webKitXpcRssMb": {
+        "count": 5,
+        "min": 153.78,
+        "median": 175.41,
+        "p95": 227.59,
+        "max": 227.59
+      },
+      "startupMs": {
+        "count": 5,
+        "min": 202,
+        "median": 203,
+        "p95": 281,
+        "max": 281
+      },
+      "cpuPct": {
+        "count": 5,
+        "min": 0,
+        "median": 0.9,
+        "p95": 7.1,
+        "max": 7.1
+      }
+    },
+    "vscodeClean": {
+      "totalTreeRssMb": {
+        "count": 5,
+        "min": 1670.31,
+        "median": 1690.61,
+        "p95": 1947.08,
+        "max": 1947.08
+      },
+      "startupMs": {
+        "count": 5,
+        "min": 197,
+        "median": 199,
+        "p95": 460,
+        "max": 460
+      },
+      "cpuPct": {
+        "count": 5,
+        "min": 14.4,
+        "median": 15.7,
+        "p95": 33.4,
+        "max": 33.4
+      }
+    },
+    "footprintSample": {
+      "ok": true,
+      "output": "======================================================================\nnostd-desktop [4362]: 64-bit    Footprint: 36 MB (16384 bytes per page)\n======================================================================\n\n  Dirty      Clean  Reclaimable    Regions    Category\n    ---        ---          ---        ---    ---\n  22 MB        0 B      1056 KB         16    Malloc Small\n2463 KB        0 B          0 B        959    __DATA_DIRTY\n2224 KB        0 B       560 KB          6    WebKit Malloc\n1691 KB        0 B          0 B       1080    __DATA\n1632 KB        0 B          0 B         13    Malloc Metadata\n1120 KB        0 B          0 B         74    Stack\n1120 KB        0 B          0 B          6    CoreUI Image Data\n 753 KB        0 B          0 B          1    page table\n 605 KB        0 B          0 B       2856    unused dyld shared cache area\n 570 KB        0 B          0 B        716    __AUTH\n 528 KB        0 B          0 B         33    CoreAnimation\n 496 KB        0 B          0 B         75    Untagged\n 288 KB        0 B          0 B          1    Malloc Tiny\n 224 KB        0 B          0 B       1079    __DATA_CONST\n 128 KB        0 B          0 B          1    SQLite "
+    }
+  },
+  "scenario2MultiHostDocker": {
+    "containerCount": 3,
+    "rounds": 5,
+    "totalSshPolls": 15,
+    "successfulSshPolls": 15,
+    "totalSftpOps": 15,
+    "successfulSftpOps": 15,
+    "perHostSshMs": {
+      "count": 15,
+      "min": 334.31,
+      "median": 346.01,
+      "p95": 359.39,
+      "max": 359.39
+    },
+    "perHostSftpMs": {
+      "count": 15,
+      "min": 86.33,
+      "median": 101.84,
+      "p95": 110.11,
+      "max": 110.11
+    },
+    "perHostCombinedMs": {
+      "count": 15,
+      "min": 424.04,
+      "median": 448.54,
+      "p95": 461.23,
+      "max": 461.23
+    },
+    "roundWallMs": {
+      "count": 5,
+      "min": 436.01,
+      "median": 449.71,
+      "p95": 461.36,
+      "max": 461.36
+    },
+    "hostFingerprints": [
+      {
+        "name": "nostd-perf02-h1-1795779298351",
+        "fingerprint": "256 SHA256:ePHOPWCxE08yxFrQxr1qnG3Qo/svM5RNQt9lpadJpks [127.0.0.1]:32772 (ED25519)"
+      },
+      {
+        "name": "nostd-perf02-h2-1795779298351",
+        "fingerprint": "256 SHA256:okIqLye9O4VXSiM/lCpkXibq1+5qs3mB3SeAqwLd9Mc [127.0.0.1]:32770 (ED25519)"
+      },
+      {
+        "name": "nostd-perf02-h3-1795779298351",
+        "fingerprint": "256 SHA256:kVGhj1nAodqy85+/MZ/OtAzaKxTSsslRypHofKExFkE [127.0.0.1]:32771 (ED25519)"
+      }
+    ],
+    "dockerStatsSample": [
+      {
+        "name": "nostd-perf02-h1-1795779298351",
+        "memUsage": "2.617MiB / 11.73GiB",
+        "cpuPerc": "0.00%"
+      },
+      {
+        "name": "nostd-perf02-h2-1795779298351",
+        "memUsage": "2.621MiB / 11.73GiB",
+        "cpuPerc": "0.00%"
+      },
+      {
+        "name": "nostd-perf02-h3-1795779298351",
+        "memUsage": "2.988MiB / 11.73GiB",
+        "cpuPerc": "0.00%"
+      }
+    ],
+    "leftoverContainers": 0
+  },
+  "scenario3FakeAcpAgents": {
+    "oneAgent": {
+      "agentCount": 1,
+      "runs": 5,
+      "totalAgentRssMb": {
+        "count": 5,
+        "min": 40.72,
+        "median": 40.75,
+        "p95": 40.92,
+        "max": 40.92
+      },
+      "handshakeMs": {
+        "count": 5,
+        "min": 22.94,
+        "median": 24.5,
+        "p95": 25.8,
+        "max": 25.8
+      },
+      "orphanTotal": 0
+    },
+    "twoAgents": {
+      "agentCount": 2,
+      "runs": 5,
+      "totalAgentRssMb": {
+        "count": 5,
+        "min": 81.39,
+        "median": 81.5,
+        "p95": 81.58,
+        "max": 81.58
+      },
+      "handshakeMs": {
+        "count": 10,
+        "min": 23.86,
+        "median": 24.5,
+        "p95": 26.39,
+        "max": 26.39
+      },
+      "orphanTotal": 0
+    }
+  }
+}
