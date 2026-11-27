@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::agents::acp::AcpClient;
 use crate::agents::claude_cli::ClaudeCliClient;
+use crate::agents::codex_app_server::CodexAppServerClient;
 use crate::agents::prompt_input::{
     validate_prompt_attachments, validate_prompt_text, PromptAttachment,
 };
@@ -96,6 +97,7 @@ struct PendingApprovalEntry {
 enum SessionBackend {
     Acp(Arc<AcpClient>),
     ClaudeCli(Arc<ClaudeCliClient>),
+    Codex(Arc<CodexAppServerClient>),
 }
 
 impl SessionBackend {
@@ -103,6 +105,7 @@ impl SessionBackend {
         match self {
             Self::Acp(c) => (c.events(), c.stderr_snapshot().0),
             Self::ClaudeCli(c) => (c.events(), c.stderr_snapshot().0),
+            Self::Codex(c) => (c.events(), c.stderr_snapshot()),
         }
     }
 
@@ -110,6 +113,7 @@ impl SessionBackend {
         match self {
             Self::Acp(c) => c.shutdown(),
             Self::ClaudeCli(c) => c.shutdown(),
+            Self::Codex(c) => c.shutdown(),
         }
     }
 }
@@ -182,6 +186,62 @@ impl ManagedAcpSession {
             stderr_preview,
         }
     }
+}
+
+/// Routes an agent's permission request through the session: auto-allows in
+/// Auto mode or for always-allowed tools, otherwise parks it for the UI and
+/// waits (denying on timeout).
+fn permission_handler<FPerm, FState>(
+    session: &Arc<ManagedAcpSession>,
+    on_permission: FPerm,
+    on_state: Arc<FState>,
+) -> crate::agents::acp::PermissionCallback
+where
+    FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+    FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+{
+    let session_for_perm = Arc::clone(session);
+    Box::new(move |req: &PermissionRequest| {
+        if let Ok(inner) = session_for_perm.inner.lock() {
+            if inner.approval_mode == ApprovalMode::Auto
+                || inner.always_allowed_tools.contains(&req.tool_name)
+            {
+                return PermissionDecision::AllowAlways;
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let item = PendingPermissionItem {
+            session_id: session_for_perm.id.clone(),
+            request_id: req.id.clone(),
+            tool_name: req.tool_name.clone(),
+            title: req.title.clone(),
+        };
+        if let Ok(mut inner) = session_for_perm.inner.lock() {
+            inner.state = SessionState::AwaitingApproval;
+            inner.pending_permissions.push(PendingApprovalEntry {
+                item: item.clone(),
+                tx,
+            });
+        }
+        on_permission(item);
+        on_state(session_for_perm.summary());
+
+        // Default to Deny on timeout or channel close when in Ask mode.
+        let decision = rx
+            .recv_timeout(PERMISSION_WAIT_TIMEOUT)
+            .unwrap_or(PermissionDecision::Deny);
+        if let Ok(mut inner) = session_for_perm.inner.lock() {
+            inner
+                .pending_permissions
+                .retain(|e| e.item.request_id != req.id);
+            if inner.state == SessionState::AwaitingApproval {
+                inner.state = SessionState::Running;
+            }
+        }
+        on_state(session_for_perm.summary());
+        decision
+    })
 }
 
 #[derive(Default)]
@@ -292,8 +352,27 @@ impl AgentManager {
             Provider::ClaudeTerminal => {
                 self.start_claude_cli_session_with_env(cwd, extra_env, restore, on_state)
             }
+            Provider::Codex => {
+                let binary = resolve_provider_binary(provider).ok_or_else(|| {
+                    AppError::NotFound("Codex (`codex`) CLI not found in allowlisted paths".into())
+                })?;
+                let args = vec![
+                    "app-server".to_string(),
+                    "--listen".to_string(),
+                    "stdio://".to_string(),
+                ];
+                self.start_codex_inner(
+                    &binary,
+                    &args,
+                    cwd,
+                    &extra_env,
+                    restore,
+                    on_permission,
+                    on_state,
+                )
+            }
             _ => Err(AppError::AgentError(format!(
-                "Prompt session is only supported for Antigravity and Claude Code; use interactive PTY for {:?}",
+                "Prompt session is not supported for {:?}",
                 provider
             ))),
         }
@@ -446,57 +525,13 @@ impl AgentManager {
             }),
         });
 
-        let session_for_perm = Arc::clone(&session);
-        let on_permission = Arc::new(on_permission);
         let on_state = Arc::new(on_state);
-        let on_state_perm = Arc::clone(&on_state);
-
         let client = AcpClient::spawn_with_env(
             program,
             args,
             cwd,
             extra_env,
-            Box::new(move |req: &PermissionRequest| {
-                if let Ok(inner) = session_for_perm.inner.lock() {
-                    if inner.approval_mode == ApprovalMode::Auto
-                        || inner.always_allowed_tools.contains(&req.tool_name)
-                    {
-                        return PermissionDecision::AllowAlways;
-                    }
-                }
-
-                let (tx, rx) = mpsc::channel();
-                let item = PendingPermissionItem {
-                    session_id: session_for_perm.id.clone(),
-                    request_id: req.id.clone(),
-                    tool_name: req.tool_name.clone(),
-                    title: req.title.clone(),
-                };
-                if let Ok(mut inner) = session_for_perm.inner.lock() {
-                    inner.state = SessionState::AwaitingApproval;
-                    inner.pending_permissions.push(PendingApprovalEntry {
-                        item: item.clone(),
-                        tx,
-                    });
-                }
-                on_permission(item);
-                on_state_perm(session_for_perm.summary());
-
-                // Default to Deny on timeout or channel close when in Ask mode.
-                let decision = rx
-                    .recv_timeout(PERMISSION_WAIT_TIMEOUT)
-                    .unwrap_or(PermissionDecision::Deny);
-                if let Ok(mut inner) = session_for_perm.inner.lock() {
-                    inner
-                        .pending_permissions
-                        .retain(|e| e.item.request_id != req.id);
-                    if inner.state == SessionState::AwaitingApproval {
-                        inner.state = SessionState::Running;
-                    }
-                }
-                on_state_perm(session_for_perm.summary());
-                decision
-            }),
+            permission_handler(&session, on_permission, Arc::clone(&on_state)),
         )?;
 
         let (prior_remote_id, prior_events) = match restore {
@@ -590,6 +625,120 @@ impl AgentManager {
             inner.last_error = last_error;
         }
 
+        let summary = session.summary();
+        if let Ok(mut map) = self.sessions.lock() {
+            map.insert(session_id, session);
+        }
+        on_state(summary.clone());
+        Ok(summary)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_codex_inner<FPerm, FState>(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        extra_env: &[(String, String)],
+        restore: Option<RestoreSpec>,
+        on_permission: FPerm,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
+        let (session_id, restore) = match restore {
+            Some(spec) => (spec.session_id.clone(), Some(spec)),
+            None => (Uuid::new_v4().to_string(), None),
+        };
+        let session = Arc::new(ManagedAcpSession {
+            id: session_id.clone(),
+            provider: Provider::Codex,
+            billing_mode: BillingMode::Subscription,
+            workdir: cwd.to_string_lossy().to_string(),
+            inner: Mutex::new(ManagedSessionInner {
+                backend: None,
+                approval_mode: ApprovalMode::Ask,
+                always_allowed_tools: HashSet::new(),
+                state: SessionState::Starting,
+                remote_session_id: None,
+                auth_methods: vec!["chatgpt".to_string()],
+                agent_name: Some("Codex".to_string()),
+                agent_version: None,
+                last_error: None,
+                pending_permissions: Vec::new(),
+            }),
+        });
+        let on_state = Arc::new(on_state);
+        let client = CodexAppServerClient::spawn(
+            program,
+            args,
+            cwd,
+            extra_env,
+            permission_handler(&session, on_permission, Arc::clone(&on_state)),
+        )?;
+        let (prior_thread, prior_events) = match restore {
+            Some(spec) => (Some(spec.remote_session_id), spec.events),
+            None => (None, Vec::new()),
+        };
+        client.seed_events(prior_events);
+
+        let init = client
+            .initialize(env!("CARGO_PKG_VERSION"), ACP_INIT_TIMEOUT)
+            .inspect_err(|_| client.shutdown())?;
+        let agent_version = init
+            .get("userAgent")
+            .and_then(|v| v.as_str())
+            .and_then(|ua| ua.split_whitespace().next())
+            .and_then(|first| first.split('/').nth(1))
+            .map(ToString::to_string);
+
+        // Never run on API-key auth or signed out: no silent metered billing.
+        let opened = client.read_auth(ACP_INIT_TIMEOUT).and_then(|auth| {
+            if let Some(reason) = auth.blocking_reason() {
+                return Err(AppError::AgentError(reason));
+            }
+            let resumed = prior_thread
+                .as_deref()
+                .and_then(|tid| client.resume_thread(tid, ACP_INIT_TIMEOUT).ok().map(|_| tid.to_string()));
+            match resumed {
+                Some(tid) => Ok(tid),
+                None => {
+                    let tid = client.start_thread(cwd, ApprovalMode::Ask, ACP_INIT_TIMEOUT)?;
+                    if prior_thread.is_some() {
+                        client.push_local_event(
+                            CONTEXT_RESET_METHOD,
+                            serde_json::json!({
+                                "reason": "Codex could not reopen its previous thread; it starts with a fresh context. Earlier messages are shown for reference only."
+                            }),
+                        );
+                    }
+                    Ok(tid)
+                }
+            }
+        });
+
+        let (state, remote_session_id, last_error) = match opened {
+            Ok(tid) => (SessionState::Ready, Some(tid), None),
+            Err(err) => {
+                let msg = err.to_string();
+                let st = if msg.to_ascii_lowercase().contains("auth") {
+                    SessionState::AuthRequired
+                } else {
+                    SessionState::Failed
+                };
+                (st, None, Some(msg))
+            }
+        };
+        {
+            let mut inner = session.inner.lock().expect("session lock");
+            inner.backend = Some(SessionBackend::Codex(Arc::new(client)));
+            inner.state = state;
+            inner.remote_session_id = remote_session_id;
+            inner.agent_version = agent_version;
+            inner.last_error = last_error;
+        }
         let summary = session.summary();
         if let Ok(mut map) = self.sessions.lock() {
             map.insert(session_id, session);
@@ -696,6 +845,13 @@ impl AgentManager {
                 approval_mode,
                 ACP_PROMPT_TIMEOUT,
             ),
+            SessionBackend::Codex(client) => client.prompt(
+                &remote_id,
+                text,
+                attachments,
+                approval_mode,
+                ACP_PROMPT_TIMEOUT,
+            ),
         };
         let mut inner = session
             .inner
@@ -789,6 +945,8 @@ impl AgentManager {
             SessionBackend::ClaudeCli(c) if !c.has_started_turn() => return Ok(None),
             SessionBackend::ClaudeCli(c) => c.events(),
             SessionBackend::Acp(c) => c.events(),
+            SessionBackend::Codex(c) if !c.has_started_turn() => return Ok(None),
+            SessionBackend::Codex(c) => c.events(),
         };
         Ok(Some(SessionSnapshot {
             provider: session.provider,

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import NostdLogo from '../../components/NostdLogo.vue';
 import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
 import ProviderIcon from '../../components/ProviderIcon.vue';
+import { isChatProvider } from './providerInstall';
 import type {
   AgentApprovalMode,
   AgentEvent,
@@ -259,11 +260,7 @@ function scrollToBottom(force = false): void {
   });
 }
 
-const chatProviders = computed(() =>
-  agents.providers.filter(
-    (p) => (p.provider === 'claude-terminal' || p.transport === 'acp-v1') && p.enabled,
-  ),
-);
+const chatProviders = computed(() => agents.providers.filter((p) => isChatProvider(p) && p.enabled));
 
 const activeChatProvider = computed(() => {
   if (agents.activeSession) {
