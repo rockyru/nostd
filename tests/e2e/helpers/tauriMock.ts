@@ -5,6 +5,8 @@ export interface TauriMockOptions {
   openWorkspace?: boolean;
   /** Initial app theme. */
   theme?: 'dark' | 'light';
+  /** Add a failed CI run (#43) with one failed job whose log contains a fake token. */
+  failedCiRun?: boolean;
 }
 
 export interface PageErrorTracker {
@@ -36,9 +38,10 @@ export async function installTauriMock(
 ): Promise<void> {
   const openWorkspace = options.openWorkspace ?? true;
   const theme = options.theme ?? 'dark';
+  const failedCiRun = options.failedCiRun ?? false;
 
   await page.addInitScript(
-    ({ openWorkspace: autoOpen, initialTheme }) => {
+    ({ openWorkspace: autoOpen, initialTheme, failedCiRun: withFailedRun }) => {
       const workspacePath = '/Users/e2e/demo-repo';
       const workspaceId = 'ws-e2e-1';
       let nextCbId = 1;
@@ -604,16 +607,89 @@ export async function installTauriMock(
                   createdAt: new Date().toISOString(),
                   updatedAt: new Date().toISOString(),
                 },
+                ...(withFailedRun
+                  ? [
+                      {
+                        id: 9002,
+                        name: 'CI',
+                        displayTitle: 'fix(e2e): broken build',
+                        status: 'completed',
+                        conclusion: 'failure',
+                        event: 'push',
+                        headBranch: 'fix/broken',
+                        headSha: 'd4e5f6a',
+                        runNumber: 43,
+                        htmlUrl: 'https://github.com/rockyru/nostd/actions/runs/9002',
+                        createdAt: new Date().toISOString(),
+                        updatedAt: new Date().toISOString(),
+                      },
+                    ]
+                  : []),
               ],
               etag: null,
               nextPage: null,
               rateLimit: { limit: 5000, remaining: 4987, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
               notModified: false,
             };
+          case 'github_list_run_jobs':
+            if (withFailedRun && Number(args.runId) === 9002) {
+              return {
+                data: [
+                  {
+                    id: 7001,
+                    name: 'frontend',
+                    status: 'completed',
+                    conclusion: 'failure',
+                    startedAt: new Date().toISOString(),
+                    completedAt: new Date().toISOString(),
+                    htmlUrl: 'https://github.com/rockyru/nostd/actions/runs/9002/job/7001',
+                    steps: [],
+                  },
+                ],
+                etag: null,
+                nextPage: null,
+                rateLimit: { limit: 5000, remaining: 4985, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
+                notModified: false,
+              };
+            }
+            return {
+              data: [],
+              etag: null,
+              nextPage: null,
+              rateLimit: { limit: 5000, remaining: 4986, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
+              notModified: false,
+            };
+          case 'github_get_job_logs': {
+            const content = [
+              'Run pnpm test',
+              `NPM_TOKEN=${['npm', 'FakeE2eToken123456'].join('')}`,
+              '##[error]src/App.vue: expected 3 tabs, received 2',
+              '##[error]Process completed with exit code 1.',
+            ].join('\n');
+            return { jobId: Number(args.jobId), content, truncated: false, byteLen: content.length };
+          }
+          case 'agent_sanitize_attachment': {
+            // The real redaction runs in Rust; this stub only mimics its shape.
+            const raw = String(args.rawContent ?? '');
+            const sanitizedContent = raw.replace(/(TOKEN=)\S+/g, '$1[REDACTED]');
+            return {
+              id: `att-${nextEventSeq++}`,
+              label: String(args.label ?? ''),
+              sourceKind: String(args.sourceKind ?? 'custom'),
+              sanitizedContent,
+              byteLen: sanitizedContent.length,
+              redactedCount: (sanitizedContent.match(/\[REDACTED/g) ?? []).length,
+              truncated: false,
+              omittedLines: 0,
+            };
+          }
+          case 'agent_build_diagnostic_prompt': {
+            const atts = (args.attachments ?? []) as Array<{ sanitizedContent: string }>;
+            return `${String(args.userQuestion ?? '')}\n\n${atts.map((a) => a.sanitizedContent).join('\n')}`;
+          }
           case 'github_list_workflows':
           case 'github_list_environments':
           case 'github_list_deployments':
-          case 'github_list_run_jobs':
             return {
               data: [],
               etag: null,
@@ -719,6 +795,6 @@ export async function installTauriMock(
         emitEvent,
       };
     },
-    { openWorkspace, initialTheme: theme },
+    { openWorkspace, initialTheme: theme, failedCiRun },
   );
 }

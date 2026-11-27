@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { AgentProviderId } from '../../ipc/types';
+import type { AgentProviderId, DiagnosticAttachment } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useGitHubStore } from '../../stores/github';
 import { useOpsStore } from '../../stores/ops';
 import { useServersStore } from '../../stores/servers';
+import { useWorkspaceStore } from '../../stores/workspace';
 import AgentLaunchButton from '../ops/AgentLaunchButton.vue';
+import DiagnosePreviewDialog from './DiagnosePreviewDialog.vue';
 
 const props = defineProps<{
   section: 'actions' | 'deployments' | 'environments';
@@ -15,6 +17,7 @@ const github = useGitHubStore();
 const servers = useServersStore();
 const ops = useOpsStore();
 const agents = useAgentsStore();
+const workspace = useWorkspaceStore();
 const diagnoseBusy = ref(false);
 
 /** Runs, optionally narrowed to one branch (from a PR's "Inspect workflow checks"). */
@@ -28,7 +31,15 @@ const selectedJob = computed(
   () => github.jobs.find((j) => j.id === github.selectedJobId) ?? null,
 );
 
-/** CI failure → send the sanitized job log to a new agent session for diagnosis. */
+/** Sanitized job log awaiting the user's consent in the preview dialog. */
+const diagnosePreview = ref<{
+  provider: AgentProviderId;
+  title: string;
+  attachment: DiagnosticAttachment;
+  question: string;
+} | null>(null);
+
+/** CI failure → redact + excerpt the job log and show it for consent. Nothing is sent yet. */
 async function onDiagnose(provider: AgentProviderId): Promise<void> {
   const logs = github.jobLogs;
   const run = selectedRun.value;
@@ -36,13 +47,30 @@ async function onDiagnose(provider: AgentProviderId): Promise<void> {
   diagnoseBusy.value = true;
   try {
     const jobName = selectedJob.value?.name ?? `job ${logs.jobId}`;
-    await agents.startDiagnosisSession(
+    const title = `Diagnose CI: ${jobName}`.slice(0, 120);
+    const attachment = await agents.prepareDiagnosticAttachment(title, 'job_logs', logs.content);
+    if (!attachment) return;
+    diagnosePreview.value = {
       provider,
-      `Diagnose CI: ${jobName}`,
-      'job_logs',
-      logs.content,
-      `The GitHub Actions job "${jobName}" in run #${run.runNumber} (${run.name}, branch ${run.headBranch ?? run.headSha.slice(0, 7)}) ${run.conclusion ?? run.status}. Find the root cause in this workspace and propose a fix as a diff. Do not push or rerun workflows.`,
-    );
+      title,
+      attachment,
+      question: `The GitHub Actions job "${jobName}" in run #${run.runNumber} (${run.name}, branch ${run.headBranch ?? run.headSha.slice(0, 7)}) ${run.conclusion ?? run.status}. Find the root cause in this workspace and propose a fix as a diff. Do not push or rerun workflows.`,
+    };
+  } finally {
+    diagnoseBusy.value = false;
+  }
+}
+
+async function onDiagnoseSend(question: string): Promise<void> {
+  const p = diagnosePreview.value;
+  if (!p) return;
+  diagnoseBusy.value = true;
+  try {
+    const summary = await agents.startDiagnosisSession(p.provider, p.title, p.attachment, question);
+    if (summary) {
+      diagnosePreview.value = null;
+      workspace.setWorkspaceMode('agents');
+    }
   } finally {
     diagnoseBusy.value = false;
   }
@@ -222,8 +250,18 @@ async function onRollback(): Promise<void> {
                 :busy="diagnoseBusy"
                 @launch="onDiagnose"
               />
-              <span class="muted">Logs are redacted before the agent sees them.</span>
+              <span class="muted">You'll review the redacted log before anything is sent.</span>
             </div>
+            <DiagnosePreviewDialog
+              v-if="diagnosePreview"
+              :provider="diagnosePreview.provider"
+              :attachment="diagnosePreview.attachment"
+              :question="diagnosePreview.question"
+              :busy="diagnoseBusy"
+              @send="onDiagnoseSend"
+              @cancel="diagnosePreview = null"
+            />
+            <p v-if="diagnosePreview && agents.error" class="muted">{{ agents.error }}</p>
           </div>
         </template>
       </div>

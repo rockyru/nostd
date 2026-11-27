@@ -1,6 +1,7 @@
 pub fn redact_secrets(input: &str) -> String {
     let mut text = redact_pem_blocks(input);
     text = redact_bearer_tokens(&text);
+    text = redact_url_userinfo(&text);
     text = redact_prefixed_tokens(&text);
     redact_kv_secrets(&text)
 }
@@ -87,6 +88,16 @@ fn redact_prefixed_tokens(input: &str) -> String {
         "github_pat_",
         "AIza",
         "ya29.",
+        "AKIA",
+        "ASIA",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxs-",
+        "xapp-",
+        "glpat-",
+        "sk_live_",
+        "rk_live_",
     ];
 
     let mut out = String::with_capacity(input.len());
@@ -95,6 +106,11 @@ fn redact_prefixed_tokens(input: &str) -> String {
 
     while i < bytes.len() {
         let mut matched = false;
+        if let Some(end) = jwt_end(input, i) {
+            out.push_str("[REDACTED_TOKEN]");
+            i = end;
+            continue;
+        }
         for prefix in PREFIXES {
             if input[i..].starts_with(prefix) {
                 let mut end = i + prefix.len();
@@ -118,56 +134,151 @@ fn redact_prefixed_tokens(input: &str) -> String {
     out
 }
 
+/// Redacts values assigned to secret-looking names: `DB_PASSWORD=x`,
+/// `AWS_SECRET_ACCESS_KEY: x`, `token="x"`, `GITHUB_TOKEN=x`. Values that
+/// cannot be secrets (`${{ ... }}` expressions, numbers, booleans) are kept so
+/// CI logs and agent transcripts stay readable.
 fn redact_kv_secrets(input: &str) -> String {
-    const KEYS: &[&str] = &[
-        "api_key", "api-key", "apikey", "password", "secret", "token",
-    ];
-    let lower = input.to_ascii_lowercase();
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
+    let mut copied = 0;
 
     while i < bytes.len() {
-        let mut handled = false;
-        for key in KEYS {
-            let boundary_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-            if boundary_ok && lower[i..].starts_with(key) {
-                let after_key = i + key.len();
-                let mut sep = after_key;
-                while sep < bytes.len() && bytes[sep] == b' ' {
-                    sep += 1;
+        let boundary_ok = i == 0 || !is_name_char(bytes[i - 1]);
+        if !(boundary_ok && is_name_char(bytes[i])) {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < bytes.len() && is_name_char(bytes[i]) {
+            i += 1;
+        }
+        if !is_secret_name(&input[name_start..i].to_ascii_lowercase()) {
+            continue;
+        }
+        let mut sep = i;
+        while sep < bytes.len() && bytes[sep] == b' ' {
+            sep += 1;
+        }
+        if sep >= bytes.len() || !(bytes[sep] == b'=' || bytes[sep] == b':') {
+            continue;
+        }
+        sep += 1;
+        while sep < bytes.len() && bytes[sep] == b' ' {
+            sep += 1;
+        }
+        let (val_start, val_end) =
+            if sep < bytes.len() && (bytes[sep] == b'"' || bytes[sep] == b'\'') {
+                let quote = bytes[sep];
+                let start = sep + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end] != quote && bytes[end] != b'\n' {
+                    end += 1;
                 }
-                if sep < bytes.len() && (bytes[sep] == b'=' || bytes[sep] == b':') {
-                    sep += 1;
-                    while sep < bytes.len() && bytes[sep] == b' ' {
-                        sep += 1;
-                    }
-                    let mut val_end = sep;
-                    while val_end < bytes.len()
-                        && !bytes[val_end].is_ascii_whitespace()
-                        && bytes[val_end] != b'"'
-                        && bytes[val_end] != b'\''
-                        && bytes[val_end] != b','
-                    {
-                        val_end += 1;
-                    }
-                    if val_end > sep {
-                        out.push_str(&input[i..sep]);
-                        out.push_str("[REDACTED]");
-                        i = val_end;
-                        handled = true;
-                        break;
-                    }
+                (start, end)
+            } else {
+                let mut end = sep;
+                while end < bytes.len()
+                    && !bytes[end].is_ascii_whitespace()
+                    && !matches!(bytes[end], b'"' | b'\'' | b',' | b';' | b'&')
+                {
+                    end += 1;
+                }
+                (sep, end)
+            };
+        if !is_harmless_value(&input[val_start..val_end]) {
+            out.push_str(&input[copied..val_start]);
+            out.push_str("[REDACTED]");
+            copied = val_end;
+        }
+        i = val_end;
+    }
+    out.push_str(&input[copied..]);
+    out
+}
+
+fn is_name_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn is_secret_name(name: &str) -> bool {
+    const CONTAINS: &[&str] = &[
+        "password",
+        "passwd",
+        "secret",
+        "private_key",
+        "private-key",
+        "credential",
+    ];
+    const ENDS: &[&str] = &[
+        "token",
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_key",
+        "access-key",
+        "auth_key",
+    ];
+    CONTAINS.iter().any(|k| name.contains(k)) || ENDS.iter().any(|k| name.ends_with(k))
+}
+
+fn is_harmless_value(value: &str) -> bool {
+    let v = value.trim();
+    v.is_empty()
+        || v.starts_with("[REDACTED")
+        || v.starts_with('$')
+        || v.chars().all(|c| c == '*')
+        || v.chars().all(|c| c.is_ascii_digit() || c == '.')
+        || matches!(
+            v.to_ascii_lowercase().as_str(),
+            "true" | "false" | "null" | "none" | "required" | "optional"
+        )
+}
+
+/// `scheme://user:password@host` -> `scheme://user:[REDACTED]@host` for any
+/// scheme (https, postgres, redis, amqp, ...).
+fn redact_url_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut copied = 0;
+    let mut search = 0;
+    while let Some(rel) = input[search..].find("://") {
+        let auth_start = search + rel + 3;
+        let rest = &input[auth_start..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | ')' | '>' | '<'))
+            .unwrap_or(rest.len());
+        let authority = &rest[..end];
+        if let Some(at) = authority.rfind('@') {
+            if let Some(colon) = authority[..at].find(':') {
+                if at > colon + 1 {
+                    out.push_str(&input[copied..auth_start + colon + 1]);
+                    out.push_str("[REDACTED]");
+                    copied = auth_start + at;
                 }
             }
         }
-        if !handled {
-            let ch = input[i..].chars().next().unwrap_or('\0');
-            out.push(ch);
-            i += ch.len_utf8();
-        }
+        search = auth_start + end;
     }
+    out.push_str(&input[copied..]);
     out
+}
+
+/// End index of a JWT (`eyJ<header>.<payload>.<signature>`) starting at `i`.
+fn jwt_end(input: &str, i: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if !input[i..].starts_with("eyJ") || (i > 0 && is_token_char(bytes[i - 1])) {
+        return None;
+    }
+    let mut end = i;
+    let mut dots = 0;
+    while end < bytes.len() && is_token_char(bytes[end]) {
+        if bytes[end] == b'.' {
+            dots += 1;
+        }
+        end += 1;
+    }
+    (dots >= 2 && end - i >= 24).then_some(end)
 }
 
 fn is_token_char(b: u8) -> bool {
@@ -217,5 +328,46 @@ mod tests {
         assert!(!s.contains(&gh_tok));
         assert_eq!(v["data"], format!("AIza{}", "x".repeat(20)));
         assert_eq!(v["n"], 3);
+    }
+
+    #[test]
+    fn redacts_cloud_chat_jwt_url_and_env_style_secrets() {
+        let aws = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
+        let slack = ["xoxb-", "123456789012-abcdefghijkl"].concat();
+        let jwt = ["eyJ", "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefSIGNATURE"].concat();
+        let url = [
+            "https://x-access-token:",
+            "s3cr3tvalue",
+            "@github.com/o/r.git",
+        ]
+        .concat();
+        let lines = [
+            format!("aws {aws}"),
+            format!("slack {slack}"),
+            format!("jwt {jwt}"),
+            format!("clone {url}"),
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI".to_string(),
+            "DB_PASSWORD: \"hunter2 with space\"".to_string(),
+            "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}".to_string(),
+            "max_tokens: 4096".to_string(),
+            "input_tokens=12".to_string(),
+            "error: expected `;` at src/main.rs:10".to_string(),
+        ];
+        let r = redact_secrets(&lines.join("\n"));
+        for leaked in [
+            &aws[..],
+            &slack[..],
+            "SIGNATURE",
+            "s3cr3tvalue",
+            "wJalrXUtnFEMI",
+            "hunter2",
+        ] {
+            assert!(!r.contains(leaked), "leaked {leaked}: {r}");
+        }
+        assert!(r.contains("https://x-access-token:[REDACTED]@github.com/o/r.git"));
+        assert!(r.contains("${{ secrets.GITHUB_TOKEN }}"));
+        assert!(r.contains("max_tokens: 4096"));
+        assert!(r.contains("input_tokens=12"));
+        assert!(r.contains("error: expected `;` at src/main.rs:10"));
     }
 }

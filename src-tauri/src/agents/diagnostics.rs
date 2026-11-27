@@ -17,6 +17,9 @@ pub struct DiagnosticAttachment {
     pub byte_len: usize,
     pub redacted_count: usize,
     pub truncated: bool,
+    /// Log lines left out by the error-focused excerpt (0 = nothing dropped).
+    #[serde(default)]
+    pub omitted_lines: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -65,14 +68,31 @@ pub fn sanitize_diagnostic_attachment(
         )));
     }
 
+    let default_limit = if source_kind == "job_logs" {
+        HARD_MAX_ATTACHMENT_BYTES
+    } else {
+        DEFAULT_MAX_ATTACHMENT_BYTES
+    };
     let limit = max_bytes
-        .unwrap_or(DEFAULT_MAX_ATTACHMENT_BYTES)
+        .unwrap_or(default_limit)
         .clamp(512, HARD_MAX_ATTACHMENT_BYTES);
 
+    // Redact the whole input first so excerpting can never split a secret
+    // (e.g. a PEM block) and leak part of it.
     let mut sanitized = redact_secrets(raw_content);
-    sanitized = redact_credential_urls(&sanitized);
+    let mut omitted_lines = 0;
+    if matches!(source_kind, "job_logs" | "infra_logs") {
+        if source_kind == "job_logs" {
+            sanitized = strip_actions_timestamps(&sanitized);
+        }
+        if sanitized.len() > limit {
+            let (excerpt, omitted) = excerpt_log(&sanitized, limit);
+            sanitized = excerpt;
+            omitted_lines = omitted;
+        }
+    }
 
-    let mut truncated = false;
+    let mut truncated = omitted_lines > 0;
     if sanitized.len() > limit {
         truncated = true;
         let mut end = limit;
@@ -94,7 +114,106 @@ pub fn sanitize_diagnostic_attachment(
         byte_len,
         redacted_count,
         truncated,
+        omitted_lines,
     })
+}
+
+/// GitHub Actions prefixes every line with `2024-01-01T00:00:00.0000000Z `.
+fn strip_actions_timestamps(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let b = line.as_bytes();
+            if b.len() > 20 && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' {
+                if let Some(z) = line[..line.len().min(36)].find("Z ") {
+                    return &line[z + 2..];
+                }
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn is_error_line(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    [
+        "##[error]",
+        "error",
+        "failed",
+        "failure",
+        "panicked",
+        "exception",
+        "traceback",
+        "fatal",
+        "exit code",
+        "assert",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+}
+
+/// Keeps the end of the log plus context around error lines (latest errors
+/// first) within `limit` bytes; returns the excerpt and the omitted line count.
+fn excerpt_log(text: &str, limit: usize) -> (String, usize) {
+    const TAIL: usize = 80;
+    const BEFORE: usize = 8;
+    const AFTER: usize = 4;
+    const MAX_LINE: usize = 2000;
+
+    let lines: Vec<&str> = text.lines().collect();
+    let n = lines.len();
+    let cost = |i: usize| lines[i].len().min(MAX_LINE) + 1;
+
+    let mut priority: Vec<usize> = (n.saturating_sub(TAIL)..n).rev().collect();
+    for i in (0..n).rev().filter(|&i| is_error_line(lines[i])) {
+        priority.extend(i.saturating_sub(BEFORE)..(i + AFTER + 1).min(n));
+    }
+
+    let budget = limit.saturating_sub(400);
+    let mut keep = vec![false; n];
+    let mut used = 0;
+    for i in priority {
+        if keep[i] {
+            continue;
+        }
+        let c = cost(i) + 40; // room for an omission marker
+        if used + c > budget {
+            continue;
+        }
+        keep[i] = true;
+        used += c;
+    }
+
+    let mut out = String::new();
+    let mut omitted = 0;
+    let mut gap = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if !keep[i] {
+            gap += 1;
+            continue;
+        }
+        if gap > 0 {
+            out.push_str(&format!("... [{gap} lines omitted]\n"));
+            omitted += gap;
+            gap = 0;
+        }
+        if line.len() > MAX_LINE {
+            let mut end = MAX_LINE;
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.push_str(&line[..end]);
+            out.push_str(" ...");
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    if gap > 0 {
+        out.push_str(&format!("... [{gap} lines omitted]\n"));
+        omitted += gap;
+    }
+    (out, omitted)
 }
 
 pub fn build_diagnostic_prompt(
@@ -121,12 +240,23 @@ pub fn build_diagnostic_prompt(
     if !attachments.is_empty() {
         prompt.push_str("\nSanitized Attachments:\n");
         for (idx, att) in attachments.iter().enumerate() {
+            // Attachments come back from the frontend: redact and bound them
+            // again rather than trusting they are still sanitized.
+            let mut content = redact_secrets(&att.sanitized_content);
+            if content.len() > HARD_MAX_ATTACHMENT_BYTES {
+                let mut end = HARD_MAX_ATTACHMENT_BYTES;
+                while !content.is_char_boundary(end) {
+                    end -= 1;
+                }
+                content.truncate(end);
+                content.push_str("\n... [TRUNCATED]");
+            }
             prompt.push_str(&format!(
                 "\n--- Attachment {} [{}] ({}) ---\n{}\n",
                 idx + 1,
-                att.source_kind,
-                att.label,
-                att.sanitized_content
+                redact_secrets(&att.source_kind),
+                redact_secrets(&att.label),
+                content
             ));
         }
     }
@@ -209,39 +339,6 @@ fn is_privileged_command(cmd: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-fn redact_credential_urls(input: &str) -> String {
-    let mut out = input.to_string();
-    for scheme in [
-        "postgres://",
-        "postgresql://",
-        "mysql://",
-        "redis://",
-        "amqp://",
-    ] {
-        let mut search_from = 0;
-        while let Some(rel) = out[search_from..].find(scheme) {
-            let after_scheme = search_from + rel + scheme.len();
-            let rest = &out[after_scheme..];
-            let end_token = rest
-                .find(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ')'))
-                .unwrap_or(rest.len());
-            let token = &rest[..end_token];
-            if let Some(at_pos) = token.find('@') {
-                let userinfo = &token[..at_pos];
-                if let Some(colon_pos) = userinfo.find(':') {
-                    let pass_start = after_scheme + colon_pos + 1;
-                    let pass_end = after_scheme + at_pos;
-                    out.replace_range(pass_start..pass_end, "[REDACTED]");
-                    search_from = after_scheme + colon_pos + 1 + "[REDACTED]".len();
-                    continue;
-                }
-            }
-            search_from = after_scheme;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +379,69 @@ mod tests {
         assert_eq!(plan.commands.len(), 1);
         assert!(plan.commands[0].privileged);
         assert!(plan.commands[0].requires_review);
+    }
+
+    #[test]
+    fn job_log_excerpt_keeps_errors_and_tail_drops_setup_and_timestamps() {
+        let mut lines = Vec::new();
+        for i in 0..3000 {
+            lines.push(format!(
+                "2026-11-27T10:00:00.1234567Z setup step {i} downloading dependency cache chunk"
+            ));
+            if i == 1500 {
+                lines.push(
+                    "2026-11-27T10:00:01.0000000Z ##[error]src/lib.rs:42: mismatched types"
+                        .to_string(),
+                );
+            }
+        }
+        lines.push(
+            "2026-11-27T10:00:09.0000000Z ##[error]Process completed with exit code 101.".into(),
+        );
+        let raw = lines.join("\n");
+        assert!(raw.len() > 200_000);
+
+        let att = sanitize_diagnostic_attachment("ci", "job_logs", &raw, None).expect("ok");
+        let c = &att.sanitized_content;
+        assert!(
+            att.byte_len <= HARD_MAX_ATTACHMENT_BYTES + 32,
+            "{}",
+            att.byte_len
+        );
+        assert!(c.contains("##[error]src/lib.rs:42: mismatched types"));
+        assert!(c.contains("Process completed with exit code 101."));
+        assert!(
+            c.contains("setup step 1499 "),
+            "context before the error is kept"
+        );
+        assert!(
+            !c.contains("setup step 10 "),
+            "early setup noise is dropped"
+        );
+        assert!(!c.contains("2026-11-27T10:00"), "timestamps stripped");
+        assert!(c.contains("lines omitted]"));
+        assert!(att.truncated);
+        assert!(att.omitted_lines > 2000);
+    }
+
+    #[test]
+    fn redacts_before_excerpting_and_again_when_building_prompt() {
+        let pem = format!(
+            "{}RSA PRIVATE KEY-----\n{}\n{}RSA PRIVATE KEY-----",
+            "-----BEGIN ",
+            "QUJDREVGR0hJSktMTU5PUA==\n".repeat(400),
+            "-----END "
+        );
+        let raw = format!("{pem}\n##[error]boom\n");
+        let att = sanitize_diagnostic_attachment("ci", "job_logs", &raw, Some(1024)).expect("ok");
+        assert!(!att.sanitized_content.contains("QUJDREVGR0hJSktMTU5PUA"));
+        assert!(att.sanitized_content.contains("##[error]boom"));
+
+        let mut tampered = att.clone();
+        let tok = ["ghp", "_1234567890abcdef1234"].concat();
+        tampered.sanitized_content = format!("leaked {tok}");
+        let prompt = build_diagnostic_prompt("why?", &[tampered]).expect("prompt");
+        assert!(!prompt.contains(&tok));
+        assert!(prompt.contains("[REDACTED_TOKEN]"));
     }
 }

@@ -51,6 +51,52 @@ test.describe('ops workspace and settings panel', () => {
 
     tracker.assertClean();
   });
+  test('diagnoses a failed CI job only after previewing the redacted log', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true, failedCiRun: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Ops' }).click();
+    await page
+      .locator('.ops-sidebar, aside[aria-label="Operations navigation"]')
+      .getByRole('button', { name: /GitHub Actions/ })
+      .click();
+
+    await page.locator('.run-row', { hasText: 'broken build' }).click();
+    await page.locator('.job-row', { hasText: 'frontend' }).click();
+    await expect(page.locator('.logs-pre')).toContainText('exit code 1');
+
+    await page.getByRole('button', { name: /Diagnose with agent/ }).click();
+    const menu = page.getByRole('menu');
+    if (await menu.isVisible()) await menu.getByRole('menuitem').first().click();
+
+    const preview = page.getByTestId('diagnose-preview');
+    await expect(preview).toBeVisible();
+    const content = preview.getByTestId('diagnose-content');
+    await expect(content).toContainText('NPM_TOKEN=[REDACTED]');
+    await expect(content).not.toContainText('FakeE2eToken');
+    await expect(preview.getByTestId('diagnose-redacted')).toContainText('1 value redacted');
+
+    // Nothing leaves the app before consent.
+    const sentBefore = await page.evaluate(
+      () => (window as unknown as { __nostdSentPrompts?: unknown[] }).__nostdSentPrompts?.length ?? 0,
+    );
+    expect(sentBefore).toBe(0);
+
+    await preview.locator('textarea').fill('Why does the tab count test fail?');
+    await preview.getByTestId('diagnose-send').click();
+    await expect(preview).toBeHidden();
+
+    const sent = await page.evaluate(
+      () => (window as unknown as { __nostdSentPrompts?: Array<{ prompt: string }> }).__nostdSentPrompts ?? [],
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0].prompt).toContain('Why does the tab count test fail?');
+    expect(sent[0].prompt).toContain('NPM_TOKEN=[REDACTED]');
+    expect(sent[0].prompt).not.toContain('FakeE2eToken');
+
+    tracker.assertClean();
+  });
+
   test('reviews a pull request against its base branch and shows advisory quality checks', async ({ page }) => {
     const tracker = trackPageErrors(page);
     await installTauriMock(page, { openWorkspace: true });
