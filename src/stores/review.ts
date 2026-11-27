@@ -63,6 +63,8 @@ export interface ReviewRun {
   autoFixRounds: number;
   /** Why the loop stopped, once it has. */
   loopEnded: string | null;
+  /** Set for pull request reviews; those are advisory and never committed. */
+  pull?: { number: number; title: string; baseRef: string; headRef: string } | null;
   /** Working directory of the reviewed session (null = workspace root). */
   workdir?: string | null;
   /** Fingerprint of the reviewed change set; a commit is refused if it changed. */
@@ -174,6 +176,84 @@ export const useReviewStore = defineStore('review', () => {
       if (r.sourceSessionId === sessionId || r.reviewSessionId === sessionId) return r;
     }
     return null;
+  }
+
+  function pullSourceId(number: number): string {
+    return `pr:${number}`;
+  }
+
+  function latestForPull(number: number): ReviewRun | null {
+    return latestFor(pullSourceId(number));
+  }
+
+  /**
+   * Read-only review of a pull request checked out in its own worktree:
+   * diffs the branch against its base. Advisory only: no fix loop, no commit.
+   */
+  async function startPullReview(opts: {
+    provider: AgentProviderId;
+    pull: { number: number; title: string; baseRef: string; headRef: string };
+    workdir: string;
+    depth: ReviewDepth;
+  }): Promise<ReviewRun | null> {
+    if (starting.value) return null;
+    starting.value = true;
+    error.value = null;
+    try {
+      const requirements = `Pull request #${opts.pull.number}: ${opts.pull.title}`;
+      const [request, policy] = await Promise.all([
+        agentBuildReview(
+          null,
+          { scope: 'branch', baseRef: opts.pull.baseRef, depth: opts.depth, requirements, validationSummary: null },
+          opts.workdir,
+        ),
+        loadPolicy(),
+      ]);
+      const summary = await agents.startAcpSession(opts.provider, { workdir: opts.workdir, forceAsk: true });
+      if (!summary) {
+        error.value = agents.error ?? 'Could not start the review session.';
+        return null;
+      }
+      agents.renameSession(summary.id, `Review PR #${opts.pull.number}`);
+      const billing: AgentBillingMode = summary.billingMode ?? 'unknown';
+      const run: ReviewRun = {
+        reviewSessionId: summary.id,
+        sourceSessionId: pullSourceId(opts.pull.number),
+        provider: opts.provider,
+        model: null,
+        billingMode: billing,
+        reviewerBillingMode: billing,
+        depth: opts.depth,
+        scope: 'branch',
+        branch: request.branch,
+        files: request.files,
+        truncated: request.truncated,
+        status: 'running',
+        startedAt: Date.now(),
+        finishedAt: null,
+        report: null,
+        dismissedIds: [],
+        policy,
+        requirements,
+        sourceTitle: `PR #${opts.pull.number}: ${opts.pull.title}`,
+        chainId: summary.id,
+        round: 1,
+        autoFixRounds: 0,
+        loopEnded: null,
+        treeId: null,
+        approval: null,
+        pull: opts.pull,
+        workdir: opts.workdir,
+      };
+      runs.value = [...runs.value, run];
+      void agents.sendPrompt(request.prompt);
+      return run;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return null;
+    } finally {
+      starting.value = false;
+    }
   }
 
   function isReviewSession(sessionId: string | null): boolean {
@@ -411,6 +491,7 @@ export const useReviewStore = defineStore('review', () => {
   /** Why "Approve & commit" is unavailable for `run`, or null when it is allowed. */
   function approvalBlocker(run: ReviewRun | null): string | null {
     if (!run) return 'No review yet.';
+    if (run.pull) return 'Pull request reviews are advisory; merge on GitHub.';
     if (run.approval) return 'Already committed.';
     if (run.status !== 'done' || !run.report) return 'The review is still running.';
     if (run.report.parseError) return 'The review result could not be read. Run it again.';
@@ -484,6 +565,10 @@ export const useReviewStore = defineStore('review', () => {
     const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
     const findings = openFindings(run ?? null);
     if (!run || !findings.length) return false;
+    if (run.pull) {
+      error.value = 'Check out the pull request as a worktree and ask an agent there to fix these.';
+      return false;
+    }
     if (!agents.sessions.some((s) => s.id === run.sourceSessionId)) {
       error.value = 'The session that made these changes is closed.';
       return false;
@@ -516,6 +601,8 @@ export const useReviewStore = defineStore('review', () => {
     openFindings,
     belowThresholdCount,
     editorFindings,
+    latestForPull,
+    startPullReview,
     isLoopActive,
     startReview,
     completeReview,

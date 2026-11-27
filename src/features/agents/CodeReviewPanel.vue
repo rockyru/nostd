@@ -350,6 +350,9 @@ function start(): void {
           </span>
           <span class="rv-muted">Push and open a pull request from Ops or your terminal when ready.</span>
         </div>
+        <div v-else-if="run.pull" class="rv-muted">
+          Pull request review: advisory only. Merge or comment on GitHub.
+        </div>
         <div v-else-if="!openFindings.length && !report.parseError" class="rv-approval">
           <strong>Your approval</strong>
           <ul class="rv-approval-facts">
@@ -385,6 +388,7 @@ function start(): void {
             Dismiss all
           </button>
           <button
+            v-if="!run.pull"
             type="button"
             class="rv-btn primary"
             :disabled="!openFindings.length"

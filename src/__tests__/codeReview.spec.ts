@@ -139,3 +139,22 @@ describe('reviewMarkersForFile', () => {
     expect(markers[0].message).toBe('nostd review · high: A\n\nWhy\n\nSuggested fix: Do X');
   });
 });
+
+describe('pullQualityGate', () => {
+  it('blocks on critical/high findings or failed CI and passes only when both pass', async () => {
+    const { pullQualityGate } = await import('../utils/codeReview');
+    const f = (severity: string) => ({ id: severity, severity, category: 'quality', title: 't', file: null, line: null, detail: '', suggestion: null }) as never;
+    const done = (open: never[]) => ({ status: 'done' as const, report: { parseError: null }, open });
+    const ok = { status: 'completed', conclusion: 'success' };
+
+    expect(pullQualityGate(null, null).state).toBe('none');
+    expect(pullQualityGate(done([]), ok).state).toBe('pass');
+    expect(pullQualityGate(done([f('low')]), ok).state).toBe('pass');
+    expect(pullQualityGate(done([f('high')]), ok).state).toBe('fail');
+    expect(pullQualityGate(done([]), { status: 'completed', conclusion: 'failure' }).state).toBe('fail');
+    expect(pullQualityGate(done([]), { status: 'in_progress', conclusion: null }).state).toBe('pending');
+    expect(pullQualityGate({ status: 'running', report: null, open: [] }, ok).state).toBe('pending');
+    expect(pullQualityGate({ status: 'done', report: { parseError: 'x' }, open: [] }, ok).state).toBe('fail');
+    expect(pullQualityGate(done([]), null).state).toBe('none');
+  });
+});

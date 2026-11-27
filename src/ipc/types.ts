@@ -812,7 +812,7 @@ export interface ExtensionRecord {
 
 // --- Code review (user-triggered, read-only) ---
 
-export type ReviewDiffScope = 'workingTree' | 'staged';
+export type ReviewDiffScope = 'workingTree' | 'staged' | 'branch';
 export type ReviewDepth = 'light' | 'standard' | 'focused' | 'deep';
 export type ReviewSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export type ReviewCategory =
@@ -825,6 +825,8 @@ export type ReviewCategory =
 
 export interface ReviewRequestInput {
   scope: ReviewDiffScope;
+  /** Base branch for 'branch' scope (pull request reviews). */
+  baseRef?: string | null;
   depth: ReviewDepth;
   requirements?: string | null;
   validationSummary?: string | null;

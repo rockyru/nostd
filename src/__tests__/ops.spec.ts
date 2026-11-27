@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GitHubPullRequest, GitHubWorkflowRun, LinuxMetricsSnapshot } from '../ipc/types';
 import {
-  buildPullReviewPrompt,
   ciHealth,
   memoryPct,
   pullState,
@@ -108,18 +107,5 @@ describe('server helpers', () => {
     expect(serverHealth(snap, true)).toBe('stale');
     expect(memoryPct(snap)).toBe(62);
     expect(memoryPct({ ...snap, memTotalBytes: 0 })).toBe(0);
-  });
-});
-
-describe('buildPullReviewPrompt', () => {
-  it('describes the PR, lists files and keeps the review read-only', () => {
-    const prompt = buildPullReviewPrompt(pr(), 'rockyru/nostd', [
-      { filename: 'src/a.ts', status: 'modified', additions: 4, deletions: 1 },
-    ]);
-    expect(prompt).toContain('#23 in rockyru/nostd');
-    expect(prompt).toContain('nostd/pr-23');
-    expect(prompt).toContain('- src/a.ts (modified, +4/-1)');
-    expect(prompt).toContain('git diff origin/main...HEAD');
-    expect(prompt).toContain('Do not push');
   });
 });

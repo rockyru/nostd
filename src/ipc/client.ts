@@ -820,8 +820,9 @@ export async function agentBuildDiagnosticPrompt(
 export async function agentBuildReview(
   sourceSessionId: string | null,
   input: ReviewRequestInput,
+  workdir: string | null = null,
 ): Promise<ReviewRequest> {
-  return invoke<ReviewRequest>('agent_build_review', { sourceSessionId, input });
+  return invoke<ReviewRequest>('agent_build_review', { sourceSessionId, workdir, input });
 }
 
 /** Commits reviewed changes; only ever called from the user's "Approve & commit" click. */

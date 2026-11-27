@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde::Serialize;
 
-use super::{git_bin, is_inside_work_tree, read_worktree_text, run_git};
+use super::{git_bin, is_inside_work_tree, read_worktree_text, run_git, validate_branch_name};
 use crate::error::AppError;
 use crate::workspace::normalize_relative;
 
@@ -18,6 +18,9 @@ pub enum ReviewDiffScope {
     WorkingTree,
     /// Only what is staged in the index.
     Staged,
+    /// Everything on the current branch since it forked from a base branch
+    /// (pull request review). Never committable.
+    Branch,
 }
 
 /// Raw, unredacted change set for a review. Callers must redact and bound it
@@ -69,10 +72,27 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
     path == p
 }
 
+/// Merge base of HEAD with `base` (preferring `origin/<base>`).
+fn merge_base(root: &Path, base: &str) -> Result<String, AppError> {
+    validate_branch_name(base)?;
+    for candidate in [format!("origin/{base}"), base.to_string()] {
+        if let Ok(out) = run_git(root, &["merge-base", &candidate, "HEAD"]) {
+            let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !sha.is_empty() {
+                return Ok(sha);
+            }
+        }
+    }
+    Err(AppError::GitError(format!(
+        "Base branch '{base}' was not found locally. Fetch it first."
+    )))
+}
+
 pub fn git_review_diff(
     root: &Path,
     scope: ReviewDiffScope,
     excludes: &[String],
+    base_ref: Option<&str>,
 ) -> Result<ReviewDiff, AppError> {
     if !is_inside_work_tree(root)? {
         return Err(AppError::GitError(
@@ -81,7 +101,18 @@ pub fn git_review_diff(
     }
     let canonical_root = fs::canonicalize(root)?;
     let specs = exclude_pathspecs(excludes);
+    let fork_point = match scope {
+        ReviewDiffScope::Branch => {
+            let base = base_ref
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .ok_or_else(|| AppError::GitError("A base branch is required.".into()))?;
+            Some(merge_base(root, base)?)
+        }
+        _ => None,
+    };
     let base: Vec<&str> = match scope {
+        ReviewDiffScope::Branch => vec!["diff", fork_point.as_deref().unwrap_or("HEAD")],
         ReviewDiffScope::Staged => vec!["diff", "--cached"],
         ReviewDiffScope::WorkingTree if has_head(root) => vec!["diff", "HEAD"],
         // Fresh repo without commits: everything tracked is staged-new.
@@ -194,6 +225,11 @@ fn index_path(root: &Path) -> Result<std::path::PathBuf, AppError> {
 /// computed without touching the real index. Any edit after the review
 /// changes it, so an approval can be bound to the reviewed change set.
 pub fn review_tree_id(root: &Path, scope: ReviewDiffScope) -> Result<String, AppError> {
+    if scope == ReviewDiffScope::Branch {
+        return Err(AppError::GitError(
+            "Branch reviews are not committable.".into(),
+        ));
+    }
     let index = index_path(root)?;
     if scope == ReviewDiffScope::Staged {
         return git_with_index(root, &index, &["write-tree"]);
@@ -292,7 +328,8 @@ mod tests {
         git(repo, &["add", "staged.txt"]);
 
         let excludes = vec!["**/Cargo.lock".to_string(), "**/pnpm-lock.yaml".to_string()];
-        let wt = git_review_diff(repo, ReviewDiffScope::WorkingTree, &excludes).expect("diff");
+        let wt =
+            git_review_diff(repo, ReviewDiffScope::WorkingTree, &excludes, None).expect("diff");
         assert_eq!(wt.branch.as_deref(), Some("main"));
         assert!(wt.files.contains(&"a.txt".to_string()));
         assert!(wt.files.contains(&"staged.txt".to_string()));
@@ -305,14 +342,15 @@ mod tests {
         assert!(wt.diff.contains("+fn main() {}"));
         assert!(!wt.diff.contains("lock2"));
 
-        let staged = git_review_diff(repo, ReviewDiffScope::Staged, &excludes).expect("staged");
+        let staged =
+            git_review_diff(repo, ReviewDiffScope::Staged, &excludes, None).expect("staged");
         assert_eq!(staged.files, vec!["staged.txt".to_string()]);
     }
 
     #[test]
     fn rejects_non_repo_and_matches_globs() {
         let dir = tempdir().expect("tempdir");
-        assert!(git_review_diff(dir.path(), ReviewDiffScope::WorkingTree, &[]).is_err());
+        assert!(git_review_diff(dir.path(), ReviewDiffScope::WorkingTree, &[], None).is_err());
         assert!(glob_matches("**/yarn.lock", "web/yarn.lock"));
         assert!(glob_matches("**/yarn.lock", "yarn.lock"));
         assert!(glob_matches("*.min.js", "dist/app.min.js"));
@@ -356,5 +394,31 @@ mod tests {
         let status = run_git(repo, &["status", "--porcelain"]).unwrap();
         assert!(status.stdout.is_empty());
         assert!(git_commit_approved(repo, ReviewDiffScope::WorkingTree, "zz", "m").is_err());
+    }
+
+    #[test]
+    fn branch_scope_diffs_against_the_fork_point() {
+        let dir = tempdir().expect("tempdir");
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(repo, &["add", "a.txt"]);
+        git(repo, &["commit", "-q", "-m", "init"]);
+        git(repo, &["checkout", "-q", "-b", "feature"]);
+        fs::write(repo.join("b.txt"), "feature\n").unwrap();
+        git(repo, &["add", "b.txt"]);
+        git(repo, &["commit", "-q", "-m", "feature"]);
+        git(repo, &["checkout", "-q", "main"]);
+        fs::write(repo.join("a.txt"), "main moved on\n").unwrap();
+        git(repo, &["commit", "-q", "-am", "main"]);
+        git(repo, &["checkout", "-q", "feature"]);
+
+        let d = git_review_diff(repo, ReviewDiffScope::Branch, &[], Some("main")).unwrap();
+        assert_eq!(d.files, vec!["b.txt".to_string()]);
+        assert!(!d.diff.contains("main moved on"));
+        assert!(git_review_diff(repo, ReviewDiffScope::Branch, &[], None).is_err());
+        assert!(git_review_diff(repo, ReviewDiffScope::Branch, &[], Some("nope")).is_err());
+        assert!(git_review_diff(repo, ReviewDiffScope::Branch, &[], Some("-x")).is_err());
+        assert!(review_tree_id(repo, ReviewDiffScope::Branch).is_err());
     }
 }

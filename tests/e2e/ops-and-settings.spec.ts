@@ -51,4 +51,38 @@ test.describe('ops workspace and settings panel', () => {
 
     tracker.assertClean();
   });
+  test('reviews a pull request against its base branch and shows advisory quality checks', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Ops' }).click();
+    await page.locator('.ops-sidebar, aside[aria-label="Operations navigation"]').getByRole('button', { name: /Pull requests/ }).click();
+    await page.getByRole('option', { name: /verify pull request inspector/ }).click();
+
+    const inspector = page.getByRole('complementary', { name: 'Pull request details' });
+    const checks = inspector.getByRole('group', { name: 'Quality checks' });
+    await expect(checks).toContainText('Not reviewed yet');
+    await expect(checks).toContainText('Advisory');
+
+    await inspector.getByRole('button', { name: 'Review with AI agent' }).click();
+    const menu = inspector.getByRole('menu');
+    if (await menu.isVisible()) await menu.getByRole('menuitem').first().click();
+
+    // Runs live in Agents → Review, on a PR-scoped request in the PR worktree.
+    const panel = page.getByRole('region', { name: 'Code review' });
+    await expect(panel).toContainText('Code review completed');
+    await expect(panel).toContainText('advisory only');
+    await expect(panel.getByRole('button', { name: 'Fix findings' })).toHaveCount(0);
+    await expect(page.locator('.session-row').filter({ hasText: 'Review PR #42' })).toHaveCount(1);
+    const req = await page.evaluate(() => (window as unknown as { __nostdReviewRequests: unknown[] }).__nostdReviewRequests.at(-1));
+    expect(req).toMatchObject({ sourceSessionId: null, workdir: '/Users/e2e/demo-repo-worktrees/pr-42', input: { scope: 'branch', baseRef: 'main' } });
+
+    await page.getByRole('tab', { name: 'Ops' }).click();
+    await expect(checks).toContainText('Blocked');
+    await expect(checks).toContainText('1 high · 1 low');
+    await checks.getByRole('button', { name: 'Open review findings' }).click();
+    await expect(page.getByRole('region', { name: 'Code review' })).toContainText('Unbounded agent event queue');
+
+    tracker.assertClean();
+  });
 });
