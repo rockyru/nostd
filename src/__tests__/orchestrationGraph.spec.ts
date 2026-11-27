@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_AGENT_WORKFLOW_CONFIG, workflowPreset } from '../utils/agentWorkflow';
-import { computeOrchestrationSnapshot } from '../utils/orchestrationGraph';
+import { computeOrchestrationSnapshot, formatActivitySummary } from '../utils/orchestrationGraph';
 
 describe('orchestrationGraph', () => {
   it('tracks Research, Implementation, and Validation stages dynamically from the active turn', () => {
@@ -89,6 +89,10 @@ describe('orchestrationGraph', () => {
       elapsedLabel: '00:10',
     });
     expect(snap.subagentsCount).toBe(2);
+    expect(snap.subagents.map((a) => `${a.title}:${a.status}`)).toEqual([
+      'Task: explore repo:completed',
+      'Task: find tests:completed',
+    ]);
   });
 
   it('does not mark Validation for non-test commands', () => {
@@ -118,5 +122,36 @@ describe('orchestrationGraph', () => {
       elapsedLabel: '00:05',
     });
     expect(snap.stages.find((s) => s.id === 'validation')?.status).toBe('running');
+  });
+
+  it('reports stage activity counts and formats the summary', () => {
+    const snap = computeOrchestrationSnapshot({
+      items: [
+        { id: 'u1', kind: 'user' },
+        { id: 'r1', kind: 'tool', title: 'Read a.ts', status: 'completed', raw: { kind: 'read' } },
+        { id: 'c1', kind: 'tool', title: 'pnpm test', status: 'in_progress', raw: { kind: 'execute' } },
+      ],
+      workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+      providerLabel: 'Claude Code',
+      isLoading: true,
+      elapsedLabel: '00:07',
+    });
+    expect(snap.activity).toEqual({ running: 1, completed: 1, queued: 1, active: true });
+    expect(formatActivitySummary(snap.activity)).toBe('1 running · 1 completed · 1 queued');
+    expect(formatActivitySummary({ running: 0, completed: 0, queued: 0, active: false })).toBe('Idle');
+  });
+
+  it('marks failed subagent dispatches', () => {
+    const snap = computeOrchestrationSnapshot({
+      items: [
+        { id: 'u1', kind: 'user' },
+        { id: 't1', kind: 'tool', title: 'Agent: refactor', status: 'failed', raw: { toolName: 'Agent' } },
+      ],
+      workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+      providerLabel: 'Claude Code',
+      isLoading: false,
+      elapsedLabel: '00:03',
+    });
+    expect(snap.subagents[0]).toMatchObject({ status: 'failed', statusLabel: 'Failed' });
   });
 });
