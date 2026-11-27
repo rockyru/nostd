@@ -19,6 +19,7 @@ const modeTabs: Array<{ id: WorkspaceMode; label: string; shortcut: string }> = 
 <template>
   <div class="mode-switcher">
     <span id="workspace-mode-label" class="mode-label">Workspace</span>
+    <span class="mode-divider" aria-hidden="true">|</span>
     <div class="mode-tabs" role="tablist" aria-labelledby="workspace-mode-label">
       <button
         v-for="m in modeTabs"
@@ -54,9 +55,11 @@ const modeTabs: Array<{ id: WorkspaceMode; label: string; shortcut: string }> = 
             <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" />
             <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" />
           </template>
-          <!-- Ops: activity pulse -->
+          <!-- Ops: server stack -->
           <template v-else>
-            <path d="M3 12h4l3-8 4 16 3-8h4" />
+            <rect x="3" y="4" width="18" height="7" rx="1.5" />
+            <rect x="3" y="13" width="18" height="7" rx="1.5" />
+            <path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6" />
           </template>
         </svg>
         <span>{{ m.label }}</span>
@@ -82,6 +85,15 @@ const modeTabs: Array<{ id: WorkspaceMode; label: string; shortcut: string }> = 
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-muted, var(--text-secondary));
+  user-select: none;
+}
+
+.mode-divider {
+  display: flex;
+  align-items: center;
+  margin: 0 -2px;
+  font-size: 13px;
+  color: var(--border-strong);
   user-select: none;
 }
 

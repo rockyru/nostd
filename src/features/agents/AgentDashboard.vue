@@ -2,7 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import NostdLogo from '../../components/NostdLogo.vue';
 import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
-import type { AgentApprovalMode, AgentEvent, AgentProviderId, PromptAttachment } from '../../ipc/types';
+import type {
+  AgentApprovalMode,
+  AgentEvent,
+  AgentProviderId,
+  AgentSessionEnvironment,
+  PromptAttachment,
+} from '../../ipc/types';
+import { agentSessionEnvironment } from '../../ipc/client';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
@@ -36,6 +43,13 @@ import {
   type ChangesGroupSummary,
   type ToolGroupSummary,
 } from '../../utils/turnSummary';
+import { resolveSessionStatus } from '../../utils/sessionStatus';
+import {
+  computeTurnTelemetry,
+  formatElapsed,
+  formatTokenCount,
+  usageTone,
+} from '../../utils/turnTelemetry';
 import {
   buildFallbackCompactNotice,
   CONTEXT_COMPACT_METHOD,
@@ -111,6 +125,10 @@ onBeforeUnmount(() => {
   if (measureRafId !== null) {
     cancelAnimationFrame(measureRafId);
     measureRafId = null;
+  }
+  if (telemetryTimer) {
+    clearInterval(telemetryTimer);
+    telemetryTimer = null;
   }
   scrollContainerObserver?.disconnect();
   scrollContainerObserver = null;
@@ -766,6 +784,128 @@ const loadingStatusLabel = computed(() => {
   return 'Thinking';
 });
 
+/** Live execution telemetry for the in-flight turn (replaces a bare "Thinking"). */
+const turnTelemetry = computed(() =>
+  computeTurnTelemetry(chatTimeline.value, {
+    workspaceRoot: workspace.workspace?.canonicalPath,
+    compacting: loadingStatusLabel.value === 'Compacting conversation',
+  }),
+);
+const telemetryExpanded = ref(false);
+const telemetryNow = ref(Date.now());
+let telemetryTimer: ReturnType<typeof setInterval> | null = null;
+let telemetryFallbackStart: number | null = null;
+
+watch(
+  () => agents.loading,
+  (loading) => {
+    if (loading) {
+      telemetryNow.value = Date.now();
+      telemetryFallbackStart = Date.now();
+      if (!telemetryTimer) {
+        telemetryTimer = setInterval(() => {
+          telemetryNow.value = Date.now();
+        }, 1000);
+      }
+    } else {
+      telemetryFallbackStart = null;
+      telemetryExpanded.value = false;
+      if (telemetryTimer) {
+        clearInterval(telemetryTimer);
+        telemetryTimer = null;
+      }
+    }
+  },
+  { immediate: true },
+);
+
+const telemetryElapsed = computed(() => {
+  const sid = agents.activeSessionId;
+  const startedAt = (sid && agents.promptStartedAt[sid]) || telemetryFallbackStart || telemetryNow.value;
+  return formatElapsed(telemetryNow.value - startedAt);
+});
+
+/** Per-session git environment: which tree/branch the agent writes to. */
+const sessionEnv = ref<AgentSessionEnvironment | null>(null);
+let sessionEnvGen = 0;
+
+async function refreshSessionEnvironment(): Promise<void> {
+  const sid = agents.activeSessionId;
+  const gen = ++sessionEnvGen;
+  if (!sid) {
+    sessionEnv.value = null;
+    return;
+  }
+  try {
+    const env = await agentSessionEnvironment(sid);
+    if (gen === sessionEnvGen) sessionEnv.value = env;
+  } catch {
+    if (gen === sessionEnvGen) sessionEnv.value = null;
+  }
+}
+
+watch(
+  () => [agents.activeSessionId, agents.loading, workspace.gitSummary] as const,
+  () => {
+    void refreshSessionEnvironment();
+  },
+  { immediate: true },
+);
+
+/** Live sessions running directly in the workspace root (not isolated). */
+const concurrentSharedSessions = computed(() => {
+  const root = workspace.workspace?.canonicalPath;
+  return agents.sessions.filter(
+    (sess) => sess.state !== 'closed' && (!sess.workdir || sess.workdir === root),
+  ).length;
+});
+
+const sessionWorkdirLabel = computed(() => {
+  const env = sessionEnv.value;
+  if (!env) return '';
+  const parts = env.workdir.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? env.workdir;
+});
+
+/** Subscription rate-limit windows, coloured by how close they are to the limit. */
+const subscriptionMeters = computed(() => {
+  const u = claudeUsage.value;
+  if (!u) return [];
+  const meters: Array<{ key: string; label: string; pct: number; reset: string | null; tone: string }> =
+    [];
+  if (u.fiveHourPct !== null) {
+    meters.push({
+      key: '5h',
+      label: '5-hour window',
+      pct: u.fiveHourPct,
+      reset: u.fiveHourReset,
+      tone: usageTone(u.fiveHourPct),
+    });
+  }
+  if (u.sevenDayPct !== null) {
+    meters.push({
+      key: '7d',
+      label: '7-day window',
+      pct: u.sevenDayPct,
+      reset: u.sevenDayReset,
+      tone: usageTone(u.sevenDayPct),
+    });
+  }
+  return meters;
+});
+
+const telemetryStats = computed(() => {
+  const t = turnTelemetry.value;
+  const out: string[] = [];
+  if (t.commandCount > 0) out.push(`${t.commandCount} command${t.commandCount === 1 ? '' : 's'}`);
+  if (t.filesInspected > 0) {
+    out.push(`${t.filesInspected} file${t.filesInspected === 1 ? '' : 's'} inspected`);
+  }
+  if (t.filesEdited > 0) out.push(`${t.filesEdited} file${t.filesEdited === 1 ? '' : 's'} edited`);
+  if (t.approxTokens > 0) out.push(`~${formatTokenCount(t.approxTokens)} tokens`);
+  return out;
+});
+
 type DraftTimelineBlock =
   | { kind: 'item'; id: string; item: ChatTimelineItem }
   | { kind: 'tools'; id: string; items: ChatTimelineItem[] }
@@ -979,6 +1119,26 @@ function startNewChatForActiveProvider(): void {
   }
   agents.startNewChat();
 }
+
+/**
+ * Tabs above the conversation show only pinned sessions, plus the session being
+ * viewed (as a transient tab). The sidebar is the full session list.
+ */
+const tabSessions = computed(() =>
+  agents.sessions
+    .map((session, index) => ({
+      session,
+      index,
+      pinned: agents.isSessionPinned(session.id),
+      status: resolveSessionStatus({
+        state: session.state,
+        promptInFlight: session.id === agents.activeSessionId && agents.loading,
+        hasPendingPermission: agents.pendingPermissions.some((p) => p.sessionId === session.id),
+        finishedUnseen: agents.isFinishedUnseen(session.id),
+      }),
+    }))
+    .filter((t) => t.pinned || t.session.id === agents.activeSessionId),
+);
 
 function sessionTabLabel(sessionId: string, provider: AgentProviderId, idx: number): string {
   const customOrPrompt = agents.getSessionTitle(sessionId);
@@ -1460,40 +1620,68 @@ async function openChangeDiffInSplit(
 
     <div
       v-if="
-        agents.sessions.length > 0 ||
+        tabSessions.length > 0 ||
         (!props.compact && (workspace.openTabs.length > 0 || !showInspector))
       "
       class="chat-sessions-bar"
     >
       <div class="chat-sessions-pills">
         <div
-          v-for="(sess, idx) in agents.sessions"
-          :key="sess.id"
+          v-for="tab in tabSessions"
+          :key="tab.session.id"
           class="chat-pill"
-          :class="{ active: agents.activeSessionId === sess.id }"
+          :class="{ active: agents.activeSessionId === tab.session.id, transient: !tab.pinned }"
         >
+          <span
+            class="agent-status-dot"
+            :class="`is-${tab.status.kind}`"
+            role="img"
+            :aria-label="tab.status.label"
+            :title="`${tab.status.label} · ${tab.status.detail}`"
+          />
           <button
             type="button"
             class="chat-pill-open"
+            :title="tab.pinned ? undefined : 'Not pinned: pin from the sidebar or here to keep this tab'"
             @click="
-              agents.preferredProvider = sess.provider;
-              agents.openSession(sess.id);
+              agents.preferredProvider = tab.session.provider;
+              agents.openSession(tab.session.id);
             "
           >
-            {{ sessionTabLabel(sess.id, sess.provider, idx) }}
+            {{ sessionTabLabel(tab.session.id, tab.session.provider, tab.index) }}
           </button>
           <button
+            v-if="!tab.pinned"
             type="button"
             class="chat-pill-close"
-            title="Close chat"
-            aria-label="Close chat"
-            @click.stop="agents.closeSession(sess.id)"
+            title="Pin as tab"
+            aria-label="Pin as tab"
+            @click.stop="agents.togglePinSession(tab.session.id)"
+          >
+            <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true">
+              <path
+                d="M6 2.5h4l-.5 4 2 2v1H4.5v-1l2-2zM8 9.5v4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+          <button
+            v-else
+            type="button"
+            class="chat-pill-close"
+            title="Unpin tab"
+            aria-label="Unpin tab"
+            @click.stop="agents.togglePinSession(tab.session.id)"
           >
             ×
           </button>
         </div>
         <button
-          v-if="agents.sessions.length > 0"
+          v-if="tabSessions.length > 0"
           type="button"
           class="chat-pill-new"
           :class="{ active: !agents.activeSessionId }"
@@ -2056,9 +2244,80 @@ async function openChangeDiffInSplit(
               @skip="onSkipQuickReply"
             />
 
-            <div v-if="agents.loading && sessionPermissions.length === 0" class="typing-indicator" role="status">
-              <span class="typing-dots" aria-hidden="true"><i /><i /><i /></span>
-              <span class="typing-label">{{ loadingStatusLabel }}</span>
+            <div
+              v-if="agents.loading && sessionPermissions.length === 0"
+              class="telemetry-card"
+              role="status"
+              aria-live="polite"
+            >
+              <div class="telemetry-head">
+                <span class="telemetry-spinner" aria-hidden="true" />
+                <span class="telemetry-headline">{{ turnTelemetry.headline }}</span>
+                <span class="telemetry-elapsed mono" :aria-label="`Elapsed ${telemetryElapsed}`">
+                  {{ telemetryElapsed }}
+                </span>
+              </div>
+              <div v-if="telemetryStats.length > 0" class="telemetry-stats">
+                <span v-for="stat in telemetryStats" :key="stat">{{ stat }}</span>
+              </div>
+              <button
+                v-if="turnTelemetry.currentStep || turnTelemetry.recentSteps.length > 0"
+                type="button"
+                class="telemetry-step"
+                :aria-expanded="telemetryExpanded"
+                @click="telemetryExpanded = !telemetryExpanded"
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <rect
+                    x="2"
+                    y="2.5"
+                    width="12"
+                    height="11"
+                    rx="2"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                  />
+                  <path
+                    d="M5 6.25L7 8l-2 1.75M8.5 10h2.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span class="telemetry-step-text">
+                  {{ turnTelemetry.currentStep ?? `${turnTelemetry.recentSteps.length} steps this turn` }}
+                </span>
+                <svg
+                  class="telemetry-chevron"
+                  :class="{ open: telemetryExpanded }"
+                  viewBox="0 0 16 16"
+                  width="12"
+                  height="12"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M6 3.5L10.5 8L6 12.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <ol v-if="telemetryExpanded" class="telemetry-steps">
+                <li
+                  v-for="step in turnTelemetry.recentSteps"
+                  :key="step.id"
+                  :class="`is-${step.status}`"
+                >
+                  <span class="telemetry-step-status" aria-hidden="true" />
+                  <span class="telemetry-step-title">{{ step.title }}</span>
+                </li>
+              </ol>
             </div>
           </div>
 
@@ -2166,10 +2425,7 @@ async function openChangeDiffInSplit(
               <div class="ctx-hero-row">
                 <span
                   class="ctx-hero-pct"
-                  :class="{
-                    warn: inspectorContextSummary.pct >= 65 && inspectorContextSummary.pct < 85,
-                    danger: inspectorContextSummary.pct >= 85,
-                  }"
+                  :class="usageTone(inspectorContextSummary.pct)"
                 >
                   {{ inspectorContextSummary.pct }}%
                 </span>
@@ -2183,10 +2439,7 @@ async function openChangeDiffInSplit(
               <div v-if="inspectorContextSummary.hasWindow" class="usage-bar-wrap ctx-bar-wrap">
                 <div
                   class="usage-bar-fill"
-                  :class="{
-                    warn: inspectorContextSummary.pct >= 65 && inspectorContextSummary.pct < 85,
-                    danger: inspectorContextSummary.pct >= 85,
-                  }"
+                  :class="usageTone(inspectorContextSummary.pct)"
                   :style="{ width: `${Math.min(100, inspectorContextSummary.pct)}%` }"
                 />
               </div>
@@ -2207,43 +2460,26 @@ async function openChangeDiffInSplit(
                   (claudeUsage.fiveHourPct !== null || claudeUsage.sevenDayPct !== null)
                 "
               >
-                <div v-if="claudeUsage.fiveHourPct !== null" class="usage-meter">
-                  <div class="insp-row">
-                    <span class="insp-key">5h Window</span>
-                    <span class="insp-val mono">{{ claudeUsage.fiveHourPct }}%</span>
+                <div v-for="meter in subscriptionMeters" :key="meter.key" class="usage-meter">
+                  <div class="usage-meter-head">
+                    <span class="insp-key">{{ meter.label }}</span>
+                    <span class="usage-pct mono" :class="`tone-${meter.tone}`">{{ meter.pct }}%</span>
                   </div>
-                  <div class="usage-bar-wrap">
+                  <div
+                    class="usage-bar-wrap"
+                    role="meter"
+                    :aria-label="`${meter.label} usage`"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    :aria-valuenow="meter.pct"
+                  >
                     <div
                       class="usage-bar-fill"
-                      :class="{
-                        warn: claudeUsage.fiveHourPct >= 65 && claudeUsage.fiveHourPct < 85,
-                        danger: claudeUsage.fiveHourPct >= 85,
-                      }"
-                      :style="{ width: `${Math.min(100, claudeUsage.fiveHourPct)}%` }"
+                      :class="meter.tone"
+                      :style="{ width: `${Math.min(100, meter.pct)}%` }"
                     />
                   </div>
-                  <div v-if="claudeUsage.fiveHourReset" class="usage-reset">
-                    {{ claudeUsage.fiveHourReset }}
-                  </div>
-                </div>
-                <div v-if="claudeUsage.sevenDayPct !== null" class="usage-meter">
-                  <div class="insp-row">
-                    <span class="insp-key">7d Window</span>
-                    <span class="insp-val mono">{{ claudeUsage.sevenDayPct }}%</span>
-                  </div>
-                  <div class="usage-bar-wrap">
-                    <div
-                      class="usage-bar-fill"
-                      :class="{
-                        warn: claudeUsage.sevenDayPct >= 65 && claudeUsage.sevenDayPct < 85,
-                        danger: claudeUsage.sevenDayPct >= 85,
-                      }"
-                      :style="{ width: `${Math.min(100, claudeUsage.sevenDayPct)}%` }"
-                    />
-                  </div>
-                  <div v-if="claudeUsage.sevenDayReset" class="usage-reset">
-                    {{ claudeUsage.sevenDayReset }}
-                  </div>
+                  <div v-if="meter.reset" class="usage-reset">{{ meter.reset }}</div>
                 </div>
               </template>
             </template>
@@ -2267,13 +2503,53 @@ async function openChangeDiffInSplit(
                 {{ inspectorContextSummary?.model ?? currentAiOptionLabel }}
               </span>
             </div>
+          </section>
+
+          <section class="insp-section insp-divider-top session-env" aria-label="Session environment">
+            <div class="insp-title-row">
+              <span class="insp-section-heading session-env-heading">
+                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <circle cx="4.5" cy="3.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3" />
+                  <circle cx="4.5" cy="12.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3" />
+                  <circle cx="11.5" cy="5.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3" />
+                  <path
+                    d="M4.5 5.1v5.8M11.5 7.1c0 2.4-3 2.6-6.2 4.2"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                    stroke-linecap="round"
+                  />
+                </svg>
+                Session environment
+              </span>
+            </div>
             <div v-if="workspace.workspace" class="insp-row">
               <span class="insp-key">Workspace</span>
               <span class="insp-val" :title="workspace.workspace.canonicalPath">
                 {{ workspace.workspace.name }}
               </span>
             </div>
-            <div v-if="workspace.gitSummary?.isRepo" class="insp-row">
+            <template v-if="sessionEnv">
+              <div v-if="sessionEnv.isRepo" class="insp-row">
+                <span class="insp-key">Branch</span>
+                <span class="insp-val mono" :title="sessionEnv.branch ?? 'detached'">
+                  {{ sessionEnv.branch ?? 'detached' }}
+                </span>
+              </div>
+              <div class="insp-row">
+                <span class="insp-key">Isolation</span>
+                <span class="insp-val" :title="sessionEnv.workdir">
+                  {{ sessionEnv.isolated ? `Git worktree (${sessionWorkdirLabel})` : 'Shared working tree' }}
+                </span>
+              </div>
+              <div v-if="sessionEnv.isRepo" class="insp-row">
+                <span class="insp-key">Changes</span>
+                <span class="insp-val">
+                  {{ sessionEnv.changedFiles }} file{{ sessionEnv.changedFiles === 1 ? '' : 's' }}
+                </span>
+              </div>
+            </template>
+            <div v-else-if="workspace.gitSummary?.isRepo" class="insp-row">
               <span class="insp-key">Branch</span>
               <span class="insp-val mono">{{ workspace.gitSummary.branch ?? 'detached' }}</span>
             </div>
@@ -2281,6 +2557,40 @@ async function openChangeDiffInSplit(
               <span class="insp-key">Host</span>
               <span class="insp-val">Local machine</span>
             </div>
+            <div v-if="sessionEnv?.isolated" class="session-env-note ok">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path
+                  d="M8 1.75l5 2v4c0 3-2.2 5.3-5 6.5-2.8-1.2-5-3.5-5-6.5v-4z"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M5.75 8l1.6 1.6 2.9-3.1"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              Isolated from main working tree
+            </div>
+            <div
+              v-else-if="sessionEnv?.isRepo && concurrentSharedSessions > 1"
+              class="session-env-note warn"
+            >
+              {{ concurrentSharedSessions }} sessions share this working tree; their changes mix.
+            </div>
+            <label v-if="workspace.gitSummary?.isRepo" class="session-env-toggle">
+              <input
+                type="checkbox"
+                :checked="agents.isolateNewSessions"
+                @change="agents.setIsolateNewSessions(($event.target as HTMLInputElement).checked)"
+              />
+              <span>Start new sessions in their own Git worktree</span>
+            </label>
           </section>
 
           <section class="insp-section insp-divider-top">
@@ -2469,6 +2779,10 @@ async function openChangeDiffInSplit(
 .chat-pill.active {
   background: var(--bg-hover);
   border-color: var(--border-strong);
+}
+
+.chat-pill.transient .chat-pill-open {
+  font-style: italic;
 }
 
 .chat-pill-open {
@@ -3864,52 +4178,141 @@ async function openChangeDiffInSplit(
   }
 }
 
-.typing-indicator {
-  display: inline-flex;
+.telemetry-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 12px;
+}
+
+.telemetry-head {
+  display: flex;
   align-items: center;
   gap: 8px;
-  padding: 2px 0;
-  font-size: 12px;
+}
+
+.telemetry-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent-muted);
+  border-top-color: var(--status-running);
+  animation: tool-spin 0.9s linear infinite;
+}
+
+.telemetry-headline {
+  flex: 1;
+  min-width: 0;
+  color: var(--status-running);
+  font-weight: 500;
+}
+
+.telemetry-elapsed {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.telemetry-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--text-secondary);
+}
+
+.telemetry-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.telemetry-step:hover {
+  background: var(--bg-hover);
+}
+
+.telemetry-step > svg:first-child {
+  flex: none;
   color: var(--text-muted);
 }
 
-.typing-dots {
-  display: inline-flex;
+.telemetry-step-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.telemetry-chevron {
+  flex: none;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+}
+
+.telemetry-chevron.open {
+  transform: rotate(90deg);
+}
+
+.telemetry-steps {
+  margin: 0;
+  padding: 0 0 0 4px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
   gap: 3px;
+  color: var(--text-secondary);
 }
 
-.typing-dots i {
-  width: 4px;
-  height: 4px;
+.telemetry-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.telemetry-step-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.telemetry-step-status {
+  flex: none;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--accent);
-  animation: typing-bounce 1.2s ease-in-out infinite;
+  background: var(--status-completed);
 }
 
-.typing-dots i:nth-child(2) {
-  animation-delay: 0.15s;
+.telemetry-steps li.is-running .telemetry-step-status {
+  background: var(--status-running);
 }
 
-.typing-dots i:nth-child(3) {
-  animation-delay: 0.3s;
+.telemetry-steps li.is-failed .telemetry-step-status {
+  background: var(--status-failed);
 }
 
-@keyframes typing-bounce {
-  0%,
-  60%,
-  100% {
-    opacity: 0.3;
-    transform: translateY(0);
-  }
-  30% {
-    opacity: 1;
-    transform: translateY(-3px);
+@media (prefers-reduced-motion: reduce) {
+  .telemetry-spinner {
+    animation: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tool-status.run,
-  .typing-dots i {
+  .tool-status.run {
     animation: none;
   }
 }
@@ -4599,11 +5002,75 @@ async function openChangeDiffInSplit(
 }
 
 .usage-bar-fill.warn {
-  background: var(--warn);
+  background: var(--status-awaiting);
 }
 
 .usage-bar-fill.danger {
-  background: var(--danger);
+  background: var(--status-failed);
+}
+
+.session-env-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-env-heading svg {
+  color: var(--status-running);
+}
+
+.session-env-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.session-env-note.ok {
+  color: var(--status-completed);
+}
+
+.session-env-note.warn {
+  color: var(--status-awaiting);
+}
+
+.session-env-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.session-env-toggle input {
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+}
+
+.usage-meter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.usage-pct {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--status-running);
+  transition: color 160ms ease;
+}
+
+.usage-pct.tone-warn {
+  color: var(--status-awaiting);
+}
+
+.usage-pct.tone-danger {
+  color: var(--status-failed);
 }
 
 .ok-btn {

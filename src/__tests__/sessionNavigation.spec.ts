@@ -1,0 +1,102 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+import { useAgentsStore } from '../stores/agents';
+import * as ipcClient from '../ipc/client';
+import type { AgentSessionSummary } from '../ipc/types';
+
+let stateListener: ((s: AgentSessionSummary) => void) | null = null;
+
+vi.mock('../ipc/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../ipc/client')>();
+  return {
+    ...actual,
+    agentStartAcpSession: vi.fn(),
+    agentGetSession: vi.fn(),
+    agentSaveConversation: vi.fn(async () => true),
+    onAgentPermissionRequest: vi.fn(async () => () => {}),
+    onAgentStateChanged: vi.fn(async (cb: (s: AgentSessionSummary) => void) => {
+      stateListener = cb;
+      return () => {};
+    }),
+  };
+});
+
+function summary(id: string, state: AgentSessionSummary['state'] = 'ready'): AgentSessionSummary {
+  return {
+    id,
+    provider: 'claude-terminal',
+    billingMode: 'subscription',
+    state,
+    remoteSessionId: null,
+    authMethods: [],
+    agentName: null,
+    agentVersion: null,
+    lastError: null,
+  };
+}
+
+describe('session navigation and status tracking', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    vi.mocked(ipcClient.agentGetSession).mockImplementation(async (id: string) => ({
+      summary: summary(id),
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    }));
+  });
+
+  it('pins and unpins sessions and persists the pin list', () => {
+    const store = useAgentsStore();
+    store.togglePinSession('a');
+    expect(store.isSessionPinned('a')).toBe(true);
+    expect(JSON.parse(localStorage.getItem('nostd:pinnedSessions:v1') ?? '[]')).toEqual(['a']);
+
+    setActivePinia(createPinia());
+    const reloaded = useAgentsStore();
+    expect(reloaded.isSessionPinned('a')).toBe(true);
+    reloaded.togglePinSession('a');
+    expect(reloaded.isSessionPinned('a')).toBe(false);
+  });
+
+  it('marks a background session completed when its turn finishes, cleared on open', async () => {
+    const store = useAgentsStore();
+    await store.initListeners();
+    store.sessions = [summary('bg', 'running'), summary('fg', 'ready')];
+    store.openSession('fg');
+
+    stateListener?.(summary('bg', 'ready'));
+    expect(store.isFinishedUnseen('bg')).toBe(true);
+
+    // A turn finishing in the session being viewed is not "unseen".
+    store.sessions = store.sessions.map((s) => (s.id === 'fg' ? summary('fg', 'running') : s));
+    stateListener?.(summary('fg', 'ready'));
+    expect(store.isFinishedUnseen('fg')).toBe(false);
+
+    store.openSession('bg');
+    expect(store.isFinishedUnseen('bg')).toBe(false);
+  });
+
+  it('passes the worktree isolation preference when starting sessions', async () => {
+    const store = useAgentsStore();
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValue(summary('iso'));
+    store.setIsolateNewSessions(true);
+    expect(localStorage.getItem('nostd:isolateAgentSessions:v1')).toBe('1');
+    await store.startAcpSession('claude-terminal');
+    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, true);
+
+    store.setIsolateNewSessions(false);
+    await store.startAcpSession('claude-terminal');
+    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, false);
+  });
+
+  it('provider picker starts a new chat instead of jumping to another session', () => {
+    const store = useAgentsStore();
+    store.sessions = [summary('claude-1'), { ...summary('agy-1'), provider: 'antigravity' }];
+    store.openSession('claude-1');
+    store.selectChatProvider('antigravity');
+    expect(store.activeSessionId).toBeNull();
+    expect(store.preferredProvider).toBe('antigravity');
+  });
+});

@@ -45,6 +45,8 @@ pub struct AgentSessionSummary {
     pub agent_name: Option<String>,
     pub agent_version: Option<String>,
     pub last_error: Option<String>,
+    /// Directory the agent process runs in (workspace root or an isolated worktree).
+    pub workdir: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,6 +79,7 @@ pub struct SessionSnapshot {
     pub provider: Provider,
     pub remote_session_id: String,
     pub events: Vec<AgentEvent>,
+    pub workdir: String,
 }
 
 /// Marker event telling the UI the agent's context restarted (the old
@@ -128,6 +131,7 @@ pub struct ManagedAcpSession {
     pub id: String,
     pub provider: Provider,
     pub billing_mode: BillingMode,
+    pub workdir: String,
     inner: Mutex<ManagedSessionInner>,
 }
 
@@ -145,6 +149,7 @@ impl ManagedAcpSession {
             agent_name: inner.agent_name.clone(),
             agent_version: inner.agent_version.clone(),
             last_error: inner.last_error.clone(),
+            workdir: self.workdir.clone(),
         }
     }
 
@@ -166,6 +171,7 @@ impl ManagedAcpSession {
                 agent_name: inner.agent_name.clone(),
                 agent_version: inner.agent_version.clone(),
                 last_error: inner.last_error.clone(),
+                workdir: self.workdir.clone(),
             },
             events,
             pending_permissions: inner
@@ -328,6 +334,7 @@ impl AgentManager {
             id: session_id.clone(),
             provider: Provider::ClaudeTerminal,
             billing_mode: BillingMode::Subscription,
+            workdir: cwd.to_string_lossy().to_string(),
             inner: Mutex::new(ManagedSessionInner {
                 backend: Some(SessionBackend::ClaudeCli(client)),
                 approval_mode: ApprovalMode::Ask,
@@ -424,6 +431,7 @@ impl AgentManager {
             id: session_id.clone(),
             provider,
             billing_mode: BillingMode::Subscription,
+            workdir: cwd.to_string_lossy().to_string(),
             inner: Mutex::new(ManagedSessionInner {
                 backend: None,
                 approval_mode: ApprovalMode::Ask,
@@ -760,6 +768,11 @@ impl AgentManager {
 
     /// Data needed to save a session for later resume, or `None` when there is
     /// nothing resumable yet (no remote session, or Claude never ran a turn).
+    /// Working directory of a live session.
+    pub fn session_workdir(&self, session_id: &str) -> Result<String, AppError> {
+        Ok(self.get_arc(session_id)?.workdir.clone())
+    }
+
     pub fn snapshot_for_save(&self, session_id: &str) -> Result<Option<SessionSnapshot>, AppError> {
         let session = self.get_arc(session_id)?;
         let inner = session
@@ -781,6 +794,7 @@ impl AgentManager {
             provider: session.provider,
             remote_session_id,
             events,
+            workdir: session.workdir.clone(),
         }))
     }
 

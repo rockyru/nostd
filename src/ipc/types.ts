@@ -387,6 +387,20 @@ export interface AgentSessionSummary {
   agentName: string | null;
   agentVersion: string | null;
   lastError: string | null;
+  /** Directory the agent runs in: the workspace root or an isolated worktree. */
+  workdir?: string;
+}
+
+/** Where an agent session runs and how many files it has changed. */
+export interface AgentSessionEnvironment {
+  sessionId: string;
+  workspaceRoot: string;
+  workdir: string;
+  isolated: boolean;
+  isRepo: boolean;
+  branch: string | null;
+  changedFiles: number;
+  host: string;
 }
 
 /** A conversation saved for resume after restart (listing entry). */

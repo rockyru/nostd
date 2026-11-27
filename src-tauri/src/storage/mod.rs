@@ -255,6 +255,8 @@ pub struct AgentConversationRecord {
     pub remote_session_id: String,
     pub events_json: String,
     pub prompts_json: String,
+    /// Isolated worktree the session ran in (None = workspace root).
+    pub workdir: Option<String>,
 }
 
 /// Fields written when saving a conversation.
@@ -267,6 +269,7 @@ pub struct AgentConversationInput<'a> {
     pub title: &'a str,
     pub events_json: &'a str,
     pub prompts_json: &'a str,
+    pub workdir: Option<&'a str>,
 }
 
 pub struct StorageService {
@@ -337,10 +340,11 @@ impl StorageService {
         conn.execute(
             "INSERT INTO agent_conversations (
                 id, workspace_path, provider, remote_session_id, profile_id, title,
-                events_json, prompts_json, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+                events_json, prompts_json, created_at_ms, updated_at_ms, workdir
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                 remote_session_id = excluded.remote_session_id,
+                workdir = excluded.workdir,
                 profile_id = excluded.profile_id,
                 title = excluded.title,
                 events_json = excluded.events_json,
@@ -356,6 +360,7 @@ impl StorageService {
                 input.events_json,
                 input.prompts_json,
                 now,
+                input.workdir,
             ],
         )
         .map_err(map_sqlite_err)?;
@@ -413,7 +418,7 @@ impl StorageService {
         let conn = self.lock_conn()?;
         conn.query_row(
             "SELECT id, provider, profile_id, title, created_at_ms, updated_at_ms,
-                    workspace_path, remote_session_id, events_json, prompts_json
+                    workspace_path, remote_session_id, events_json, prompts_json, workdir
              FROM agent_conversations WHERE id = ?1",
             params![id],
             |row| {
@@ -430,6 +435,7 @@ impl StorageService {
                     remote_session_id: row.get(7)?,
                     events_json: row.get(8)?,
                     prompts_json: row.get(9)?,
+                    workdir: row.get(10)?,
                 })
             },
         )
@@ -1624,6 +1630,27 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
         .map_err(map_sqlite_err)?;
     }
 
+    let has_v7: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 7",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v7.is_none() {
+        // Agent sessions may run in an isolated git worktree; remember it for resume.
+        tx.execute_batch("ALTER TABLE agent_conversations ADD COLUMN workdir TEXT;")
+            .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
     tx.commit().map_err(map_sqlite_err)?;
     Ok(())
 }
@@ -2051,6 +2078,7 @@ mod tests {
             title,
             events_json: "[]",
             prompts_json: "[]",
+            workdir: None,
         };
         svc.save_agent_conversation(&input("a", "First")).unwrap();
         svc.save_agent_conversation(&input("a", "First renamed"))
@@ -2063,6 +2091,15 @@ mod tests {
         let rec = svc.get_agent_conversation("a").unwrap().expect("record");
         assert_eq!(rec.workspace_path, "/w");
         assert_eq!(rec.events_json, "[]");
+        assert_eq!(rec.workdir, None);
+
+        svc.save_agent_conversation(&AgentConversationInput {
+            workdir: Some("/w-wt-agent"),
+            ..input("a", "First renamed")
+        })
+        .unwrap();
+        let rec = svc.get_agent_conversation("a").unwrap().expect("record");
+        assert_eq!(rec.workdir.as_deref(), Some("/w-wt-agent"));
 
         svc.delete_agent_conversation("a").unwrap();
         assert!(svc.get_agent_conversation("a").unwrap().is_none());
