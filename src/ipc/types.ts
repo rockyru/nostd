@@ -681,6 +681,8 @@ export interface DiagnosticAttachment {
   byteLen: number;
   redactedCount: number;
   truncated: boolean;
+  /** Log lines left out by the error-focused excerpt (0 = nothing dropped). */
+  omittedLines: number;
 }
 
 export interface ProposedPatch {

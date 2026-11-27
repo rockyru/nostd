@@ -1024,27 +1024,44 @@ export const useAgentsStore = defineStore('agents', () => {
     return summary;
   }
 
-  /** Sends sanitized logs to a new agent session for diagnosis. */
+  /**
+   * Sanitizes logs for a preview without sending anything; the caller shows
+   * the result and calls `startDiagnosisSession` only after user consent.
+   */
+  async function prepareDiagnosticAttachment(
+    label: string,
+    sourceKind: DiagnosticSourceKind,
+    rawContent: string,
+  ): Promise<DiagnosticAttachment | null> {
+    try {
+      clearError();
+      return await agentSanitizeAttachment(label, sourceKind, rawContent);
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return null;
+    }
+  }
+
+  /** Sends an already previewed and approved attachment to a new session. */
   async function startDiagnosisSession(
     provider: AgentProviderId,
     title: string,
-    sourceKind: DiagnosticSourceKind,
-    rawLogs: string,
+    att: DiagnosticAttachment,
     question: string,
   ): Promise<AgentSessionSummary | null> {
-    const att = await attachDiagnosticLog(title, sourceKind, rawLogs);
-    if (!att) return null;
+    let prompt: string;
+    try {
+      clearError();
+      prompt = await agentBuildDiagnosticPrompt(question, [att]);
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return null;
+    }
     const summary = await startAcpSession(provider);
     if (!summary) return null;
     renameSession(summary.id, title);
     if (!isSessionPinned(summary.id)) togglePinSession(summary.id);
-    try {
-      const prompt = await agentBuildDiagnosticPrompt(question, [att]);
-      attachments.value = attachments.value.filter((a) => a.id !== att.id);
-      void sendPrompt(prompt);
-    } catch (err) {
-      error.value = formatIpcError(err);
-    }
+    void sendPrompt(prompt);
     return summary;
   }
 
@@ -1148,6 +1165,7 @@ export const useAgentsStore = defineStore('agents', () => {
     sendDiagnosticPrompt,
     extractProposedFixes,
     startTaskSession,
+    prepareDiagnosticAttachment,
     startDiagnosisSession,
   };
 });

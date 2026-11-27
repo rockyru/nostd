@@ -157,6 +157,7 @@ describe('agents store', () => {
       byteLen: 32,
       redactedCount: 1,
       truncated: false,
+      omittedLines: 0,
     });
 
     const att = await store.attachDiagnosticLog(
@@ -190,6 +191,35 @@ describe('agents store', () => {
     expect(plan?.patches).toHaveLength(1);
     expect(plan?.commands[0]?.privileged).toBe(true);
     expect(plan?.commands[0]?.requiresReview).toBe(true);
+  });
+
+  it('prepares a diagnostic preview without starting a session or sending anything', async () => {
+    const store = useAgentsStore();
+    const att = {
+      id: 'att-ci',
+      label: 'Diagnose CI: build',
+      sourceKind: 'job_logs' as const,
+      sanitizedContent: '##[error]boom',
+      byteLen: 13,
+      redactedCount: 0,
+      truncated: true,
+      omittedLines: 120,
+    };
+    vi.mocked(ipcClient.agentSanitizeAttachment).mockResolvedValueOnce(att);
+
+    const prepared = await store.prepareDiagnosticAttachment(att.label, 'job_logs', 'raw log');
+    expect(prepared).toEqual(att);
+    expect(store.attachments).toHaveLength(0);
+    expect(ipcClient.agentStartAcpSession).not.toHaveBeenCalled();
+    expect(ipcClient.agentBuildDiagnosticPrompt).not.toHaveBeenCalled();
+
+    vi.mocked(ipcClient.agentBuildDiagnosticPrompt).mockRejectedValueOnce(
+      new Error('Diagnostic prompt question cannot be empty'),
+    );
+    const summary = await store.startDiagnosisSession('codex', att.label, att, ' ');
+    expect(summary).toBeNull();
+    expect(ipcClient.agentStartAcpSession).not.toHaveBeenCalled();
+    expect(store.error).toBeTruthy();
   });
 
   it('clears active session, conversation history, and closes backend sessions on workspace switch', async () => {
