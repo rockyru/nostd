@@ -20,6 +20,7 @@ import NostdLogo from './components/NostdLogo.vue';
 import RailIcon from './components/RailIcon.vue';
 import ThemeSwitch from './components/ThemeSwitch.vue';
 import ModeSwitcher from './components/ModeSwitcher.vue';
+import WorkspaceSwitcher from './components/WorkspaceSwitcher.vue';
 import AgentProviderPicker from './components/AgentProviderPicker.vue';
 import AgentSessionMenu from './components/AgentSessionMenu.vue';
 import ProviderIcon from './components/ProviderIcon.vue';
@@ -368,24 +369,9 @@ const railItems: Array<{ id: SidebarPanelId; label: string; short: string }> = [
   { id: 'settings', label: 'Settings', short: 'Prefs' },
 ];
 
-function recentWorkspaceLabel(ws: { name: string; canonicalPath: string; pinned: boolean }): string {
-  const prefix = ws.pinned ? '★ ' : '';
-  const hasDuplicateName = store.recentWorkspaces.filter((w) => w.name === ws.name).length > 1;
-  if (!hasDuplicateName) {
-    return `${prefix}${ws.name}`;
-  }
-  const parts = ws.canonicalPath.split('/').filter(Boolean);
-  const parent = parts.length >= 2 ? parts[parts.length - 2] : ws.canonicalPath;
-  return `${prefix}${ws.name} (${parent})`;
-}
-
-function onSelectRecent(ev: Event): void {
-  const path = (ev.target as HTMLSelectElement).value;
-  if (path) {
-    serversStore.closeDashboard();
-    githubStore.closeDashboard();
-    void store.openWorkspacePath(path);
-  }
+function onWorkspaceSwitched(): void {
+  serversStore.closeDashboard();
+  githubStore.closeDashboard();
 }
 
 function toggleTerminalDrawer(): void {
@@ -418,7 +404,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
     {
       id: 'workspace.open',
       category: 'Workspace',
-      label: 'Open Project Folder…',
+      label: 'Add Repository to Workspace…',
       run: () => store.openWorkspaceFolderDialog(),
     },
     {
@@ -707,33 +693,10 @@ onBeforeUnmount(() => {
           <span class="wordmark">nostd.</span>
         </div>
 
-        <select
-          v-if="store.recentWorkspaces.length > 0"
-          class="recent-select"
-          :value="store.workspace?.canonicalPath ?? ''"
-          aria-label="Recent workspaces"
-          @change="onSelectRecent"
-        >
-          <option value="" disabled>Recent projects...</option>
-          <option
-            v-for="ws in store.recentWorkspaces"
-            :key="ws.id"
-            :value="ws.canonicalPath"
-          >
-            {{ recentWorkspaceLabel(ws) }}
-          </option>
-        </select>
-
-        <button
-          v-if="store.recentWorkspaces.length > 0"
-          type="button"
-          class="btn icon-btn"
-          title="Open Project Folder"
-          aria-label="Open Project Folder"
-          @click="store.openWorkspaceFolderDialog()"
-        >
-          <RailIcon name="folder-open" :size="14" />
-        </button>
+        <WorkspaceSwitcher
+          v-if="store.workspaceGroups.length > 0 || store.recentWorkspaces.length > 0"
+          @switched="onWorkspaceSwitched"
+        />
         <button
           v-else
           type="button"
@@ -1070,7 +1033,7 @@ onBeforeUnmount(() => {
                                 :key="ws.id"
                                 type="button"
                                 class="recent-item"
-                                @click="store.openWorkspacePath(ws.canonicalPath)"
+                                @click="store.addRepositoryPath(ws.canonicalPath)"
                               >
                                 <span class="recent-name">{{ ws.pinned ? '★ ' : '' }}{{ ws.name }}</span>
                                 <span class="recent-path">{{ ws.canonicalPath }}</span>
@@ -1408,14 +1371,6 @@ onBeforeUnmount(() => {
   line-height: 1;
 }
 
-.recent-select {
-  max-width: 190px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  border-radius: 6px;
-  padding: 4px 8px;
-  font-size: 12px;
-}
 
 .spacer {
   flex: 1;

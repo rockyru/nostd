@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import FileTreeNode from './FileTreeNode.vue';
@@ -10,6 +10,21 @@ const showCreateInput = ref(false);
 const createMode = ref<'file' | 'folder'>('file');
 const createPath = ref('');
 const createInputRef = ref<HTMLInputElement | null>(null);
+const newMenuOpen = ref(false);
+
+function pickNew(mode: 'file' | 'folder'): void {
+  newMenuOpen.value = false;
+  openCreatePrompt(mode);
+}
+
+function onDocPointer(ev: PointerEvent): void {
+  if (newMenuOpen.value && !(ev.target as Element | null)?.closest?.('.new-menu-wrap')) {
+    newMenuOpen.value = false;
+  }
+}
+
+onMounted(() => document.addEventListener('pointerdown', onDocPointer));
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocPointer));
 
 watch(
   () => store.pendingNewFileDir,
@@ -66,24 +81,27 @@ async function submitCreate(): Promise<void> {
       <span>EXPLORER</span>
       <div class="header-right">
         <span v-if="store.workspace" class="ws-name">{{ store.workspace.name }}</span>
-        <button
-          v-if="store.workspace"
-          type="button"
-          class="new-btn"
-          title="New File in Project"
-          @click="openCreatePrompt('file')"
-        >
-          + File
-        </button>
-        <button
-          v-if="store.workspace"
-          type="button"
-          class="new-btn"
-          title="New Folder in Project"
-          @click="openCreatePrompt('folder')"
-        >
-          + Dir
-        </button>
+        <div v-if="store.workspace" class="new-menu-wrap">
+          <button
+            type="button"
+            class="new-btn"
+            title="New file or folder"
+            aria-haspopup="menu"
+            :aria-expanded="newMenuOpen"
+            data-testid="explorer-new"
+            @click="newMenuOpen = !newMenuOpen"
+          >
+            + New ▾
+          </button>
+          <div v-if="newMenuOpen" class="new-menu" role="menu" @keydown.esc="newMenuOpen = false">
+            <button type="button" role="menuitem" class="new-menu-item" @click="pickNew('file')">
+              File
+            </button>
+            <button type="button" role="menuitem" class="new-menu-item" @click="pickNew('folder')">
+              Folder
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -161,6 +179,42 @@ async function submitCreate(): Promise<void> {
   padding: 2px 6px;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.new-menu-wrap {
+  position: relative;
+}
+
+.new-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 110px;
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  box-shadow: 0 8px 20px rgb(0 0 0 / 30%);
+}
+
+.new-menu-item {
+  display: block;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.new-menu-item:hover {
+  background: var(--bg-hover);
 }
 
 .new-btn:hover {

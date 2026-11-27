@@ -70,6 +70,7 @@ import type {
   SftpTransferResult,
   WorkspaceFsEventPayload,
   WorkspaceInfo,
+  WorkspaceGroup,
   WorkspaceRecord,
   WorkspaceSessionState,
 } from './types';
@@ -136,6 +137,40 @@ export async function setWorkspacePinned(
 
 export async function removeRecentWorkspace(workspaceId: string): Promise<void> {
   return invoke<void>('remove_recent_workspace', { workspaceId });
+}
+
+export async function listWorkspaceGroups(): Promise<WorkspaceGroup[]> {
+  return invoke<WorkspaceGroup[]>('workspace_group_list');
+}
+
+export async function createWorkspaceGroup(name: string): Promise<WorkspaceGroup> {
+  return invoke<WorkspaceGroup>('workspace_group_create', { name });
+}
+
+export async function renameWorkspaceGroup(groupId: string, name: string): Promise<WorkspaceGroup> {
+  return invoke<WorkspaceGroup>('workspace_group_rename', { groupId, name });
+}
+
+export async function deleteWorkspaceGroup(groupId: string): Promise<void> {
+  return invoke<void>('workspace_group_delete', { groupId });
+}
+
+export async function addRepoToWorkspaceGroup(groupId: string, path: string): Promise<WorkspaceGroup> {
+  return invoke<WorkspaceGroup>('workspace_group_add_repo', { groupId, path });
+}
+
+export async function removeRepoFromWorkspaceGroup(
+  groupId: string,
+  workspaceId: string,
+): Promise<WorkspaceGroup> {
+  return invoke<WorkspaceGroup>('workspace_group_remove_repo', { groupId, workspaceId });
+}
+
+export async function activateWorkspaceGroup(
+  groupId: string,
+  workspaceId: string | null = null,
+): Promise<WorkspaceGroup> {
+  return invoke<WorkspaceGroup>('workspace_group_activate', { groupId, workspaceId });
 }
 
 export async function loadWorkspaceSession(
