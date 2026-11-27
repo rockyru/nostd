@@ -740,6 +740,8 @@ W8 slice (implemented): a "Workspace task" in Agents mode takes one task, the re
 
 W9 slice (implemented): a workspace task's "Review changes" shows each repository's session worktree change set (uncommitted, working-tree scope, via the read-only `agent_review_diffstat`) grouped in dependency order with per-repository and combined file/+/- totals. Commit and publish stay the existing per-session actions, each with its own approval; there is no batch publish. Per-repository validation reads "no check configured" until repositories can declare a check command. An optional integration review starts one read-only, always-ask session in the focused repository with the combined diffstat to check cross-repository contract consistency.
 
+W10 slice (implemented): the Ops overview gains a workspace section aggregating, per repository of the active workspace, the GitHub repository (saved binding for that folder, else its `origin` remote via the typed, root-validated `repo_github_slug`), open PRs, open issues, failing workflows, recent workflow runs and the server profiles bound to that folder. It reuses the read-only `gh` transport (no new secret storage), degrades per row for repositories without a GitHub remote or without auth, and only loads on workspace change or an explicit Refresh with at most two repositories in flight.
+
 ### Roadmap
 
 | Phase | Ticket | Scope | Priority |
