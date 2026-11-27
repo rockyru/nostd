@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Serialize;
@@ -420,6 +420,18 @@ pub fn registered_linked_worktree(
         .find(|w| !w.is_main && w.path == canon_str))
 }
 
+/// Resolves a directory an agent may work in: the workspace root itself or a
+/// registered linked worktree of it. Anything else (an arbitrary directory, a
+/// missing path) is `None`.
+pub fn allowed_agent_dir(root: &Path, dir: &Path) -> Result<Option<PathBuf>, AppError> {
+    if let (Ok(r), Ok(d)) = (fs::canonicalize(root), fs::canonicalize(dir)) {
+        if r == d {
+            return Ok(Some(root.to_path_buf()));
+        }
+    }
+    Ok(registered_linked_worktree(root, dir)?.map(|wt| PathBuf::from(wt.path)))
+}
+
 pub fn git_worktree_remove(root: &Path, worktree_path: &str) -> Result<(), AppError> {
     if !is_inside_work_tree(root)? {
         return Err(AppError::GitError(
@@ -796,6 +808,36 @@ mod tests {
             .expect("slug");
         assert_eq!(slug.owner, "rockyru");
         assert_eq!(slug.repo, "nostd-dev");
+    }
+
+    #[test]
+    fn agent_dir_accepts_workspace_root_and_linked_worktrees_only() {
+        let repo = tempdir().expect("tempdir");
+        let root = repo.path();
+        git_cmd(root, &["init", "-q"]);
+        git_cmd(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+        // A session running in the main checkout (the review bug).
+        let got = allowed_agent_dir(root, root)
+            .expect("root")
+            .expect("allowed");
+        assert_eq!(got, root);
+
+        let wt_parent = tempdir().expect("tempdir");
+        let wt = wt_parent.path().join("wt");
+        git_cmd(
+            root,
+            &["worktree", "add", "-q", "-b", "wt", wt.to_str().unwrap()],
+        );
+        assert!(allowed_agent_dir(root, &wt).expect("wt").is_some());
+
+        let other = tempdir().expect("tempdir");
+        assert!(allowed_agent_dir(root, other.path())
+            .expect("other")
+            .is_none());
+        assert!(allowed_agent_dir(root, &root.join("missing"))
+            .expect("missing")
+            .is_none());
     }
 
     fn git_cmd(dir: &Path, args: &[&str]) {
