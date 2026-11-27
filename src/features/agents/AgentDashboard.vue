@@ -2097,6 +2097,16 @@ function onFixReviewFindings(): void {
   if (run) void review.fixFindings(run.reviewSessionId);
 }
 
+// Opening a reviewer session (e.g. one started from Ops) shows its Review tab.
+// Keyed on the pair: the run is registered just after its session opens.
+watch(
+  () => [agents.activeSessionId, review.isReviewSession(agents.activeSessionId)] as const,
+  ([, isReview], prev) => {
+    if (isReview && !(prev && prev[1])) inspectorTab.value = 'review';
+  },
+  { immediate: true },
+);
+
 // Collect the reviewer's report once its turn has finished.
 watch(
   [() => agents.activeSessionId, () => agents.loading, () => chatTimeline.value],

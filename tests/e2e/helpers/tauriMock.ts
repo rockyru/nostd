@@ -351,7 +351,7 @@ export async function installTauriMock(
               agentName: desc?.displayName ?? provider,
               agentVersion: '1.0.0',
               lastError: null,
-              workdir: workspacePath,
+              workdir: typeof args.workdir === 'string' && args.workdir ? args.workdir : workspacePath,
             };
             const events =
               provider === 'local'
@@ -426,6 +426,10 @@ export async function installTauriMock(
             return { sessionId: sid, state: 'ready', result: { stopReason: 'end_turn' } };
           }
           case 'agent_build_review':
+            {
+              const w = window as unknown as { __nostdReviewRequests?: unknown[] };
+              (w.__nostdReviewRequests ??= []).push({ sourceSessionId: args.sourceSessionId ?? null, workdir: args.workdir ?? null, input: args.input });
+            }
             return {
               prompt: 'READ-ONLY REVIEW (mock) of src/App.vue',
               branch: 'feat/e2e-demo',
@@ -433,6 +437,15 @@ export async function installTauriMock(
               diffBytes: 120,
               truncated: false,
               treeId: 'a'.repeat(40),
+            };
+          case 'git_worktree_for_pull':
+            return {
+              path: `${workspacePath}-worktrees/pr-${Number(args.number)}`,
+              headSha: 'b2c3d4e',
+              branch: `nostd/pr-${Number(args.number)}`,
+              isMain: false,
+              isDetached: false,
+              isDirty: false,
             };
           case 'agent_review_commit':
             return { sha: 'c0ffee'.padEnd(40, '0'), branch: 'feat/e2e-demo' };

@@ -208,3 +208,54 @@ export function reviewMarkersForFile(
       return { id: f.id, line: Math.max(1, f.line ?? 1), severity: f.severity, message: parts.join('\n\n') };
     });
 }
+
+export type GateState = 'pass' | 'fail' | 'pending' | 'none';
+
+export interface QualityGate {
+  state: GateState;
+  checks: { label: string; state: GateState; detail: string }[];
+}
+
+/**
+ * Pull request quality checks: AI review (no open critical/high findings) and
+ * CI (latest run on the head branch). Advisory only; nostd never merges.
+ */
+export function pullQualityGate(
+  review: {
+    status: 'running' | 'done';
+    report: { parseError: string | null } | null;
+    open: readonly ReviewFinding[];
+  } | null,
+  ci: { status: string; conclusion: string | null } | null,
+): QualityGate {
+  const checks: QualityGate['checks'] = [];
+  if (!review) checks.push({ label: 'AI review', state: 'none', detail: 'Not reviewed yet' });
+  else if (review.status === 'running') checks.push({ label: 'AI review', state: 'pending', detail: 'Running' });
+  else if (!review.report || review.report.parseError)
+    checks.push({ label: 'AI review', state: 'fail', detail: 'Result could not be read' });
+  else {
+    const blocking = review.open.filter((f) => f.severity === 'critical' || f.severity === 'high');
+    checks.push({
+      label: 'AI review',
+      state: blocking.length ? 'fail' : 'pass',
+      detail: review.open.length ? formatSeveritySummary(review.open) : 'No open findings',
+    });
+  }
+  if (!ci) checks.push({ label: 'CI', state: 'none', detail: 'No runs loaded for this branch' });
+  else if (ci.status !== 'completed') checks.push({ label: 'CI', state: 'pending', detail: ci.status.replace(/_/g, ' ') });
+  else
+    checks.push({
+      label: 'CI',
+      state: ci.conclusion === 'success' ? 'pass' : ci.conclusion === 'skipped' || ci.conclusion === 'neutral' ? 'none' : 'fail',
+      detail: ci.conclusion ?? 'unknown',
+    });
+  const states = checks.map((c) => c.state);
+  const state: GateState = states.includes('fail')
+    ? 'fail'
+    : states.includes('pending')
+      ? 'pending'
+      : states.every((s) => s === 'pass')
+        ? 'pass'
+        : 'none';
+  return { state, checks };
+}

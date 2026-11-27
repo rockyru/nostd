@@ -120,6 +120,9 @@ pub struct ReviewRequestInput {
     pub validation_summary: Option<String>,
     /// Extra glob patterns to exclude, on top of the defaults and repo policy.
     pub excludes: Option<Vec<String>>,
+    /// Base branch for `Branch` scope (pull request reviews).
+    #[serde(default)]
+    pub base_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -509,6 +512,7 @@ mod tests {
             requirements: Some("Add a bounded queue".into()),
             validation_summary: Some("cargo test: 120 passed".into()),
             excludes: None,
+            base_ref: None,
         }
     }
 

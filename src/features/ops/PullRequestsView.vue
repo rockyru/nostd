@@ -5,8 +5,10 @@ import { formatIpcError, gitWorktreeForPull, openGithubUrl } from '../../ipc/cli
 import { useAgentsStore } from '../../stores/agents';
 import { useGitHubStore } from '../../stores/github';
 import { useOpsStore } from '../../stores/ops';
+import { useReviewStore } from '../../stores/review';
+import { useWorkspaceStore } from '../../stores/workspace';
+import { pullQualityGate, type GateState } from '../../utils/codeReview';
 import {
-  buildPullReviewPrompt,
   PULL_STATE_LABEL,
   pullState,
   searchPulls,
@@ -19,6 +21,39 @@ import OpsIcon from './OpsIcon.vue';
 const github = useGitHubStore();
 const ops = useOpsStore();
 const agents = useAgentsStore();
+const review = useReviewStore();
+const workspace = useWorkspaceStore();
+
+const pullReview = computed(() => (selected.value ? review.latestForPull(selected.value.number) : null));
+const pullCi = computed(() => {
+  const head = selected.value?.headRef;
+  if (!head) return null;
+  // Runs are newest first; the latest run on the head branch decides.
+  return github.runs.find((r) => r.headBranch === head) ?? null;
+});
+const gate = computed(() =>
+  selected.value
+    ? pullQualityGate(
+        pullReview.value
+          ? { status: pullReview.value.status, report: pullReview.value.report, open: review.openFindings(pullReview.value) }
+          : null,
+        pullCi.value,
+      )
+    : null,
+);
+const GATE_LABEL: Record<GateState, string> = {
+  pass: 'Passing',
+  fail: 'Blocked',
+  pending: 'In progress',
+  none: 'Incomplete',
+};
+
+function openPullReview(): void {
+  const run = pullReview.value;
+  if (!run) return;
+  agents.openSession(run.reviewSessionId);
+  workspace.setWorkspaceMode('agents');
+}
 
 const query = ref('');
 const showFiles = ref(false);
@@ -119,18 +154,20 @@ async function onOpenOnGitHub(): Promise<void> {
 
 async function onReview(provider: AgentProviderId): Promise<void> {
   const pr = selected.value;
-  const slug = github.repoSlug;
-  if (!pr || !slug) return;
+  if (!pr) return;
   reviewBusy.value = true;
   actionError.value = null;
   try {
     const wt = await ensureWorktree(pr);
-    await ops.loadPullFiles(slug, pr.number);
-    const prompt = buildPullReviewPrompt(pr, slug, ops.pullFiles[pr.number] ?? null);
-    const session = await agents.startTaskSession(provider, `Review PR #${pr.number}`, prompt, {
+    const run = await review.startPullReview({
+      provider,
+      pull: { number: pr.number, title: pr.title, baseRef: pr.baseRef, headRef: pr.headRef },
       workdir: wt.path,
+      depth: 'standard',
     });
-    if (!session) actionError.value = agents.error ?? 'Could not start the agent session.';
+    if (!run) actionError.value = review.error ?? 'Could not start the review.';
+    // Watch it live in Agents → Review; the result also feeds the checks here.
+    else workspace.setWorkspaceMode('agents');
   } catch (err) {
     actionError.value = formatIpcError(err);
   } finally {
@@ -287,6 +324,27 @@ function fileStatusLetter(status: string): string {
             <dd>{{ relativeTime(selected.updatedAt) }}</dd>
           </dl>
 
+          <template v-if="gate">
+            <div class="section-label">QUALITY CHECKS</div>
+            <div class="gate" :class="gate.state" role="group" aria-label="Quality checks">
+              <div class="gate-head">
+                <span class="gate-dot" aria-hidden="true" />
+                <strong>{{ GATE_LABEL[gate.state] }}</strong>
+                <span class="gate-hint">Advisory. Merging stays on GitHub.</span>
+              </div>
+              <ul>
+                <li v-for="c in gate.checks" :key="c.label" :class="c.state">
+                  <span class="gate-dot" aria-hidden="true" />
+                  <span class="gate-label">{{ c.label }}</span>
+                  <span class="gate-detail">{{ c.detail }}</span>
+                </li>
+              </ul>
+              <button v-if="pullReview" type="button" class="gate-link" @click="openPullReview">
+                Open review findings
+              </button>
+            </div>
+          </template>
+
           <div class="section-label">ACTIONS</div>
           <button type="button" class="action-row" :aria-expanded="showFiles" @click="onToggleFiles">
             <OpsIcon name="files" />
@@ -329,7 +387,8 @@ function fileStatusLetter(status: string): string {
         <footer class="insp-foot">
           <AgentLaunchButton label="Review with AI agent" :busy="reviewBusy" @launch="onReview" />
           <p class="foot-hint">
-            Checks the PR out into its own worktree and starts a read-only review session there.
+            Checks the PR out into its own worktree and runs a read-only review of its changes against
+            the base branch, with structured findings.
           </p>
         </footer>
       </aside>
@@ -338,6 +397,69 @@ function fileStatusLetter(status: string): string {
 </template>
 
 <style scoped>
+.gate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  font-size: 12px;
+}
+.gate ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gate-head,
+.gate li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gate-hint,
+.gate-detail {
+  color: var(--text-muted, #888);
+}
+.gate-detail {
+  margin-left: auto;
+  text-align: right;
+}
+.gate-label {
+  min-width: 64px;
+}
+.gate-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-muted, #888);
+}
+.pass > .gate-dot,
+.pass > .gate-head > .gate-dot {
+  background: var(--status-completed, #3fb950);
+}
+.fail > .gate-dot,
+.fail > .gate-head > .gate-dot {
+  background: var(--status-failed, #e5484d);
+}
+.pending > .gate-dot,
+.pending > .gate-head > .gate-dot {
+  background: var(--status-running, #f5a524);
+}
+.gate-link {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent, #3b82f6);
+  cursor: pointer;
+  font: inherit;
+}
+
 .pr-view {
   flex: 1;
   display: flex;

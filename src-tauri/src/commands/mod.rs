@@ -1583,12 +1583,16 @@ pub fn agent_extract_proposed_fixes(agent_output: String) -> ProposedFixPlan {
 pub async fn agent_build_review(
     state: State<'_, AppState>,
     source_session_id: Option<String>,
+    workdir: Option<String>,
     input: ReviewRequestInput,
 ) -> Result<ReviewRequest, AppError> {
     let root = state.workspace.current_root()?;
-    let dir = match source_session_id.as_deref() {
-        Some(id) => PathBuf::from(state.agents.session_workdir(id)?),
-        None => root.clone(),
+    // A session's workdir, or an explicit worktree (pull request review);
+    // either must be the root or a registered linked worktree (checked below).
+    let dir = match (source_session_id.as_deref(), workdir) {
+        (Some(id), _) => PathBuf::from(state.agents.session_workdir(id)?),
+        (None, Some(w)) => PathBuf::from(w),
+        (None, None) => root.clone(),
     };
     tauri::async_runtime::spawn_blocking(move || {
         if dir != root && git::registered_linked_worktree(&root, &dir)?.is_none() {
@@ -1600,7 +1604,7 @@ pub async fn agent_build_review(
             .and_then(|c| crate::workspace::project_config::parse_project_config_yaml(&c).ok())
             .and_then(|cfg| cfg.review_policy);
         let excludes = merged_excludes(policy.as_ref(), input.excludes.as_deref());
-        let diff = git::git_review_diff(&dir, input.scope, &excludes)?;
+        let diff = git::git_review_diff(&dir, input.scope, &excludes, input.base_ref.as_deref())?;
         if diff.files.is_empty() {
             return Err(AppError::GitError("There are no changes to review.".into()));
         }

@@ -1,5 +1,4 @@
 import type {
-  GitHubPullFile,
   GitHubPullRequest,
   GitHubWorkflowRun,
   LinuxMetricsSnapshot,
@@ -93,33 +92,3 @@ export function memoryPct(snap: LinuxMetricsSnapshot): number {
   return Math.max(0, Math.min(100, Math.round((used / snap.memTotalBytes) * 100)));
 }
 
-/**
- * Prompt for an agent reviewing a PR checked out in its own worktree. Only
- * metadata the user can already see is included; the agent reads the diff
- * itself from the local checkout.
- */
-export function buildPullReviewPrompt(
-  pr: GitHubPullRequest,
-  repoSlug: string,
-  files: GitHubPullFile[] | null,
-): string {
-  const lines = [
-    `Review pull request #${pr.number} in ${repoSlug}: "${pr.title}".`,
-    `It is checked out in this working directory on branch nostd/pr-${pr.number} (source: ${pr.headRef}, base: ${pr.baseRef}).`,
-    `Author: @${pr.author}. URL: ${pr.htmlUrl}`,
-  ];
-  if (files && files.length > 0) {
-    lines.push('', `Changed files (${files.length}):`);
-    for (const f of files.slice(0, 60)) {
-      lines.push(`- ${f.filename} (${f.status}, +${f.additions}/-${f.deletions})`);
-    }
-    if (files.length > 60) lines.push(`- …and ${files.length - 60} more`);
-  }
-  lines.push(
-    '',
-    `Inspect the diff against the base (for example \`git fetch origin ${pr.baseRef}\` then \`git diff origin/${pr.baseRef}...HEAD\`).`,
-    'Report correctness bugs, security issues and missing tests, most severe first, with file and line references.',
-    'Do not push, comment on GitHub or modify the PR; this is a local, read-only review.',
-  );
-  return lines.join('\n');
-}
