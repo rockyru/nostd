@@ -10,7 +10,7 @@ test.describe('agents workspace and provider picker', () => {
 
     await page.goto('/');
 
-    // Switch to Agents workspace mode
+    // Switch to Agents mode
     await page.getByRole('tab', { name: 'Agents' }).click();
 
     // Open global provider picker and verify Subs, Local, API, and Add provider rows

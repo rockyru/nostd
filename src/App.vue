@@ -19,7 +19,7 @@ import ConfirmDialog from './components/ConfirmDialog.vue';
 import NostdLogo from './components/NostdLogo.vue';
 import RailIcon from './components/RailIcon.vue';
 import ThemeSwitch from './components/ThemeSwitch.vue';
-import WorkspaceModeSwitcher from './components/WorkspaceModeSwitcher.vue';
+import ModeSwitcher from './components/ModeSwitcher.vue';
 import AgentProviderPicker from './components/AgentProviderPicker.vue';
 import AgentSessionMenu from './components/AgentSessionMenu.vue';
 import ProviderIcon from './components/ProviderIcon.vue';
@@ -33,7 +33,7 @@ import { useGitHubStore } from './stores/github';
 import { useOpsStore } from './stores/ops';
 import { useServersStore } from './stores/servers';
 import { resolveSessionStatus } from './utils/sessionStatus';
-import { useWorkspaceStore, type WorkspaceMode } from './stores/workspace';
+import { useWorkspaceStore, type AppMode } from './stores/workspace';
 import { isChatProvider } from './features/agents/providerInstall';
 
 const store = useWorkspaceStore();
@@ -63,8 +63,8 @@ const splitEditorWidth = ref(520);
 let unlistenFs: UnlistenFn | null = null;
 let activeResizeCleanup: (() => void) | null = null;
 
-const localModeFallback = ref<WorkspaceMode>('editor');
-const currentMode = computed<WorkspaceMode>(() => store.workspaceMode ?? localModeFallback.value);
+const localModeFallback = ref<AppMode>('editor');
+const currentMode = computed<AppMode>(() => store.mode ?? localModeFallback.value);
 
 function beginDragResize(
   startX: number,
@@ -113,11 +113,11 @@ function startRightAiResize(ev: MouseEvent): void {
 const WORKSPACE_LAYOUT_KEY = 'nostd:workspaceLayout:v1';
 
 interface WorkspaceLayoutMemory {
-  sidebarByMode: Partial<Record<WorkspaceMode, SidebarPanelId>>;
-  collapsedByMode: Partial<Record<WorkspaceMode, boolean>>;
+  sidebarByMode: Partial<Record<AppMode, SidebarPanelId>>;
+  collapsedByMode: Partial<Record<AppMode, boolean>>;
 }
 
-function defaultSidebarForMode(mode: WorkspaceMode): SidebarPanelId {
+function defaultSidebarForMode(mode: AppMode): SidebarPanelId {
   if (mode === 'agents') return 'agents';
   if (mode === 'ops') return 'servers';
   return 'explorer';
@@ -150,7 +150,7 @@ function layoutWorkspaceKey(): string {
 }
 
 function rememberSidebarForMode(
-  mode: WorkspaceMode,
+  mode: AppMode,
   panel: SidebarPanelId,
   collapsed: boolean,
 ): void {
@@ -164,7 +164,7 @@ function rememberSidebarForMode(
   saveWorkspaceLayouts(all);
 }
 
-function recallSidebarForMode(mode: WorkspaceMode): {
+function recallSidebarForMode(mode: AppMode): {
   panel: SidebarPanelId;
   collapsed: boolean;
 } {
@@ -178,17 +178,17 @@ function recallSidebarForMode(mode: WorkspaceMode): {
   };
 }
 
-function applyWorkspaceModeState(mode: WorkspaceMode): void {
+function applyAppModeState(mode: AppMode): void {
   localModeFallback.value = mode;
-  store.setWorkspaceMode?.(mode);
+  store.setMode?.(mode);
 }
 
-function switchWorkspaceMode(mode: WorkspaceMode, keepCurrentSidebar = false): void {
+function switchMode(mode: AppMode, keepCurrentSidebar = false): void {
   const prevMode = currentMode.value;
   if (prevMode !== mode) {
     rememberSidebarForMode(prevMode, store.settings.sidebarPanel, sidebarCollapsed.value);
   }
-  applyWorkspaceModeState(mode);
+  applyAppModeState(mode);
 
   const recalled = recallSidebarForMode(mode);
   if (!keepCurrentSidebar && prevMode !== mode) {
@@ -243,21 +243,21 @@ function openOpsSection(section: 'servers' | 'github'): void {
   opsStore.openModule(section === 'github' ? 'pulls' : 'servers');
   store.setSidebarPanel(section);
   rememberSidebarForMode('ops', section, false);
-  switchWorkspaceMode('ops', true);
+  switchMode('ops', true);
 }
 
 function syncModeForSidebarPanel(panel: SidebarPanelId): void {
   if (panel === 'agents') {
-    switchWorkspaceMode('agents', true);
+    switchMode('agents', true);
   } else if (panel === 'servers' || panel === 'github') {
-    applyWorkspaceModeState('ops');
+    applyAppModeState('ops');
     agentsStore.showDashboard = false;
     agentsStore.splitEditor = false;
   } else if (
     (panel === 'explorer' || panel === 'search' || panel === 'git') &&
     currentMode.value === 'ops'
   ) {
-    switchWorkspaceMode('editor', true);
+    switchMode('editor', true);
   }
   rememberSidebarForMode(currentMode.value, panel, sidebarCollapsed.value);
 }
@@ -329,7 +329,7 @@ const topbarAgentStatus = computed(() => {
 });
 
 function selectAiChatTab(): void {
-  switchWorkspaceMode('agents');
+  switchMode('agents');
 }
 
 async function closeTabWithConfirm(relativePath: string, dirty: boolean): Promise<void> {
@@ -350,7 +350,7 @@ function selectEditorTab(relativePath: string): void {
     currentMode.value === 'ops' ||
     (currentMode.value === 'agents' && !agentsStore.splitEditor)
   ) {
-    switchWorkspaceMode('editor');
+    switchMode('editor');
   }
   store.setActiveTab(relativePath);
 }
@@ -396,24 +396,24 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
   const cmds: PaletteCommand[] = [
     {
       id: 'mode.editor',
-      category: 'Workspace',
+      category: 'Mode',
       label: 'Switch to Editor Mode',
       shortcut: '⌘1',
-      run: () => switchWorkspaceMode('editor'),
+      run: () => switchMode('editor'),
     },
     {
       id: 'mode.agents',
-      category: 'Workspace',
+      category: 'Mode',
       label: 'Switch to Agents Mode',
       shortcut: '⌘2',
-      run: () => switchWorkspaceMode('agents'),
+      run: () => switchMode('agents'),
     },
     {
       id: 'mode.ops',
-      category: 'Workspace',
+      category: 'Mode',
       label: 'Switch to Ops Mode',
       shortcut: '⌘3',
-      run: () => switchWorkspaceMode('ops'),
+      run: () => switchMode('ops'),
     },
     {
       id: 'workspace.open',
@@ -436,7 +436,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
       shortcut: '⌘\\',
       disabled: !store.activeTab,
       run: () => {
-        if (currentMode.value !== 'editor') switchWorkspaceMode('editor');
+        if (currentMode.value !== 'editor') switchMode('editor');
         store.toggleSplitEditor();
       },
     },
@@ -446,7 +446,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
       label: store.diffMode ? 'Exit Diff View' : 'Toggle Diff View',
       disabled: !store.activeTab,
       run: () => {
-        if (currentMode.value !== 'editor') switchWorkspaceMode('editor');
+        if (currentMode.value !== 'editor') switchMode('editor');
         store.toggleDiffMode();
       },
     },
@@ -455,7 +455,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
       category: 'View',
       label: showRightAiPanel.value ? 'Hide Right AI Side Panel' : 'Show Right AI Side Panel',
       run: () => {
-        if (currentMode.value !== 'editor') switchWorkspaceMode('editor');
+        if (currentMode.value !== 'editor') switchMode('editor');
         showRightAiPanel.value = !showRightAiPanel.value;
       },
     },
@@ -530,17 +530,17 @@ function onGlobalKeydown(ev: KeyboardEvent): void {
   }
   if (mod && !ev.shiftKey && ev.key === '1') {
     ev.preventDefault();
-    switchWorkspaceMode('editor');
+    switchMode('editor');
     return;
   }
   if (mod && !ev.shiftKey && ev.key === '2') {
     ev.preventDefault();
-    switchWorkspaceMode('agents');
+    switchMode('agents');
     return;
   }
   if (mod && !ev.shiftKey && ev.key === '3') {
     ev.preventDefault();
-    switchWorkspaceMode('ops');
+    switchMode('ops');
     return;
   }
   if (mod && ev.key === '\\') {
@@ -581,7 +581,7 @@ watch(
       (currentMode.value === 'ops' ||
         (currentMode.value === 'agents' && !agentsStore.splitEditor))
     ) {
-      switchWorkspaceMode('editor');
+      switchMode('editor');
     }
   },
 );
@@ -594,7 +594,7 @@ watch(
       githubStore.closeDashboard();
       agentsStore.showDashboard = false;
       agentsStore.splitEditor = false;
-      applyWorkspaceModeState('ops');
+      applyAppModeState('ops');
     }
   },
 );
@@ -613,7 +613,7 @@ watch(
       serversStore.closeDashboard();
       agentsStore.showDashboard = false;
       agentsStore.splitEditor = false;
-      applyWorkspaceModeState('ops');
+      applyAppModeState('ops');
     }
   },
 );
@@ -622,9 +622,9 @@ watch(
   () => agentsStore.showDashboard,
   (open) => {
     if (open && currentMode.value !== 'agents') {
-      switchWorkspaceMode('agents');
+      switchMode('agents');
     } else if (!open && currentMode.value === 'agents') {
-      switchWorkspaceMode('editor');
+      switchMode('editor');
     }
   },
 );
@@ -750,7 +750,7 @@ onBeforeUnmount(() => {
           type="button"
           class="topbar-agent-status"
           :title="`${topbarAgentStatus.label}: ${topbarAgentStatus.detail} (open Agents)`"
-          @click="switchWorkspaceMode('agents')"
+          @click="switchMode('agents')"
         >
           <span class="agent-status-dot" :class="`is-${topbarAgentStatus.tone}`" aria-hidden="true" />
           <span v-if="topbarAgentStatus.providers.length" class="topbar-agent-icons" aria-hidden="true">
@@ -767,11 +767,11 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="topbar-center">
-        <WorkspaceModeSwitcher :model-value="currentMode" @select="switchWorkspaceMode" />
+        <ModeSwitcher :model-value="currentMode" @select="switchMode" />
       </div>
 
       <div class="topbar-right">
-        <AgentProviderPicker @selected="switchWorkspaceMode('agents')" />
+        <AgentProviderPicker @selected="switchMode('agents')" />
         <AgentSessionMenu />
 
         <button

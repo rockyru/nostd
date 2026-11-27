@@ -52,7 +52,7 @@ function openPullReview(): void {
   const run = pullReview.value;
   if (!run) return;
   agents.openSession(run.reviewSessionId);
-  workspace.setWorkspaceMode('agents');
+  workspace.setMode('agents');
 }
 
 const query = ref('');
@@ -167,7 +167,7 @@ async function onReview(provider: AgentProviderId): Promise<void> {
     });
     if (!run) actionError.value = review.error ?? 'Could not start the review.';
     // Watch it live in Agents → Review; the result also feeds the checks here.
-    else workspace.setWorkspaceMode('agents');
+    else workspace.setMode('agents');
   } catch (err) {
     actionError.value = formatIpcError(err);
   } finally {

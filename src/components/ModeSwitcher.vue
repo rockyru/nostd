@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import type { WorkspaceMode } from '../stores/workspace';
+import type { AppMode } from '../stores/workspace';
 
 defineProps<{
-  modelValue: WorkspaceMode;
+  modelValue: AppMode;
 }>();
 
 const emit = defineEmits<{
-  (e: 'select', mode: WorkspaceMode): void;
+  (e: 'select', mode: AppMode): void;
 }>();
 
-const modeTabs: Array<{ id: WorkspaceMode; label: string; shortcut: string }> = [
+const modeTabs: Array<{ id: AppMode; label: string; shortcut: string }> = [
   { id: 'editor', label: 'Editor', shortcut: '⌘1' },
   { id: 'agents', label: 'Agents', shortcut: '⌘2' },
   { id: 'ops', label: 'Ops', shortcut: '⌘3' },
@@ -18,9 +18,9 @@ const modeTabs: Array<{ id: WorkspaceMode; label: string; shortcut: string }> = 
 
 <template>
   <div class="mode-switcher">
-    <span id="workspace-mode-label" class="mode-label">Workspace</span>
+    <span id="app-mode-label" class="mode-label">Mode</span>
     <span class="mode-divider" aria-hidden="true">|</span>
-    <div class="mode-tabs" role="tablist" aria-labelledby="workspace-mode-label">
+    <div class="mode-tabs" role="tablist" aria-labelledby="app-mode-label">
       <button
         v-for="m in modeTabs"
         :key="m.id"
@@ -29,7 +29,7 @@ const modeTabs: Array<{ id: WorkspaceMode; label: string; shortcut: string }> = 
         class="mode-tab"
         :class="{ active: modelValue === m.id }"
         :aria-selected="modelValue === m.id"
-        :title="`${m.label} workspace (${m.shortcut})`"
+        :title="`${m.label} mode (${m.shortcut})`"
         @click="emit('select', m.id)"
       >
         <svg
