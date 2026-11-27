@@ -5,6 +5,7 @@ import type {
   ReviewReport,
   ReviewRequest,
   ReviewRequestInput,
+  RepoGitHubSlug,
   AgentAccountProfile,
   AgentConversationSummary,
   ResumedConversation,
@@ -253,6 +254,11 @@ export async function repoSearch(
 
 export async function repoGitStatus(workspaceId: string): Promise<GitStatusSummary> {
   return invoke<GitStatusSummary>('repo_git_status', { workspaceId });
+}
+
+/** GitHub `owner/repo` of a workspace repository (saved binding, else its `origin`). */
+export async function repoGithubSlug(workspaceId: string): Promise<RepoGitHubSlug> {
+  return invoke<RepoGitHubSlug>('repo_github_slug', { workspaceId });
 }
 
 /** Worktrees of a workspace repository (`null` = the focused folder). */

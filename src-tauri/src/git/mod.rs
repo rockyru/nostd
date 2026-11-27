@@ -861,6 +861,8 @@ mod tests {
             "https://github.com/rockyru/nostd-dev",
             "https://github.com/rockyru/nostd-dev/",
             "https://x-access-token@github.com/rockyru/nostd-dev.git",
+            "https://user:secret@github.com/rockyru/nostd-dev.git",
+            "https://github.com:443/rockyru/nostd-dev.git",
             "ssh://git@github.com/rockyru/nostd-dev.git",
             "ssh://git@github.com:22/rockyru/nostd-dev",
             "git@github.com:rockyru/nostd-dev.git",

@@ -86,6 +86,7 @@ pub fn run() {
             commands::repo_list_directory,
             commands::repo_search,
             commands::repo_git_status,
+            commands::repo_github_slug,
             commands::load_workspace_session,
             commands::save_open_tabs,
             commands::save_dirty_buffer,

@@ -433,6 +433,60 @@ pub fn repo_git_status(
     git::git_status(&root)
 }
 
+/// GitHub repository of one workspace repository (W10): where its slug came from.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoGitHubSlug {
+    pub workspace_id: String,
+    pub slug: Option<GitHubRepoSlug>,
+    /// `"binding"` (saved in Ops for that folder), `"remote"` (parsed from
+    /// `origin`) or `None` when the repository has no GitHub remote.
+    pub source: Option<String>,
+}
+
+/// A saved binding wins over the detected `origin` remote; neither yields `None`.
+fn pick_repo_slug(
+    binding: Option<RepositoryBinding>,
+    detected: Option<GitHubRepoSlug>,
+) -> (Option<GitHubRepoSlug>, Option<String>) {
+    if let Some(b) = binding {
+        return (
+            Some(GitHubRepoSlug {
+                owner: b.owner,
+                repo: b.repo,
+            }),
+            Some("binding".to_string()),
+        );
+    }
+    match detected {
+        Some(slug) => (Some(slug), Some("remote".to_string())),
+        None => (None, None),
+    }
+}
+
+/// Resolves the GitHub `owner/repo` of a registered workspace repository.
+/// The root is validated with `grouped_repo_root`; the remote URL itself is
+/// never returned (it may embed credentials).
+#[tauri::command]
+pub async fn repo_github_slug(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<RepoGitHubSlug, AppError> {
+    let root = grouped_repo_root(&state, &workspace_id)?;
+    let binding = state.storage.get_repository_binding(&workspace_id)?;
+    let detected = if binding.is_some() {
+        None
+    } else {
+        run_github_blocking(move || git::detect_github_repo_slug(&root)).await?
+    };
+    let (slug, source) = pick_repo_slug(binding, detected);
+    Ok(RepoGitHubSlug {
+        workspace_id,
+        slug,
+        source,
+    })
+}
+
 /// Root of a workspace repository, or the focused folder when `None`.
 fn repo_or_focused_root(state: &AppState, workspace_id: Option<&str>) -> Result<PathBuf, AppError> {
     match workspace_id {
@@ -2258,5 +2312,37 @@ mod agent_root_tests {
         let stray = tempdir().unwrap();
         assert_eq!(agent_root_for(&roots, stray.path()).unwrap(), None);
         assert_eq!(agent_root_for(&[api_root], &wt).unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod repo_slug_tests {
+    use super::{pick_repo_slug, GitHubRepoSlug, RepositoryBinding};
+
+    fn slug(o: &str, r: &str) -> GitHubRepoSlug {
+        GitHubRepoSlug {
+            owner: o.into(),
+            repo: r.into(),
+        }
+    }
+
+    #[test]
+    fn saved_binding_wins_over_remote_and_missing_remote_is_none() {
+        let binding = RepositoryBinding {
+            workspace_id: "w".into(),
+            owner: "acme".into(),
+            repo: "api".into(),
+            source: "manual".into(),
+            updated_at_ms: 1,
+        };
+        assert_eq!(
+            pick_repo_slug(Some(binding), Some(slug("x", "y"))),
+            (Some(slug("acme", "api")), Some("binding".into()))
+        );
+        assert_eq!(
+            pick_repo_slug(None, Some(slug("acme", "web"))),
+            (Some(slug("acme", "web")), Some("remote".into()))
+        );
+        assert_eq!(pick_repo_slug(None, None), (None, None));
     }
 }

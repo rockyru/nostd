@@ -348,4 +348,58 @@ test.describe('multi-repository workspaces', () => {
 
     expect(tracker.errors).toEqual([]);
   });
+
+  test('aggregates GitHub and server status per repository in the Ops overview', async ({
+    page,
+  }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    // The opened folder's workspace: its server binding is listed with the repository.
+    await page.getByRole('tab', { name: 'Ops' }).click();
+    const section = page.getByTestId('workspace-ops');
+    await expect(section.getByTestId('workspace-ops-repo')).toHaveCount(1);
+    await expect(section.getByTestId('workspace-ops-servers')).toContainText('staging-app · staging');
+
+    // A workspace with one GitHub repository and one without a GitHub remote.
+    const trigger = page.getByTestId('workspace-switcher');
+    const panel = page.getByTestId('workspace-panel');
+    await page.evaluate(() => {
+      (window as unknown as { __nextPickedFolder: string }).__nextPickedFolder = '/tmp/pulse-api';
+    });
+    await trigger.click();
+    await panel.getByTestId('create-workspace').click();
+    await panel.getByTestId('new-workspace-name').fill('PULSE Engineering');
+    await panel.getByRole('button', { name: 'Create' }).click();
+    await page.evaluate(() => {
+      (window as unknown as { __nextPickedFolder: string }).__nextPickedFolder = '/tmp/pulse-web';
+    });
+    await trigger.click();
+    await panel.getByTestId('add-repository').click();
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('tab', { name: 'Ops' }).click();
+    const rows = section.getByTestId('workspace-ops-repo');
+    await expect(rows).toHaveCount(2);
+    const api = rows.filter({ hasText: 'pulse-api' });
+    await expect(api).toContainText('acme/pulse-api');
+    await expect(api.getByTestId('workspace-ops-pulls')).toHaveText('1 open PRs');
+    // GitHub counts the open PR as an issue; the overview does not.
+    await expect(api.getByTestId('workspace-ops-issues')).toHaveText('0 open issues');
+    await expect(api).toContainText('CI');
+    await expect(rows.filter({ hasText: 'pulse-web' }).getByTestId('workspace-ops-note')).toHaveText(
+      'No GitHub remote',
+    );
+
+    // Refresh re-resolves each repository once; nothing polls in between.
+    const calls = () =>
+      page.evaluate(() => (window as unknown as { __repoSlugCalls?: string[] }).__repoSlugCalls?.length ?? 0);
+    const before = await calls();
+    await section.getByTestId('workspace-ops-refresh').click();
+    await expect(section.getByTestId('workspace-ops-refresh')).toHaveText('Refresh');
+    expect(await calls()).toBe(before + 2);
+
+    expect(tracker.errors).toEqual([]);
+  });
 });

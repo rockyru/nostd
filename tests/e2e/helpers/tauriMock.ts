@@ -427,6 +427,22 @@ export async function installTauriMock(
             repoWorktreeState[path] = list.filter((w) => w !== wt);
             return null;
           }
+          case 'repo_github_slug': {
+            const w = window as unknown as { __repoSlugCalls?: string[] };
+            w.__repoSlugCalls = [...(w.__repoSlugCalls ?? []), String(args.workspaceId)];
+            const repo = workspaceGroups
+              .flatMap((g) => g.repos)
+              .find((r) => r.workspaceId === args.workspaceId);
+            if (!repo) throw new Error('[NOT_FOUND] Repository');
+            if (repo.name.endsWith('-web')) {
+              return { workspaceId: repo.workspaceId, slug: null, source: null };
+            }
+            return {
+              workspaceId: repo.workspaceId,
+              slug: { owner: 'acme', repo: repo.name },
+              source: 'remote',
+            };
+          }
           case 'repo_git_status':
             return {
               isRepo: true,

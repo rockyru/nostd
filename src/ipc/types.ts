@@ -367,6 +367,13 @@ export interface GitHubRepoSlug {
   repo: string;
 }
 
+/** GitHub repository of one workspace repository (W10); the remote URL is never returned. */
+export interface RepoGitHubSlug {
+  workspaceId: string;
+  slug: GitHubRepoSlug | null;
+  source: 'binding' | 'remote' | null;
+}
+
 export interface RepositoryBinding {
   workspaceId: string;
   owner: string;
