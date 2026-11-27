@@ -270,7 +270,10 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
         + New agent session
       </button>
 
-      <label v-if="workspace.gitSummary?.isRepo" class="new-session-worktree-toggle">
+      <label
+        v-if="workspace.repoIsGit(agents.newSessionRepoId)"
+        class="new-session-worktree-toggle"
+      >
         <input
           type="checkbox"
           :checked="agents.isolateNewSessions"
@@ -278,6 +281,10 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
         />
         <span>Start new sessions in their own Git worktree</span>
       </label>
+      <p v-else class="new-session-git-note" data-testid="non-git-note">
+        Not a Git repository: sessions run directly in this folder (no worktree, review or commit).
+      </p>
+      <p v-if="agents.notice" class="new-session-git-note" role="status">{{ agents.notice }}</p>
       <RepoScopePicker class="new-session-repo-scope" />
       <WorkspaceTaskPanel />
 
@@ -451,6 +458,13 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   background: var(--bg-elevated);
   color: var(--text-secondary);
   font-size: 10.5px;
+}
+
+.new-session-git-note {
+  margin: 4px 0 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .new-session-repo-scope {

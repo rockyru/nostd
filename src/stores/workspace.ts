@@ -110,6 +110,19 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   );
   /** Git status of every repository in the current workspace (W4). */
   const repoStatuses = ref<Record<string, GitStatusSummary | null>>({});
+  /**
+   * Whether a workspace repository (or the focused folder when `repoId` is
+   * null) is a Git repository. Unknown status counts as Git so nothing is
+   * blocked before the first status load.
+   */
+  function repoIsGit(repoId?: string | null): boolean {
+    const id = repoId ?? focusedRepoId.value;
+    const status =
+      id && id !== focusedRepoId.value
+        ? repoStatuses.value[id]
+        : (gitSummary.value ?? (id ? repoStatuses.value[id] : null));
+    return status ? status.isRepo : true;
+  }
   /** Worktrees per workspace repository (W6); `null` when listing failed. */
   const repoWorktreeLists = ref<Record<string, RepoWorktreeInfo[] | null>>({});
   /** Read-only trees of the workspace's other repositories, by repo then directory. */
@@ -1163,6 +1176,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     activeGroup,
     focusedRepoId,
     repoStatuses,
+    repoIsGit,
     repoWorktreeLists,
     refreshRepoWorktrees,
     removeRepoWorktree,

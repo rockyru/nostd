@@ -39,7 +39,10 @@ watch(provider, (p) => {
 function openComposer(): void {
   composing.value = true;
   planned.value = null;
-  selected.value = repos.value.map((r) => r.workspaceId);
+  // Workspace tasks always use isolated worktrees, which need Git.
+  selected.value = repos.value
+    .filter((r) => workspace.repoIsGit(r.workspaceId))
+    .map((r) => r.workspaceId);
   if (!chatProviders.value.some((p) => p.provider === provider.value) && chatProviders.value[0]) {
     provider.value = chatProviders.value[0].provider;
   }
@@ -122,8 +125,15 @@ function openRepoSession(sessionId: string): void {
       <fieldset class="wt-repos">
         <legend>Repositories</legend>
         <label v-for="r in repos" :key="r.workspaceId" class="wt-check">
-          <input v-model="selected" type="checkbox" :value="r.workspaceId" @change="planned = null" />
+          <input
+            v-model="selected"
+            type="checkbox"
+            :value="r.workspaceId"
+            :disabled="!workspace.repoIsGit(r.workspaceId)"
+            @change="planned = null"
+          />
           <span>{{ r.name }}</span>
+          <span v-if="!workspace.repoIsGit(r.workspaceId)" class="wt-non-git">not a Git repository</span>
         </label>
       </fieldset>
       <div class="wt-row">
@@ -281,6 +291,11 @@ function openRepoSession(sessionId: string): void {
   font-size: 11px;
   margin-bottom: 2px;
 }
+.wt-non-git {
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+
 .wt-check {
   display: flex;
   gap: 4px;

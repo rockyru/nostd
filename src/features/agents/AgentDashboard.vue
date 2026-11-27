@@ -2354,7 +2354,10 @@ const orchestrationRunning = computed(
                   {{ item.label }}
                 </button>
               </div>
-              <label v-if="workspace.gitSummary?.isRepo" class="welcome-worktree-toggle">
+              <label
+                v-if="workspace.repoIsGit(agents.newSessionRepoId)"
+                class="welcome-worktree-toggle"
+              >
                 <input
                   type="checkbox"
                   :checked="agents.isolateNewSessions"
@@ -2362,6 +2365,10 @@ const orchestrationRunning = computed(
                 />
                 <span>Start new session in an isolated Git worktree</span>
               </label>
+              <p v-else class="welcome-git-note" data-testid="welcome-non-git-note">
+                Not a Git repository: the session runs directly in this folder (no worktree,
+                review or commit).
+              </p>
               <RepoScopePicker class="welcome-repo-scope" />
             </div>
 
@@ -3983,6 +3990,12 @@ const orchestrationRunning = computed(
   justify-content: center;
   gap: 8px;
   margin-top: 6px;
+}
+
+.welcome-git-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .welcome-worktree-toggle {

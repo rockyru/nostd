@@ -8,6 +8,11 @@ use serde::Serialize;
 use crate::error::AppError;
 use crate::workspace::{normalize_relative, path_to_slash, MAX_FILE_BYTES};
 
+/// Shown when a Git action targets a folder that is not a Git repository.
+pub(crate) const NOT_A_GIT_REPO: &str =
+    "This folder isn't a Git repository, so worktrees, review and \
+commit aren't available here. Add the Git repositories inside it to the workspace instead.";
+
 mod review;
 pub use review::{
     diff_file_stats, git_commit_approved, git_review_diff, publish_approved_commit, review_tree_id,
@@ -189,9 +194,7 @@ pub fn git_file_diff(
     staged: bool,
 ) -> Result<GitFileDiff, AppError> {
     if !is_inside_work_tree(root)? {
-        return Err(AppError::GitError(
-            "Current workspace is not a git repository".into(),
-        ));
+        return Err(AppError::GitError(NOT_A_GIT_REPO.into()));
     }
 
     let canonical_root = fs::canonicalize(root)?;
@@ -296,9 +299,7 @@ pub fn git_worktree_create(
     base_ref: Option<&str>,
 ) -> Result<GitWorktreeInfo, AppError> {
     if !is_inside_work_tree(root)? {
-        return Err(AppError::GitError(
-            "Current workspace is not a git repository".into(),
-        ));
+        return Err(AppError::GitError(NOT_A_GIT_REPO.into()));
     }
 
     validate_branch_name(branch_name)?;
@@ -389,9 +390,7 @@ pub fn worktree_for_pull(root: &Path, number: u64) -> Result<GitWorktreeInfo, Ap
         return Err(AppError::GitError("Invalid pull request number".into()));
     }
     if !is_inside_work_tree(root)? {
-        return Err(AppError::GitError(
-            "Current workspace is not a git repository".into(),
-        ));
+        return Err(AppError::GitError(NOT_A_GIT_REPO.into()));
     }
     let branch = format!("nostd/pr-{number}");
     if let Some(existing) = git_worktrees(root)?
@@ -434,9 +433,7 @@ pub fn allowed_agent_dir(root: &Path, dir: &Path) -> Result<Option<PathBuf>, App
 
 pub fn git_worktree_remove(root: &Path, worktree_path: &str) -> Result<(), AppError> {
     if !is_inside_work_tree(root)? {
-        return Err(AppError::GitError(
-            "Current workspace is not a git repository".into(),
-        ));
+        return Err(AppError::GitError(NOT_A_GIT_REPO.into()));
     }
 
     let candidate_canon = fs::canonicalize(worktree_path)
