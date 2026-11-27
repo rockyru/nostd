@@ -27,3 +27,7 @@ Thumbs.db
 # Playwright
 test-results/
 playwright-report/
+
+# Claude Code: per-ticket worktrees and personal settings
+.claude/worktrees/
+.claude/settings.local.json
