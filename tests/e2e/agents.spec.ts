@@ -119,6 +119,14 @@ test.describe('agents workspace and provider picker', () => {
     await panel.getByRole('button', { name: 'Dismiss', exact: true }).click();
     await expect(panel).not.toContainText('Unused configuration constant');
 
+    // Opening a finding shows it in the Editor margin, with a findings bar.
+    await panel.getByRole('button', { name: /Unbounded agent event queue/ }).click();
+    await panel.getByRole('button', { name: 'src/App.vue:3' }).click();
+    await expect(page.locator('.review-findings-bar')).toContainText('1 high in this file');
+    await expect(page.locator('.monaco-host .nostd-review-high')).toHaveCount(1);
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    await page.getByRole('tab', { name: /Review/ }).click();
+
     // Fixes go back to the implementation session only on click.
     await panel.getByRole('button', { name: 'Fix findings' }).click();
     await expect(page.locator('.user-bubble').last()).toContainText('Unbounded agent event queue');

@@ -63,6 +63,8 @@ export interface ReviewRun {
   autoFixRounds: number;
   /** Why the loop stopped, once it has. */
   loopEnded: string | null;
+  /** Working directory of the reviewed session (null = workspace root). */
+  workdir?: string | null;
   /** Fingerprint of the reviewed change set; a commit is refused if it changed. */
   treeId: string | null;
   /** Set once the user approved and the commit succeeded. */
@@ -194,6 +196,24 @@ export const useReviewStore = defineStore('review', () => {
     return run.report.findings.filter((f) => !atOrAboveSeverity(f.severity, min)).length;
   }
 
+  /**
+   * Open findings of the latest uncommitted review of each session, for the
+   * Editor. Only reviews of the workspace root itself: paths in a linked
+   * worktree would point at different files.
+   */
+  function editorFindings(workspaceRoot: string | null): ReviewFinding[] {
+    const latest = new Map<string, ReviewRun>();
+    for (const r of runs.value) latest.set(r.sourceSessionId, r);
+    const norm = (p: string) => p.replace(/[\\/]+$/, '');
+    const out: ReviewFinding[] = [];
+    for (const r of latest.values()) {
+      if (r.status !== 'done' || r.approval) continue;
+      if (r.workdir && (!workspaceRoot || norm(r.workdir) !== norm(workspaceRoot))) continue;
+      out.push(...openFindings(r));
+    }
+    return out;
+  }
+
   function isLoopActive(run: ReviewRun | null): boolean {
     return !!run && run.autoFixRounds > 0 && !run.loopEnded && !stoppedChains.value.includes(run.chainId);
   }
@@ -301,6 +321,7 @@ export const useReviewStore = defineStore('review', () => {
         loopEnded: null,
         treeId: request.treeId ?? null,
         approval: null,
+        workdir: source.workdir ?? null,
       };
       runs.value = [...runs.value, run];
       void agents.sendPrompt(request.prompt);
@@ -494,6 +515,7 @@ export const useReviewStore = defineStore('review', () => {
     isReviewSession,
     openFindings,
     belowThresholdCount,
+    editorFindings,
     isLoopActive,
     startReview,
     completeReview,
