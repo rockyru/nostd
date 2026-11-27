@@ -13,13 +13,17 @@ const servers = useServersStore();
 const workspace = useWorkspaceStore();
 
 onMounted(() => {
-  if (!github.authStatus) void github.refreshAuthStatus();
+  const authPromise = !github.authStatus ? github.refreshAuthStatus() : Promise.resolve();
   if (workspace.workspaceId && !github.binding) {
-    void github.loadWorkspaceBinding().then(() => {
+    void Promise.all([authPromise, github.loadWorkspaceBinding()]).then(() => {
       if (github.repoSlug && github.pulls.length === 0) void github.refreshAll();
     });
-  } else if (github.repoSlug && github.pulls.length === 0 && !github.loading) {
-    void github.refreshAll();
+  } else if (github.repoSlug && github.pulls.length === 0) {
+    void authPromise.then(() => {
+      if (github.repoSlug && github.pulls.length === 0 && !github.loading) {
+        void github.refreshAll();
+      }
+    });
   }
 });
 

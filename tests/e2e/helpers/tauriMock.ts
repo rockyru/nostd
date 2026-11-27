@@ -1,0 +1,637 @@
+import { expect, type Page } from '@playwright/test';
+
+export interface TauriMockOptions {
+  /** Open the default fixture workspace automatically via lastWorkspacePath. */
+  openWorkspace?: boolean;
+  /** Initial app theme. */
+  theme?: 'dark' | 'light';
+}
+
+export interface PageErrorTracker {
+  errors: string[];
+  assertClean: () => void;
+}
+
+export function trackPageErrors(page: Page): PageErrorTracker {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => {
+    errors.push(`pageerror: ${err.message}`);
+  });
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errors.push(`console.error: ${msg.text()}`);
+    }
+  });
+  return {
+    errors,
+    assertClean() {
+      expect(errors, `Unexpected browser errors:\n${errors.join('\n')}`).toEqual([]);
+    },
+  };
+}
+
+export async function installTauriMock(
+  page: Page,
+  options: TauriMockOptions = {},
+): Promise<void> {
+  const openWorkspace = options.openWorkspace ?? true;
+  const theme = options.theme ?? 'dark';
+
+  await page.addInitScript(
+    ({ openWorkspace: autoOpen, initialTheme }) => {
+      const workspacePath = '/Users/e2e/demo-repo';
+      const workspaceId = 'ws-e2e-1';
+      let nextCbId = 1;
+      let nextListenerId = 1;
+      let nextSessionSeq = 1;
+      let nextEventSeq = 1;
+
+      const callbacks = new Map<number, (data: unknown) => void>();
+      const eventListeners = new Map<string, Map<number, number>>();
+
+      const settings = {
+        theme: initialTheme,
+        editorFontSize: 13,
+        terminalFontSize: 12,
+        showTerminal: false,
+        sidebarPanel: 'explorer',
+        lastWorkspacePath: autoOpen ? workspacePath : null,
+        terminalTheme: 'match',
+      };
+
+      const files: Record<string, string> = {
+        'README.md': '# Demo Repo\n\nMock workspace for Playwright E2E.\n',
+        'src/main.ts': 'export function greet(name: string): string {\n  return `Hello ${name}`;\n}\n',
+      };
+
+      const treeByDir: Record<string, Array<{ name: string; relativePath: string; isDir: boolean; isSymlink: boolean; sizeBytes: number | null }>> = {
+        '': [
+          { name: 'src', relativePath: 'src', isDir: true, isSymlink: false, sizeBytes: null },
+          { name: 'README.md', relativePath: 'README.md', isDir: false, isSymlink: false, sizeBytes: 48 },
+        ],
+        src: [
+          { name: 'main.ts', relativePath: 'src/main.ts', isDir: false, isSymlink: false, sizeBytes: 72 },
+        ],
+      };
+
+      const providers = [
+        {
+          provider: 'claude-terminal',
+          displayName: 'Anthropic Claude Code',
+          transport: 'interactive-pty',
+          billingMode: 'subscription',
+          installed: true,
+          enabled: true,
+          binaryPath: '/usr/local/bin/claude',
+          disabledReason: null,
+          complianceNote: 'Official claude CLI',
+        },
+        {
+          provider: 'codex',
+          displayName: 'OpenAI Codex (App Server)',
+          transport: 'codex-app-server',
+          billingMode: 'subscription',
+          installed: true,
+          enabled: true,
+          binaryPath: '/opt/homebrew/bin/codex',
+          disabledReason: null,
+          complianceNote: 'Official codex app-server',
+        },
+        {
+          provider: 'antigravity',
+          displayName: 'Google Antigravity (ACP v1)',
+          transport: 'acp-v1',
+          billingMode: 'subscription',
+          installed: false,
+          enabled: false,
+          binaryPath: null,
+          disabledReason: '`agy` CLI not installed',
+          complianceNote: 'Interactive ACP v1',
+        },
+        {
+          provider: 'local',
+          displayName: 'Ollama (Local)',
+          transport: 'ollama-http',
+          billingMode: 'local',
+          installed: true,
+          enabled: true,
+          binaryPath: 'http://127.0.0.1:11434',
+          disabledReason: null,
+          complianceNote: 'Local loopback endpoint',
+        },
+        {
+          provider: 'openrouter',
+          displayName: 'OpenRouter (API)',
+          transport: 'http-api',
+          billingMode: 'api-metered',
+          installed: true,
+          enabled: true,
+          binaryPath: 'key:keychain',
+          disabledReason: null,
+          complianceNote: 'Opt-in metered API billing',
+        },
+      ];
+
+      let ollamaEndpoint = 'http://127.0.0.1:11434';
+      const keyStatuses = [
+        { provider: 'openrouter', configured: true, source: 'keychain', envVar: 'OPENROUTER_API_KEY' },
+        { provider: 'openai-api', configured: false, source: 'none', envVar: 'OPENAI_API_KEY' },
+        { provider: 'anthropic-api', configured: false, source: 'none', envVar: 'ANTHROPIC_API_KEY' },
+      ];
+
+      const sessions = new Map<
+        string,
+        {
+          summary: {
+            id: string;
+            provider: string;
+            billingMode: string;
+            approvalMode: string;
+            state: string;
+            remoteSessionId: string;
+            authMethods: string[];
+            agentName: string;
+            agentVersion: string | null;
+            lastError: string | null;
+            workdir: string;
+          };
+          events: Array<{ sequence: number; method: string; payload: unknown }>;
+          pendingPromptResolve: ((res: unknown) => void) | null;
+        }
+      >();
+
+      const emitEvent = (eventName: string, payload: unknown) => {
+        const listeners = eventListeners.get(eventName);
+        if (!listeners) return;
+        for (const [id, cbId] of listeners.entries()) {
+          const fn = callbacks.get(cbId);
+          if (fn) {
+            fn({ event: eventName, id, payload });
+          }
+        }
+      };
+
+      const invokedCommands: Array<{ cmd: string; args: unknown }> = [];
+
+      const invoke = async (cmd: string, args: Record<string, unknown> = {}) => {
+        invokedCommands.push({ cmd, args });
+
+        switch (cmd) {
+          case 'plugin:event|listen': {
+            const eventName = String(args.event ?? '');
+            const cbId = Number(args.handler ?? 0);
+            const id = nextListenerId++;
+            if (!eventListeners.has(eventName)) {
+              eventListeners.set(eventName, new Map());
+            }
+            eventListeners.get(eventName)!.set(id, cbId);
+            return id;
+          }
+          case 'plugin:event|unlisten': {
+            const eventName = String(args.event ?? '');
+            const id = Number(args.eventId ?? 0);
+            eventListeners.get(eventName)?.delete(id);
+            return null;
+          }
+          case 'detect_external_editors':
+            return [
+              { id: 'vs-code', name: 'Visual Studio Code', appPath: '/Applications/Visual Studio Code.app', available: true },
+              { id: 'zed', name: 'Zed', appPath: '/Applications/Zed.app', available: false },
+            ];
+          case 'get_app_settings':
+            return { ...settings };
+          case 'update_app_settings':
+            Object.assign(settings, args.settings ?? {});
+            return { ...settings };
+          case 'list_recent_workspaces':
+            return autoOpen
+              ? [
+                  {
+                    id: workspaceId,
+                    canonicalPath: workspacePath,
+                    name: 'demo-repo',
+                    pinned: true,
+                    lastOpenedMs: Date.now(),
+                  },
+                ]
+              : [];
+          case 'open_workspace':
+          case 'get_workspace':
+            return { canonicalPath: workspacePath, name: 'demo-repo' };
+          case 'load_workspace_session':
+            return {
+              workspace: {
+                id: workspaceId,
+                canonicalPath: workspacePath,
+                name: 'demo-repo',
+                pinned: true,
+                lastOpenedMs: Date.now(),
+              },
+              tabs: [],
+              dirtyBuffers: [],
+            };
+          case 'save_open_tabs':
+          case 'save_dirty_buffer':
+          case 'clear_dirty_buffer':
+            return null;
+          case 'list_directory': {
+            const rel = String(args.relativePath ?? '');
+            return treeByDir[rel] ?? [];
+          }
+          case 'read_file': {
+            const rel = String(args.relativePath ?? '');
+            const content = files[rel] ?? '// empty';
+            return { relativePath: rel, content, sizeBytes: content.length, modifiedMs: 1700000000000 };
+          }
+          case 'write_file': {
+            const rel = String(args.relativePath ?? '');
+            const content = String(args.content ?? '');
+            files[rel] = content;
+            return { relativePath: rel, sizeBytes: content.length, modifiedMs: Date.now() };
+          }
+          case 'git_status':
+            return {
+              isRepo: true,
+              branch: 'feat/e2e-demo',
+              headSha: 'a1b2c3d',
+              dirty: true,
+              ahead: 2,
+              behind: 0,
+              entries: [
+                {
+                  relativePath: 'src/main.ts',
+                  indexStatus: 'M',
+                  worktreeStatus: ' ',
+                  staged: true,
+                  unstaged: false,
+                  untracked: false,
+                },
+                {
+                  relativePath: 'README.md',
+                  indexStatus: ' ',
+                  worktreeStatus: 'M',
+                  staged: false,
+                  unstaged: true,
+                  untracked: false,
+                },
+              ],
+            };
+          case 'git_branches':
+            return [
+              { name: 'feat/e2e-demo', headSha: 'a1b2c3d', upstream: 'origin/feat/e2e-demo', isCurrent: true },
+              { name: 'main', headSha: '9f8e7d6', upstream: 'origin/main', isCurrent: false },
+            ];
+          case 'git_worktrees':
+            return [
+              {
+                path: workspacePath,
+                headSha: 'a1b2c3d',
+                branch: 'feat/e2e-demo',
+                isMain: true,
+                isDetached: false,
+                isDirty: true,
+              },
+            ];
+          case 'git_file_diff':
+            return {
+              relativePath: String(args.relativePath ?? 'src/main.ts'),
+              staged: Boolean(args.staged),
+              originalContent: 'export const old = 1;\n',
+              modifiedContent: 'export const next = 2;\n',
+              isNewFile: false,
+              isDeleted: false,
+            };
+          case 'agent_list_providers':
+            return providers;
+          case 'agent_list_profiles':
+            return [{ id: 'default', provider: args.provider, label: 'Default', configDir: null, isDefault: true }];
+          case 'agent_list_conversations':
+            return [];
+          case 'agent_start_acp_session': {
+            const provider = String(args.provider ?? 'claude-terminal');
+            const id = `sess-e2e-${nextSessionSeq++}`;
+            const desc = providers.find((p) => p.provider === provider);
+            const summary = {
+              id,
+              provider,
+              billingMode: desc?.billingMode ?? 'subscription',
+              approvalMode: 'ask',
+              state: 'ready',
+              remoteSessionId: `remote-${id}`,
+              authMethods: ['mock'],
+              agentName: desc?.displayName ?? provider,
+              agentVersion: '1.0.0',
+              lastError: null,
+              workdir: workspacePath,
+            };
+            const events =
+              provider === 'local'
+                ? [{ sequence: nextEventSeq++, method: 'http/models', payload: { models: [{ id: 'llama3.2', name: 'llama3.2' }] } }]
+                : [];
+            sessions.set(id, { summary, events, pendingPromptResolve: null });
+            return summary;
+          }
+          case 'agent_session_environment':
+            return {
+              sessionId: String(args.sessionId ?? ''),
+              workspaceRoot: workspacePath,
+              workdir: workspacePath,
+              isolated: false,
+              isRepo: true,
+              branch: 'feat/e2e-demo',
+              changedFiles: 2,
+              host: 'localhost',
+            };
+          case 'agent_get_session': {
+            const sid = String(args.sessionId ?? '');
+            const sess = sessions.get(sid);
+            if (!sess) {
+              return { summary: null, events: [], pendingPermissions: [], stderrPreview: '' };
+            }
+            const since = typeof args.sinceSequence === 'number' ? args.sinceSequence : undefined;
+            const filtered = since !== undefined ? sess.events.filter((e) => e.sequence >= since) : sess.events;
+            return {
+              summary: { ...sess.summary },
+              events: filtered.slice(),
+              pendingPermissions: [],
+              stderrPreview: '',
+            };
+          }
+          case 'agent_send_prompt': {
+            const sid = String(args.sessionId ?? '');
+            const prompt = String(args.prompt ?? '');
+            const sess = sessions.get(sid);
+            if (!sess) throw new Error('Session missing');
+            if (prompt.toLowerCase().includes('slow')) {
+              sess.summary.state = 'running';
+              sess.events.push({
+                sequence: nextEventSeq++,
+                method: 'session/update',
+                payload: {
+                  update: {
+                    sessionUpdate: 'agent_message_chunk',
+                    content: { type: 'text', text: 'Working on slow step…' },
+                  },
+                },
+              });
+              emitEvent('agent:state-changed', { ...sess.summary });
+              return new Promise((resolve) => {
+                sess.pendingPromptResolve = resolve;
+              });
+            }
+            sess.events.push({
+              sequence: nextEventSeq++,
+              method: 'session/update',
+              payload: {
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: `Mocked reply to: ${prompt}` },
+                },
+              },
+            });
+            return { sessionId: sid, state: 'ready', result: { stopReason: 'end_turn' } };
+          }
+          case 'agent_cancel_prompt': {
+            const sid = String(args.sessionId ?? '');
+            const sess = sessions.get(sid);
+            if (!sess) throw new Error('Session missing');
+            sess.summary.state = 'ready';
+            sess.events.push({
+              sequence: nextEventSeq++,
+              method: 'nostd/turn-stopped',
+              payload: { message: 'Stopped by you' },
+            });
+            const resolver = sess.pendingPromptResolve;
+            sess.pendingPromptResolve = null;
+            if (resolver) {
+              resolver({ sessionId: sid, state: 'ready', result: { stopReason: 'cancelled' } });
+            }
+            return { ...sess.summary };
+          }
+          case 'agent_save_conversation':
+            return true;
+          case 'agent_close_session': {
+            sessions.delete(String(args.sessionId ?? ''));
+            return null;
+          }
+          case 'agent_set_model':
+          case 'agent_set_approval_mode':
+            return sessions.get(String(args.sessionId ?? ''))?.summary ?? null;
+          case 'pty_spawn':
+            return 'pty-e2e-1';
+          case 'pty_write':
+          case 'pty_resize':
+          case 'pty_interrupt':
+          case 'pty_close':
+            return null;
+          case 'list_server_profiles':
+            return [
+              {
+                id: 'srv-1',
+                workspaceId,
+                name: 'staging-app',
+                environment: 'staging',
+                host: '127.0.0.1',
+                port: 2222,
+                username: 'deploy',
+                authMode: 'agent',
+                identityFilePath: null,
+                defaultRemotePath: '/srv/app',
+                createdAtMs: 1700000000000,
+                updatedAtMs: 1700000000000,
+              },
+            ];
+          case 'ssh_get_health_history':
+            return [];
+          case 'github_auth_status':
+            return { authenticated: true, username: 'rockyru', host: 'github.com', scopes: ['repo'], message: null };
+          case 'github_detect_workspace_repo':
+            return { owner: 'rockyru', repo: 'nostd' };
+          case 'github_get_repo_binding':
+          case 'github_set_repo_binding':
+            return { workspaceId, owner: 'rockyru', repo: 'nostd', source: 'detected', updatedAtMs: Date.now() };
+          case 'github_get_repo':
+            return {
+              data: {
+                fullName: 'rockyru/nostd',
+                description: 'Local-first engineering workspace',
+                private: true,
+                defaultBranch: 'main',
+                htmlUrl: 'https://github.com/rockyru/nostd',
+                openIssuesCount: 1,
+                stargazersCount: 0,
+                forksCount: 0,
+                updatedAt: new Date().toISOString(),
+              },
+              etag: '"e2e-repo"',
+              nextPage: null,
+              rateLimit: { limit: 5000, remaining: 4990, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
+              notModified: false,
+            };
+          case 'github_list_pulls':
+            return {
+              data: [
+                {
+                  number: 42,
+                  title: 'feat(e2e): verify pull request inspector',
+                  state: 'open',
+                  draft: false,
+                  author: 'rockyru',
+                  headRef: 'feat/e2e-demo',
+                  baseRef: 'main',
+                  htmlUrl: 'https://github.com/rockyru/nostd/pull/42',
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  mergedAt: null,
+                },
+              ],
+              etag: '"e2e-pulls"',
+              nextPage: null,
+              rateLimit: { limit: 5000, remaining: 4989, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
+              notModified: false,
+            };
+          case 'github_list_pull_files':
+            return {
+              data: [
+                { filename: 'src/App.vue', status: 'modified', additions: 12, deletions: 3 },
+              ],
+              etag: null,
+              nextPage: null,
+              rateLimit: { limit: 5000, remaining: 4988, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
+              notModified: false,
+            };
+          case 'github_list_workflow_runs':
+            return {
+              data: [
+                {
+                  id: 9001,
+                  name: 'CI',
+                  displayTitle: 'feat(e2e): verify pull request inspector',
+                  status: 'completed',
+                  conclusion: 'success',
+                  event: 'push',
+                  headBranch: 'main',
+                  headSha: 'a1b2c3d',
+                  runNumber: 42,
+                  htmlUrl: 'https://github.com/rockyru/nostd/actions/runs/9001',
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                },
+              ],
+              etag: null,
+              nextPage: null,
+              rateLimit: { limit: 5000, remaining: 4987, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
+              notModified: false,
+            };
+          case 'github_list_workflows':
+          case 'github_list_environments':
+          case 'github_list_deployments':
+          case 'github_list_run_jobs':
+            return {
+              data: [],
+              etag: null,
+              nextPage: null,
+              rateLimit: { limit: 5000, remaining: 4986, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
+              notModified: false,
+            };
+          case 'cicd_list_deployment_history':
+          case 'github_analyze_workflows':
+          case 'lsp_list_active':
+          case 'extensions_list':
+          case 'extensions_set_enabled':
+            return [];
+          case 'github_cancel_request':
+            return true;
+          case 'runtime_get_budget_snapshot':
+            return {
+              pid: 4242,
+              rssBytes: 260 * 1024 * 1024,
+              cpuPercent: 1.2,
+              activePtyCount: 0,
+              activeAgentCount: sessions.size,
+              budgetStatus: 'ok',
+              limits: { maxPtySessions: 8, maxAgentSessions: 4, warningRssMib: 600, maxRssMib: 1024 },
+            };
+          case 'runtime_list_lsp_servers':
+            return [
+              {
+                id: 'typescript-language-server',
+                language: 'TypeScript / JS',
+                binary: 'typescript-language-server',
+                installed: true,
+                binaryPath: '/usr/local/bin/typescript-language-server',
+                transport: 'stdio',
+              },
+            ];
+          case 'runtime_validate_preview_url':
+            return String(args.url ?? 'http://localhost:5173');
+          case 'agent_get_ollama_config':
+            return {
+              endpoint: ollamaEndpoint,
+              reachable: true,
+              models: [{ id: 'llama3.2', name: 'llama3.2' }],
+            };
+          case 'agent_set_ollama_endpoint':
+            ollamaEndpoint = String(args.endpoint ?? ollamaEndpoint);
+            return {
+              endpoint: ollamaEndpoint,
+              reachable: true,
+              models: [{ id: 'llama3.2', name: 'llama3.2' }],
+            };
+          case 'agent_get_provider_key_status':
+            return keyStatuses.map((k) => ({ ...k }));
+          case 'agent_set_provider_api_key': {
+            const p = String(args.provider ?? '');
+            const row = keyStatuses.find((k) => k.provider === p);
+            if (row) {
+              row.configured = true;
+              row.source = 'keychain';
+            }
+            return row ? { ...row } : null;
+          }
+          case 'agent_delete_provider_api_key': {
+            const p = String(args.provider ?? '');
+            const row = keyStatuses.find((k) => k.provider === p);
+            if (row) {
+              row.configured = false;
+              row.source = 'none';
+            }
+            return row ? { ...row } : null;
+          }
+          default:
+            if (cmd.startsWith('plugin:')) return null;
+            throw new Error(`Unhandled mocked Tauri IPC command: ${cmd}`);
+        }
+      };
+
+      Object.defineProperty(window, 'isTauri', { value: true, configurable: true });
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+        invoke,
+        transformCallback(cb: (data: unknown) => void, once = false) {
+          const id = nextCbId++;
+          callbacks.set(id, (data) => {
+            if (once) callbacks.delete(id);
+            cb(data);
+          });
+          return id;
+        },
+        unregisterCallback(id: number) {
+          callbacks.delete(id);
+        },
+        convertFileSrc(filePath: string) {
+          return filePath;
+        },
+      };
+      (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+        unregisterListener(eventName: string, id: number) {
+          eventListeners.get(eventName)?.delete(id);
+        },
+      };
+      (window as unknown as Record<string, unknown>).__NOSTD_E2E__ = {
+        invokedCommands,
+        emitEvent,
+      };
+    },
+    { openWorkspace, initialTheme: theme },
+  );
+}

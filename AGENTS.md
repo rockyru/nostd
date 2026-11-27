@@ -20,6 +20,7 @@ pnpm build
 pnpm typecheck
 pnpm lint
 pnpm test
+pnpm test:e2e
 
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
