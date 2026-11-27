@@ -75,6 +75,18 @@ pub struct GitHubPullRequest {
     pub html_url: String,
     pub created_at: String,
     pub updated_at: String,
+    /// Set when the PR was merged (GitHub reports merged PRs as `closed`).
+    pub merged_at: Option<String>,
+}
+
+/// One file changed by a pull request (patch text is never fetched).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubPullFile {
+    pub filename: String,
+    pub status: String,
+    pub additions: u64,
+    pub deletions: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -755,6 +767,7 @@ impl<T: GitHubTransport> GitHubClient<T> {
                 html_url: p.html_url,
                 created_at: p.created_at,
                 updated_at: p.updated_at,
+                merged_at: p.merged_at,
             })
             .collect();
         let next_page = resp.next_link.as_deref().and_then(extract_page_param);
@@ -762,6 +775,49 @@ impl<T: GitHubTransport> GitHubClient<T> {
             data: Some(pulls),
             etag: resp.etag,
             next_page,
+            rate_limit: resp.rate_limit,
+            not_modified: false,
+        })
+    }
+
+    /// Lists files changed by a pull request (first 100; names and line counts only).
+    pub fn list_pull_files(
+        &self,
+        slug: &str,
+        number: u64,
+        request_id: Option<&str>,
+    ) -> Result<GitHubApiResult<Vec<GitHubPullFile>>, AppError> {
+        validate_repo_slug(slug)?;
+        if number == 0 {
+            return Err(AppError::GitHubError {
+                status: None,
+                message: "Invalid pull request number".into(),
+            });
+        }
+        let endpoint = format!("/repos/{slug}/pulls/{number}/files?per_page=100");
+        let raw = self
+            .transport
+            .get_with_headers(&endpoint, None, request_id)?;
+        let resp = parse_http_response(&raw)?;
+        let files: Vec<RawPullFileJson> =
+            serde_json::from_str(&resp.body).map_err(|e| AppError::GitHubError {
+                status: Some(resp.status),
+                message: format!("Failed to parse pull request files payload: {e}"),
+            })?;
+        Ok(GitHubApiResult {
+            data: Some(
+                files
+                    .into_iter()
+                    .map(|f| GitHubPullFile {
+                        filename: f.filename,
+                        status: f.status,
+                        additions: f.additions,
+                        deletions: f.deletions,
+                    })
+                    .collect(),
+            ),
+            etag: resp.etag,
+            next_page: None,
             rate_limit: resp.rate_limit,
             not_modified: false,
         })
@@ -1382,6 +1438,18 @@ struct RawPullJson {
     html_url: String,
     created_at: String,
     updated_at: String,
+    #[serde(default)]
+    merged_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawPullFileJson {
+    filename: String,
+    status: String,
+    #[serde(default)]
+    additions: u64,
+    #[serde(default)]
+    deletions: u64,
 }
 
 #[derive(Deserialize)]
@@ -1753,6 +1821,43 @@ mod tests {
             validate_repo_slug("-bad/repo").unwrap_err().code(),
             "INVALID_PATH"
         );
+    }
+
+    #[test]
+    fn parses_merged_state_and_pull_files() {
+        let merged_raw = "HTTP/2.0 200 OK\r\n\r\n[{\"number\":9,\"title\":\"Merged\",\"state\":\"closed\",\"draft\":false,\"user\":{\"login\":\"rockyru\"},\"head\":{\"ref\":\"feat/m\"},\"base\":{\"ref\":\"main\"},\"html_url\":\"https://github.com/rockyru/nostd/pull/9\",\"created_at\":\"2026-11-25T00:00:00Z\",\"updated_at\":\"2026-11-25T01:00:00Z\",\"merged_at\":\"2026-11-25T01:00:00Z\"}]";
+        let pulls = GitHubClient::new(MockTransport {
+            response: merged_raw.into(),
+        })
+        .list_pulls("rockyru/nostd", "all", 1, 25, None, None)
+        .unwrap()
+        .data
+        .unwrap();
+        assert_eq!(pulls[0].merged_at.as_deref(), Some("2026-11-25T01:00:00Z"));
+
+        let files_raw = "HTTP/2.0 200 OK\r\n\r\n[{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"additions\":4,\"deletions\":1,\"patch\":\"@@ secret-free patch\"}]";
+        let files = GitHubClient::new(MockTransport {
+            response: files_raw.into(),
+        })
+        .list_pull_files("rockyru/nostd", 9, None)
+        .unwrap()
+        .data
+        .unwrap();
+        assert_eq!(
+            files,
+            vec![GitHubPullFile {
+                filename: "src/a.ts".into(),
+                status: "modified".into(),
+                additions: 4,
+                deletions: 1,
+            }]
+        );
+
+        let client = GitHubClient::new(MockTransport {
+            response: files_raw.into(),
+        });
+        assert!(client.list_pull_files("../evil", 9, None).is_err());
+        assert!(client.list_pull_files("rockyru/nostd", 0, None).is_err());
     }
 
     #[test]

@@ -1,10 +1,52 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import type { AgentProviderId } from '../../ipc/types';
+import { useAgentsStore } from '../../stores/agents';
 import { useGitHubStore } from '../../stores/github';
+import { useOpsStore } from '../../stores/ops';
 import { useServersStore } from '../../stores/servers';
+import AgentLaunchButton from '../ops/AgentLaunchButton.vue';
+
+const props = defineProps<{
+  section: 'actions' | 'deployments' | 'environments';
+}>();
 
 const github = useGitHubStore();
 const servers = useServersStore();
+const ops = useOpsStore();
+const agents = useAgentsStore();
+const diagnoseBusy = ref(false);
+
+/** Runs, optionally narrowed to one branch (from a PR's "Inspect workflow checks"). */
+const visibleRuns = computed(() =>
+  ops.runsBranchFilter
+    ? github.runs.filter((r) => r.headBranch === ops.runsBranchFilter)
+    : github.runs,
+);
+
+const selectedJob = computed(
+  () => github.jobs.find((j) => j.id === github.selectedJobId) ?? null,
+);
+
+/** CI failure → send the sanitized job log to a new agent session for diagnosis. */
+async function onDiagnose(provider: AgentProviderId): Promise<void> {
+  const logs = github.jobLogs;
+  const run = selectedRun.value;
+  if (!logs || !run) return;
+  diagnoseBusy.value = true;
+  try {
+    const jobName = selectedJob.value?.name ?? `job ${logs.jobId}`;
+    await agents.startDiagnosisSession(
+      provider,
+      `Diagnose CI: ${jobName}`,
+      'job_logs',
+      logs.content,
+      `The GitHub Actions job "${jobName}" in run #${run.runNumber} (${run.name}, branch ${run.headBranch ?? run.headSha.slice(0, 7)}) ${run.conclusion ?? run.status}. Find the root cause in this workspace and propose a fix as a diff. Do not push or rerun workflows.`,
+    );
+  } finally {
+    diagnoseBusy.value = false;
+  }
+}
 
 const dispatchWorkflowId = ref('');
 const dispatchRef = ref('main');
@@ -69,41 +111,6 @@ async function onRollback(): Promise<void> {
 
 <template>
   <div class="gh-dashboard">
-    <header class="dash-header">
-      <div class="title-block">
-        <h2>{{ github.repoSlug ?? 'GitHub Integration' }}</h2>
-        <span class="badge">READ-ONLY</span>
-        <span v-if="github.repoSummary?.private" class="badge warn">PRIVATE</span>
-        <span v-if="github.repoSummary" class="mono-muted">
-          default: {{ github.repoSummary.defaultBranch }}
-        </span>
-      </div>
-
-      <div v-if="$slots['mode-switcher']" class="dash-header-switcher">
-        <slot name="mode-switcher" />
-      </div>
-
-      <div class="header-actions">
-        <button
-          v-if="github.loading && github.activeRequestId"
-          type="button"
-          class="btn danger-btn"
-          @click="github.cancelActiveRequest()"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="btn"
-          :disabled="github.loading || !github.repoSlug"
-          @click="github.refreshAll()"
-        >
-          {{ github.loading ? 'Refreshing...' : 'Refresh' }}
-        </button>
-        <button type="button" class="btn" @click="github.closeDashboard()">Close</button>
-      </div>
-    </header>
-
     <div v-if="github.authRequired" class="banner warn-banner">
       GitHub authentication required. Run <code>gh auth login</code> in your terminal and click Refresh.
     </div>
@@ -114,87 +121,21 @@ async function onRollback(): Promise<void> {
       {{ github.error }}
     </div>
 
-    <div class="tabs-bar">
-      <button
-        type="button"
-        class="tab-btn"
-        :class="{ active: github.activeTab === 'pulls' }"
-        @click="github.activeTab = 'pulls'"
-      >
-        Pull Requests ({{ github.pulls.length }})
-      </button>
-      <button
-        type="button"
-        class="tab-btn"
-        :class="{ active: github.activeTab === 'actions' }"
-        @click="github.activeTab = 'actions'"
-      >
-        Actions Runs ({{ github.runs.length }})
-      </button>
-      <button
-        type="button"
-        class="tab-btn"
-        :class="{ active: github.activeTab === 'deployments' }"
-        @click="github.activeTab = 'deployments'"
-      >
-        CI/CD &amp; Deploys ({{ github.deploymentHistory.length }})
-      </button>
-      <span v-if="github.rateLimit?.remaining !== null && github.rateLimit" class="rate-pill">
-        API remaining: {{ github.rateLimit.remaining }} / {{ github.rateLimit.limit ?? '?' }}
-      </span>
+    <div v-if="!github.repoSlug" class="empty pad">
+      No GitHub repository connected. Open <strong>GitHub</strong> under Connections to bind one.
     </div>
 
-    <div v-if="github.activeTab === 'pulls'" class="tab-content">
-      <div class="toolbar">
-        <button
-          v-for="filter in (['all', 'open', 'closed'] as const)"
-          :key="filter"
-          type="button"
-          class="btn"
-          :class="{ active: github.pullsState === filter }"
-          @click="github.setPullsFilter(filter)"
-        >
-          {{ filter }}
-        </button>
-      </div>
-
-      <div v-if="github.pulls.length === 0" class="empty">
-        No pull requests loaded for this filter.
-      </div>
-
-      <div class="list">
-        <div v-for="pr in github.pulls" :key="pr.number" class="item-card">
-          <div class="item-top">
-            <span class="mono">#{{ pr.number }}</span>
-            <strong class="item-title">{{ pr.title }}</strong>
-            <span class="badge" :class="statusBadgeClass(pr.state, null)">
-              {{ pr.draft ? 'draft' : pr.state }}
-            </span>
-          </div>
-          <div class="item-meta">
-            <span>@{{ pr.author }}</span>
-            <span class="mono">{{ pr.headRef }} -> {{ pr.baseRef }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div v-if="github.pullsNextPage" class="pager">
-        <button
-          type="button"
-          class="btn"
-          :disabled="github.loading"
-          @click="github.fetchPulls(github.pullsNextPage, true)"
-        >
-          Load More (Page {{ github.pullsNextPage }})
-        </button>
-      </div>
-    </div>
-
-    <div v-else-if="github.activeTab === 'actions'" class="actions-split">
+    <div v-else-if="props.section === 'actions'" class="actions-split">
       <div class="runs-col">
-        <div v-if="github.runs.length === 0" class="empty">No workflow runs loaded.</div>
+        <div v-if="ops.runsBranchFilter" class="filter-chip">
+          <span>Branch <span class="mono">{{ ops.runsBranchFilter }}</span></span>
+          <button type="button" aria-label="Clear branch filter" @click="ops.runsBranchFilter = null">×</button>
+        </div>
+        <div v-if="visibleRuns.length === 0" class="empty">
+          {{ ops.runsBranchFilter ? 'No loaded runs for this branch.' : 'No workflow runs loaded.' }}
+        </div>
         <button
-          v-for="run in github.runs"
+          v-for="run in visibleRuns"
           :key="run.id"
           type="button"
           class="run-row"
@@ -271,24 +212,38 @@ async function onRollback(): Promise<void> {
               <span v-if="github.jobLogs.truncated" class="badge warn">TRUNCATED</span>
             </div>
             <pre class="logs-pre">{{ github.jobLogs.content }}</pre>
+            <div
+              v-if="selectedJob && ['failure', 'timed_out', 'cancelled'].includes(selectedJob.conclusion ?? '')"
+              class="diagnose"
+            >
+              <AgentLaunchButton
+                label="Diagnose with agent"
+                variant="subtle"
+                :busy="diagnoseBusy"
+                @launch="onDiagnose"
+              />
+              <span class="muted">Logs are redacted before the agent sees them.</span>
+            </div>
           </div>
         </template>
       </div>
     </div>
 
+    <div v-else-if="props.section === 'environments'" class="tab-content">
+      <div v-if="github.environments.length === 0" class="empty">
+        No GitHub environments configured for this repository.
+      </div>
+      <ul v-else class="flat-rows">
+        <li v-for="env in github.environments" :key="env.id">
+          <span class="mono">{{ env.name }}</span>
+          <span v-if="env.protectedBranches" class="badge warn">Protected branches</span>
+          <span v-if="env.hasReviewers" class="badge ok">Required reviewers</span>
+        </li>
+      </ul>
+    </div>
+
     <div v-else class="tab-content">
       <div class="cicd-grid">
-        <section class="item-card">
-          <strong>Environments &amp; Protection</strong>
-          <div v-if="github.environments.length === 0" class="empty">
-            No GitHub environments configured for this repository.
-          </div>
-          <div v-for="env in github.environments" :key="env.id" class="item-top">
-            <span class="mono">{{ env.name }}</span>
-            <span v-if="env.protectedBranches" class="badge warn">PROTECTED</span>
-            <span v-if="env.hasReviewers" class="badge ok">REVIEWERS</span>
-          </div>
-        </section>
 
         <form class="item-card" @submit.prevent="onDispatch">
           <strong>Dispatch Workflow</strong>
@@ -383,40 +338,6 @@ async function onRollback(): Promise<void> {
   color: var(--text-primary);
 }
 
-.dash-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 40px;
-  padding: 6px 16px;
-  box-sizing: border-box;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
-.dash-header-switcher {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  padding-left: 12px;
-  border-left: 1px solid var(--border-subtle);
-}
-
-.title-block {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.title-block h2 {
-  margin: 0;
-  font-size: 15px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .header-actions {
   display: flex;
   gap: 8px;
@@ -439,38 +360,6 @@ async function onRollback(): Promise<void> {
 .danger-banner {
   border: 1px solid var(--danger);
   color: var(--danger);
-}
-
-.tabs-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.tab-btn {
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-secondary);
-  padding: 4px 10px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.tab-btn.active {
-  background: var(--accent-muted);
-  border-color: transparent;
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.rate-pill {
-  margin-left: auto;
-  font-size: 11px;
-  font-family: var(--font-mono);
-  color: var(--text-muted);
 }
 
 .tab-content {
@@ -707,5 +596,61 @@ async function onRollback(): Promise<void> {
   color: var(--text-muted);
   font-size: 12px;
   padding: 16px 0;
+}
+
+.empty.pad {
+  padding: 16px 20px;
+}
+
+.muted {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.filter-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--accent-muted);
+  font-size: 11.5px;
+}
+
+.filter-chip button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.diagnose {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.diagnose > :first-child {
+  width: 200px;
+  flex: none;
+}
+
+.flat-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.flat-rows li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12.5px;
 }
 </style>

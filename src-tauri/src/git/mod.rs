@@ -373,6 +373,30 @@ pub fn create_agent_session_worktree(
     git_worktree_create(root, &format!("nostd/agent-{clean}"), true, None)
 }
 
+/// Checks out a GitHub pull request into its own worktree on a local
+/// `nostd/pr-<number>` branch, fetched read-only from `origin`'s
+/// `pull/<number>/head` ref. Reuses the worktree if it already exists.
+pub fn worktree_for_pull(root: &Path, number: u64) -> Result<GitWorktreeInfo, AppError> {
+    if number == 0 {
+        return Err(AppError::GitError("Invalid pull request number".into()));
+    }
+    if !is_inside_work_tree(root)? {
+        return Err(AppError::GitError(
+            "Current workspace is not a git repository".into(),
+        ));
+    }
+    let branch = format!("nostd/pr-{number}");
+    if let Some(existing) = git_worktrees(root)?
+        .into_iter()
+        .find(|w| !w.is_main && w.branch.as_deref() == Some(branch.as_str()))
+    {
+        return Ok(existing);
+    }
+    let refspec = format!("+refs/pull/{number}/head:refs/heads/{branch}");
+    run_git(root, &["fetch", "--no-tags", "origin", &refspec])?;
+    git_worktree_create(root, &branch, false, None)
+}
+
 /// Returns the registered, non-main worktree of `root` at `workdir`, if any.
 /// Used to verify a saved session's worktree before resuming in it.
 pub fn registered_linked_worktree(
@@ -844,6 +868,39 @@ mod tests {
                 .expect("missing")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn worktree_for_pull_fetches_pr_head_and_reuses_it() {
+        let container = tempdir().expect("container");
+        let origin = container.path().join("origin");
+        fs::create_dir_all(&origin).expect("origin dir");
+        git_cmd(&origin, &["init", "-b", "main"]);
+        fs::write(origin.join("README.md"), "base\n").expect("write");
+        git_cmd(&origin, &["add", "README.md"]);
+        git_cmd(&origin, &["commit", "-m", "base"]);
+        // Simulate GitHub's read-only PR ref.
+        git_cmd(&origin, &["checkout", "-b", "feature"]);
+        fs::write(origin.join("pr.txt"), "pr change\n").expect("write pr");
+        git_cmd(&origin, &["add", "pr.txt"]);
+        git_cmd(&origin, &["commit", "-m", "pr"]);
+        git_cmd(&origin, &["update-ref", "refs/pull/7/head", "feature"]);
+        git_cmd(&origin, &["checkout", "main"]);
+
+        let clone = container.path().join("clone");
+        git_cmd(
+            container.path(),
+            &["clone", origin.to_str().unwrap(), clone.to_str().unwrap()],
+        );
+
+        assert!(worktree_for_pull(&clone, 0).is_err());
+        let wt = worktree_for_pull(&clone, 7).expect("pr worktree");
+        assert_eq!(wt.branch.as_deref(), Some("nostd/pr-7"));
+        assert!(Path::new(&wt.path).join("pr.txt").exists());
+        assert!(!clone.join("pr.txt").exists());
+
+        let again = worktree_for_pull(&clone, 7).expect("reuse");
+        assert_eq!(again.path, wt.path);
     }
 
     #[test]

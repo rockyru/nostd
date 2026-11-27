@@ -293,6 +293,16 @@ export interface GitHubPullRequest {
   htmlUrl: string;
   createdAt: string;
   updatedAt: string;
+  /** Set when merged (GitHub reports merged PRs with state `closed`). */
+  mergedAt?: string | null;
+}
+
+/** A file changed by a pull request (names and line counts only). */
+export interface GitHubPullFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
 }
 
 export interface GitHubWorkflowRun {

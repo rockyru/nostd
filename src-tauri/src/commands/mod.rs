@@ -24,8 +24,9 @@ use crate::git::{
 };
 use crate::github::{
     GhCliReadOnlyTransport, GitHubApiResult, GitHubAuthStatus, GitHubClient, GitHubDeployment,
-    GitHubEnvironment, GitHubJobLogs, GitHubPullRequest, GitHubRepoSummary, GitHubRequestTracker,
-    GitHubWorkflowDef, GitHubWorkflowJob, GitHubWorkflowRun, DEFAULT_MAX_JOB_LOG_BYTES,
+    GitHubEnvironment, GitHubJobLogs, GitHubPullFile, GitHubPullRequest, GitHubRepoSummary,
+    GitHubRequestTracker, GitHubWorkflowDef, GitHubWorkflowJob, GitHubWorkflowRun,
+    DEFAULT_MAX_JOB_LOG_BYTES,
 };
 use crate::handoff::{self, ExternalEditorId, ExternalEditorInfo};
 use crate::runtime::lsp::{
@@ -698,6 +699,66 @@ pub async fn github_list_pulls(
 }
 
 #[tauri::command]
+pub async fn github_list_pull_files(
+    state: State<'_, AppState>,
+    slug: String,
+    number: u64,
+    request_id: Option<String>,
+) -> Result<GitHubApiResult<Vec<GitHubPullFile>>, AppError> {
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.list_pull_files(&slug, number, request_id.as_deref())
+    })
+    .await
+}
+
+/// Opens a github.com page in the system browser. Only `https://github.com/`
+/// URLs are allowed; the URL is passed as a single argument (no shell).
+#[tauri::command]
+pub fn open_github_url(url: String) -> Result<(), AppError> {
+    validate_github_web_url(&url)?;
+    std::process::Command::new("/usr/bin/open")
+        .arg(&url)
+        .status()
+        .map_err(|e| AppError::Io(format!("Failed to open browser: {e}")))
+        .and_then(|st| {
+            if st.success() {
+                Ok(())
+            } else {
+                Err(AppError::Io("Browser open command failed".into()))
+            }
+        })
+}
+
+pub fn validate_github_web_url(url: &str) -> Result<(), AppError> {
+    let ok = url.len() <= 512
+        && url.starts_with("https://github.com/")
+        && url
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '<' | '>' | '`'));
+    if ok {
+        Ok(())
+    } else {
+        Err(AppError::InvalidPath(
+            "Only https://github.com/ links can be opened".into(),
+        ))
+    }
+}
+
+/// Checks out a pull request into a `nostd/pr-<n>` worktree (fetch is read-only).
+#[tauri::command]
+pub async fn git_worktree_for_pull(
+    state: State<'_, AppState>,
+    number: u64,
+) -> Result<GitWorktreeInfo, AppError> {
+    let root = state.workspace.current_root()?;
+    tauri::async_runtime::spawn_blocking(move || git::worktree_for_pull(&root, number))
+        .await
+        .map_err(|e| AppError::GitError(format!("Worktree task failed: {e}")))?
+}
+
+#[tauri::command]
 pub async fn github_list_workflow_runs(
     state: State<'_, AppState>,
     slug: String,
@@ -798,9 +859,17 @@ pub async fn agent_start_acp_session(
     provider: Provider,
     profile_id: Option<String>,
     isolate: Option<bool>,
+    workdir: Option<String>,
 ) -> Result<AgentSessionSummary, AppError> {
     let root = state.workspace.current_root()?;
-    let cwd = if isolate.unwrap_or(false) {
+    let cwd = if let Some(wd) = workdir {
+        // Only an existing linked worktree of this repository may be used
+        // (e.g. a PR checkout), never an arbitrary directory.
+        let wt = git::registered_linked_worktree(&root, std::path::Path::new(&wd))?.ok_or_else(
+            || AppError::GitError("Agent workdir must be a worktree of this repository".into()),
+        )?;
+        std::path::PathBuf::from(wt.path)
+    } else if isolate.unwrap_or(false) {
         // Each isolated session gets its own worktree + branch so concurrent
         // agents never write into the main working tree or each other's.
         let short = uuid::Uuid::new_v4().simple().to_string();
@@ -1605,4 +1674,19 @@ pub fn extensions_set_enabled(
         .map_err(|_| AppError::Io("Extensions lock poisoned".into()))?
         .clone();
     discover_extensions(&root, &current)
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::validate_github_web_url;
+
+    #[test]
+    fn github_web_url_validation_is_strict() {
+        assert!(validate_github_web_url("https://github.com/rockyru/nostd/pull/23").is_ok());
+        assert!(validate_github_web_url("http://github.com/rockyru/nostd").is_err());
+        assert!(validate_github_web_url("https://github.com.evil.io/x").is_err());
+        assert!(validate_github_web_url("https://example.com/").is_err());
+        assert!(validate_github_web_url("https://github.com/a b").is_err());
+        assert!(validate_github_web_url("-a https://github.com/").is_err());
+    }
 }

@@ -11,6 +11,7 @@ vi.mock('../ipc/client', async (importOriginal) => {
   return {
     ...actual,
     agentStartAcpSession: vi.fn(),
+    agentSendPrompt: vi.fn(),
     agentGetSession: vi.fn(),
     agentSaveConversation: vi.fn(async () => true),
     onAgentPermissionRequest: vi.fn(async () => () => {}),
@@ -84,11 +85,35 @@ describe('session navigation and status tracking', () => {
     store.setIsolateNewSessions(true);
     expect(localStorage.getItem('nostd:isolateAgentSessions:v1')).toBe('1');
     await store.startAcpSession('claude-terminal');
-    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, true);
+    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, true, null);
 
     store.setIsolateNewSessions(false);
     await store.startAcpSession('claude-terminal');
-    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, false);
+    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, false, null);
+  });
+
+  it('starts task sessions inside a given worktree, named and pinned, without isolating again', async () => {
+    const store = useAgentsStore();
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValue(summary('pr-review'));
+    vi.mocked(ipcClient.agentSendPrompt).mockResolvedValue({
+      sessionId: 'pr-review',
+      state: 'ready',
+      result: null,
+    });
+    store.setIsolateNewSessions(true);
+    await store.startTaskSession('claude-terminal', 'Review PR #7', 'review it', {
+      workdir: '/repo-wt-nostd-pr-7',
+    });
+    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith(
+      'claude-terminal',
+      null,
+      false,
+      '/repo-wt-nostd-pr-7',
+    );
+    expect(store.getSessionTitle('pr-review')).toBe('Review PR #7');
+    expect(store.isSessionPinned('pr-review')).toBe(true);
+    await vi.waitFor(() => expect(ipcClient.agentSendPrompt).toHaveBeenCalled());
+    expect(vi.mocked(ipcClient.agentSendPrompt).mock.calls[0][1]).toBe('review it');
   });
 
   it('provider picker starts a new chat instead of jumping to another session', () => {
