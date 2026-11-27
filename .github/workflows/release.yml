@@ -1,24 +1,119 @@
-name: Release (macOS arm64)
+name: Release (Source & Optional Signed macOS)
 
+# nostd is distributed as open-source code only (no pre-built binaries).
+# Pushing a `v*` tag verifies manifests, tests, build, and CycloneDX SBOM, then
+# creates a draft source release with LICENSE, NOTICE, SBOM, and SHA256SUMS.txt.
+# Forks with Apple Developer secrets can opt into a signed macOS bundle manually.
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      build_signed_macos:
+        description: 'Build signed & notarized macOS arm64 bundle (requires APPLE_* secrets in fork/repo)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release-macos-arm64:
-    name: Build Signed macOS arm64 Release
+  source-release:
+    name: Verify & Draft Source Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify manifest version consistency
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, tomllib
+
+          pkg_ver = json.load(open("package.json"))["version"]
+          tauri_ver = json.load(open("src-tauri/tauri.conf.json"))["version"]
+          cargo_ver = tomllib.load(open("src-tauri/Cargo.toml", "rb"))["package"]["version"]
+          versions = {"package.json": pkg_ver, "tauri.conf.json": tauri_ver, "Cargo.toml": cargo_ver}
+          print(f"Manifest versions: {versions}")
+
+          if len(set(versions.values())) != 1:
+              sys.exit("Version mismatch across package.json, tauri.conf.json, and Cargo.toml")
+
+          ref = os.environ.get("GITHUB_REF", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref.startswith("refs/tags/v"):
+              tag_ver = ref_name.removeprefix("v")
+              if pkg_ver != tag_ver:
+                  sys.exit(f"Tag version {tag_ver} does not match manifests {pkg_ver}")
+          PY
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable toolchain (for Cargo metadata SBOM check)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Install dependencies and verify frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm lint
+          pnpm test
+          pnpm build
+
+      - name: Verify CycloneDX SBOM and license compliance
+        run: python3 scripts/generate_sbom.py --check
+
+      - name: Generate compliance checksums
+        run: sha256sum docs/compliance/sbom.cdx.json LICENSE NOTICE > SHA256SUMS.txt
+
+      - name: Create draft source release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            docs/compliance/sbom.cdx.json \
+            LICENSE \
+            NOTICE \
+            SHA256SUMS.txt \
+            --draft \
+            --generate-notes \
+            --title "${GITHUB_REF_NAME}"
+
+  build-signed-macos-arm64:
+    name: Build Signed macOS arm64 Bundle (Opt-In)
+    if: github.event_name == 'workflow_dispatch' && inputs.build_signed_macos == true
     runs-on: macos-15
     timeout-minutes: 35
     steps:
+      - name: Fail closed if Apple signing secrets are absent
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "APPLE_CERTIFICATE and APPLE_SIGNING_IDENTITY secrets are required; nostd is distributed as source-only by default." >&2
+            exit 1
+          fi
+
       - name: Verify Apple Silicon runner architecture
         run: |
           uname -m
@@ -64,7 +159,7 @@ jobs:
       - name: Verify CycloneDX SBOM and license compliance
         run: python3 scripts/generate_sbom.py --check
 
-      - name: Build Tauri macOS bundle (signed when Apple secrets are configured)
+      - name: Build signed Tauri macOS bundle
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -74,19 +169,4 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build --target aarch64-apple-darwin
-
-      - name: Upload release artifacts
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          shopt -s nullglob
-          FILES=(
-            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.tar.gz*
-            docs/compliance/sbom.cdx.json
-            LICENSE
-            NOTICE
-          )
-          gh release create "${GITHUB_REF_NAME}" "${FILES[@]}" --generate-notes --title "${GITHUB_REF_NAME}"
+        run: pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg

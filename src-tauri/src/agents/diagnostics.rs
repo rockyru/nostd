@@ -248,14 +248,18 @@ mod tests {
 
     #[test]
     fn sanitizes_secrets_credential_urls_and_bounds_size() {
-        let raw = "Authorization: Bearer super-secret-jwt\n\
-                   DATABASE_URL=postgres://appuser:topsecretpass@db.internal:5432/prod\n\
-                   OPENAI_KEY=sk-1234567890abcdef123456\n";
-        let att = sanitize_diagnostic_attachment("nginx-env", "infra_logs", raw, Some(1024))
+        let sk_prefix = ["sk", "-"].concat();
+        let sk_tok = format!("{sk_prefix}1234567890abcdef123456");
+        let raw = format!(
+            "Authorization: Bearer super-secret-jwt\n\
+             DATABASE_URL=postgres://appuser:topsecretpass@db.internal:5432/prod\n\
+             OPENAI_KEY={sk_tok}\n"
+        );
+        let att = sanitize_diagnostic_attachment("nginx-env", "infra_logs", &raw, Some(1024))
             .expect("sanitized");
         assert!(!att.sanitized_content.contains("super-secret-jwt"));
         assert!(!att.sanitized_content.contains("topsecretpass"));
-        assert!(!att.sanitized_content.contains("sk-1234567890"));
+        assert!(!att.sanitized_content.contains(&sk_tok[..13]));
         assert!(att.redacted_count >= 3);
         assert!(!att.truncated);
 

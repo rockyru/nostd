@@ -34,7 +34,7 @@ pnpm ci:local            # every check in .github/workflows/ci.yml (also: fronte
 
 Keep `scripts/ci_local.sh` in sync with `.github/workflows/ci.yml`.
 
-If `cargo`/`rustc` is not on the default non-interactive `PATH`, invoke `/Users/rutherbergonia/.cargo/bin/cargo`.
+If `cargo`/`rustc` is not on the default non-interactive `PATH`, invoke `$HOME/.cargo/bin/cargo`.
 
 ## Architecture & Coding Rules
 

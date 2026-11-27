@@ -1,9 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
-const AGY_BIN = '/Users/rutherbergonia/.local/bin/agy';
+const AGY_BIN = process.env.AGY_BIN || path.join(os.homedir(), '.local/bin/agy');
 const FIXTURE_DIR = path.join(process.cwd(), 'fixtures/sample-workspace');
 const REPORT_PATH = path.join(process.cwd(), 'docs/compliance/agy-acp-smoke.json');
 
