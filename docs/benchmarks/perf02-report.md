@@ -16,7 +16,7 @@
 
 ## Scenario 1: Active-Workspace `nostd.app` vs Clean Isolated VS Code (5 Runs)
 
-Both editors opened `/Users/rutherbergonia/dev/nostd-dev` (`nostd` restored its persisted `lastWorkspacePath`, verified read-only via SQLite `app_settings` as `matchesRepoRoot: true` without mutating user state; VS Code launched with fresh isolated `--user-data-dir` and empty `--extensions-dir` targeting the repository root). Pre-existing `nostd-desktop`, WebKit XPC, and ancestor PIDs were recorded prior to each spawn so measurements and cleanup isolated only the benchmarked instance.
+Both editors opened `~/dev/nostd-dev` (`nostd` restored its persisted `lastWorkspacePath`, verified read-only via SQLite `app_settings` as `matchesRepoRoot: true` without mutating user state; VS Code launched with fresh isolated `--user-data-dir` and empty `--extensions-dir` targeting the repository root). Pre-existing `nostd-desktop`, WebKit XPC, and ancestor PIDs were recorded prior to each spawn so measurements and cleanup isolated only the benchmarked instance.
 
 | Editor & Scenario | Processes | Total RSS Median | Total RSS Range (Min–Max) | Breakdown (Median) | Startup Indicator Median (Range) | Settled CPU% Median (Range) | Orphans After Quit |
 |---|---|---|---|---|---|---|---|

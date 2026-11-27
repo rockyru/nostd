@@ -22,6 +22,13 @@ pnpm tauri dev    # Full desktop app with live reload
 Run all frontend, Rust, and SBOM checks from the repository root:
 
 ```bash
+pnpm ci:local            # Mirrors every CI step (frontend + Rust + SBOM/license check)
+pnpm test:e2e            # Playwright workbench E2E suite against mocked Tauri IPC
+```
+
+Or run individual checks separately:
+
+```bash
 pnpm typecheck
 pnpm lint
 pnpm test
