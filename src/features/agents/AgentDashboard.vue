@@ -2103,7 +2103,7 @@ function onOpenReviewUrl(url: string): void {
 }
 
 function onOpenReviewFile(file: string, line: number | null): void {
-  workspace.setWorkspaceMode('editor');
+  workspace.setMode('editor');
   void workspace.openFile(file, line ?? undefined);
 }
 

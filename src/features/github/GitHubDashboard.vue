@@ -69,7 +69,7 @@ async function onDiagnoseSend(question: string): Promise<void> {
     const summary = await agents.startDiagnosisSession(p.provider, p.title, p.attachment, question);
     if (summary) {
       diagnosePreview.value = null;
-      workspace.setWorkspaceMode('agents');
+      workspace.setMode('agents');
     }
   } finally {
     diagnoseBusy.value = false;

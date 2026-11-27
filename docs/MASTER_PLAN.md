@@ -694,3 +694,59 @@ Testing: use disposable Linux VM/container where systemd tests are realistic, a 
 - [ ] Open-source build, security reporting, attribution and signed distribution documented.
 
 Revision limitations: no fresh provider/legal research or hands-on tests were performed for the v2 additions; architecture choices, license recommendations, estimates and acceptance targets remain proposed. The linked project licenses and API capabilities must be checked at implementation time. The user confirmed the expanded scope and open-source direction, not a particular license, fork, commercial model or release date.
+
+## 21. Multi-repository workspaces (W-series)
+
+Owner direction (2026-11-27): nostd evolves from `Workspace → Repository → Agent sessions` to `Workspace → Multiple repositories → Independent and coordinated agent sessions`. The Editor/Agents/Ops switcher in the top bar is a **Mode**, not a workspace (`MODE-01`).
+
+### Terminology and model
+
+- **Workspace**: a named, persistent group of repositories (for example "PULSE Engineering": `pulse-api`, `pulse-web`, `pulse-voice`, `pulse-studio`, `pulse-infrastructure`). Stored in SQLite as `workspace_groups` and `workspace_group_repos` so the existing per-folder `workspaces` table (tabs, dirty buffers, bindings) keeps working unchanged.
+- **Repository**: one canonical local folder (today's single-root "workspace" record). It keeps its own Git history, branches, worktrees, environment variables, agent instructions, terminals and deployment configuration.
+- **Active repository**: the repository the Editor is focused on. Switching it never terminates agents, dev servers or terminals of other repositories or workspaces.
+- **Mode**: Editor, Agents or Ops (`⌘1`–`⌘3`).
+
+### Portable configuration
+
+`.nostd/workspace.json` (version 1): `name`, `repositories[]` (`id`, `name`, relative `path`, `role`, `defaultBranch`, `dependsOn[]`), `orchestration` (`strategy`, `scope`). Credentials, tokens and trusted machine-specific absolute paths stay in local storage only and are never written to this file. Importing a file never trusts a path automatically: every repository path is canonicalized and confirmed by the user, and traversal outside the chosen parent is rejected.
+
+### Capability per module
+
+| Module | Multi-repository capability |
+|---|---|
+| Editor | Multi-root file explorer and search |
+| Agents | Repository-scoped or workspace-scoped sessions |
+| Orchestration | Cross-repository task delegation |
+| Code Review | Individual and cross-repository review |
+| Git | Independent branches and worktrees |
+| GitHub | Aggregated PRs, issues and workflow runs |
+| Terminal | Repository-specific working directories |
+| LSP | Language servers per project root |
+| Ops | Multiple environments and server bindings |
+| CI/CD | Dependency-aware deployment sequencing |
+| Resource Manager | CPU and memory usage per repository |
+| Context Engine | Shared and repository-specific context |
+| Settings | Workspace defaults with repository overrides |
+
+### Orchestration (W8/W9)
+
+A workspace orchestrator plans a cross-repository task, delegates one agent per repository (each in its own worktree, W6), runs per-repository validation, then a cross-repository integration and review step, and finally opens coordinated pull requests. It must understand repository dependencies (W7), API contracts, shared types and implementation order. Delegation only uses provider-supported capabilities; every agent keeps the existing approval model (no auto-approve, no silent API fallback), and publishing PRs still needs explicit human approval per repository.
+
+### Roadmap
+
+| Phase | Ticket | Scope | Priority |
+|---|---|---|---|
+| W1 | WS-01 | Persistent workspace registry | P0 |
+| W2 | WS-02 | Multiple repository roots | P0 |
+| W3 | WS-03 | Workspace switcher and session restoration | P0 |
+| W4 | WS-04 | Multi-root explorer, search and Git | P0 |
+| W5 | WS-05 | Repository-scoped agent sessions | P0 |
+| W6 | WS-06 | Per-repository worktree isolation | P0 |
+| W7 | WS-07 | Repository dependency graph | P1 |
+| W8 | WS-08 | Cross-repository orchestration | P1 |
+| W9 | WS-09 | Cross-repository code review | P1 |
+| W10 | WS-10 | Unified Ops and CI/CD dashboard | P1 |
+| W11 | WS-11 | Coordinated releases and deployments | P2 |
+| W12 | WS-12 | Workspace templates and import/export | P2 |
+
+Exit gates: a workspace with at least two real repositories survives restart with its repositories, active repository and per-repository tabs restored; switching workspaces or repositories leaves running agents, terminals and dev servers alive; no backend command accepts a path outside a registered repository root; `.nostd/workspace.json` never contains credentials or absolute paths.

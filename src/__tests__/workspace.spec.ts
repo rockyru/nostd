@@ -324,17 +324,17 @@ describe('workspace store', () => {
     expect(document.documentElement.dataset.theme).toBe('light');
   });
 
-  it('defaults workspaceMode to editor and switches between editor, agents, and ops', () => {
+  it('defaults mode to editor and switches between editor, agents, and ops', () => {
     const store = useWorkspaceStore();
-    expect(store.workspaceMode).toBe('editor');
+    expect(store.mode).toBe('editor');
 
-    store.setWorkspaceMode('agents');
-    expect(store.workspaceMode).toBe('agents');
+    store.setMode('agents');
+    expect(store.mode).toBe('agents');
 
-    store.setWorkspaceMode('ops');
-    expect(store.workspaceMode).toBe('ops');
+    store.setMode('ops');
+    expect(store.mode).toBe('ops');
 
-    store.setWorkspaceMode('editor');
-    expect(store.workspaceMode).toBe('editor');
+    store.setMode('editor');
+    expect(store.mode).toBe('editor');
   });
 });

@@ -63,7 +63,7 @@ export interface EditorTab {
   diffLabel: string | null;
 }
 
-export type WorkspaceMode = 'editor' | 'agents' | 'ops';
+export type AppMode = 'editor' | 'agents' | 'ops';
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
@@ -81,7 +81,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const workspaceId = ref<string | null>(null);
   const recentWorkspaces = ref<WorkspaceRecord[]>([]);
   const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
-  const workspaceMode = ref<WorkspaceMode>('editor');
+  const mode = ref<AppMode>('editor');
 
   const entriesByDir = ref<Record<string, DirEntry[]>>({});
   const expandedDirs = ref<Record<string, boolean>>({});
@@ -220,8 +220,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
-  function setWorkspaceMode(mode: WorkspaceMode): void {
-    workspaceMode.value = mode;
+  function setMode(next: AppMode): void {
+    mode.value = next;
   }
 
   async function pinWorkspace(id: string, pinned: boolean): Promise<void> {
@@ -825,8 +825,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     workspaceId,
     recentWorkspaces,
     settings,
-    workspaceMode,
-    setWorkspaceMode,
+    mode,
+    setMode,
     entriesByDir,
     expandedDirs,
     openTabs,
