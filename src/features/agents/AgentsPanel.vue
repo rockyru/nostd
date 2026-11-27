@@ -58,7 +58,7 @@ function sessionTreeLabel(s: AgentSessionSummary): string {
 function sessionStatus(s: AgentSessionSummary): SessionStatus {
   return resolveSessionStatus({
     state: s.state,
-    promptInFlight: s.id === agents.activeSessionId && agents.loading,
+    promptInFlight: agents.isTurnRunning(s.id),
     hasPendingPermission: agents.pendingPermissions.some((p) => p.sessionId === s.id),
     finishedUnseen: agents.isFinishedUnseen(s.id),
   });

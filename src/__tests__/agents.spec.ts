@@ -394,6 +394,59 @@ describe('agents store', () => {
     expect(store.queuedPrompts.map((q) => q.text)).toEqual(['follow-up']);
   });
 
+  it('shows a turn as running only on its own session, and clears it when the turn ends', async () => {
+    const store = useAgentsStore();
+    const summary = (id: string) => ({
+      id,
+      provider: 'claude-terminal' as const,
+      billingMode: 'subscription' as const,
+      state: 'ready' as const,
+      remoteSessionId: `remote-${id}`,
+      authMethods: ['claude-cli'],
+      agentName: 'Claude Code',
+      agentVersion: null,
+      lastError: null,
+    });
+    vi.mocked(ipcClient.agentStartAcpSession)
+      .mockResolvedValueOnce(summary('sess-a'))
+      .mockResolvedValueOnce(summary('sess-b'));
+    vi.mocked(ipcClient.agentGetSession).mockImplementation(async (id: string) => ({
+      summary: summary(id),
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    }));
+
+    await store.startAcpSession('claude-terminal');
+    await store.startAcpSession('claude-terminal', { focus: false });
+    store.openSession('sess-a');
+    expect(store.loading).toBe(false);
+
+    let finishTurn!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finishTurn = resolve;
+    });
+    vi.mocked(ipcClient.agentSendPrompt).mockImplementationOnce(async () => {
+      await turn;
+      return { sessionId: 'sess-a', state: 'ready', result: { stopReason: 'end_turn' } };
+    });
+    const sending = store.sendPrompt('long task');
+    expect(store.loading).toBe(true);
+    expect(store.isTurnRunning('sess-a')).toBe(true);
+
+    // Viewing another session must not show A's turn as running.
+    store.openSession('sess-b');
+    expect(store.loading).toBe(false);
+    expect(store.isTurnRunning('sess-b')).toBe(false);
+
+    store.openSession('sess-a');
+    expect(store.loading).toBe(true);
+    finishTurn();
+    await sending;
+    expect(store.loading).toBe(false);
+    expect(store.isTurnRunning('sess-a')).toBe(false);
+  });
+
   it('queues follow-up prompts while a turn is processing and drains them in order', async () => {
     const store = useAgentsStore();
     vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce({

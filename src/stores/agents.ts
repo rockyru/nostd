@@ -179,7 +179,18 @@ export const useAgentsStore = defineStore('agents', () => {
 
   const showDashboard = ref(false);
   const splitEditor = ref(false);
-  const loading = ref(false);
+  /** A session is being started or resumed. */
+  const starting = ref(false);
+  /** Sessions with a turn in flight (one entry per session). */
+  const turnSessionIds = ref<string[]>([]);
+  function isTurnRunning(sessionId: string | null | undefined): boolean {
+    return !!sessionId && turnSessionIds.value.includes(sessionId);
+  }
+  /**
+   * True while a session starts, or while the open session has a turn in
+   * flight. Per session: another session's turn never shows as running here.
+   */
+  const loading = computed(() => starting.value || isTurnRunning(activeSessionId.value));
   const error = ref<string | null>(null);
   /** Non-error note about the last session start (e.g. worktree skipped). */
   const notice = ref<string | null>(null);
@@ -487,7 +498,7 @@ export const useAgentsStore = defineStore('agents', () => {
     }
     try {
       clearError();
-      loading.value = true;
+      starting.value = true;
       await initListeners();
       const profileId =
         options.profileId !== undefined
@@ -547,7 +558,7 @@ export const useAgentsStore = defineStore('agents', () => {
       error.value = formatIpcError(err);
       return null;
     } finally {
-      loading.value = false;
+      starting.value = false;
     }
   }
 
@@ -595,7 +606,7 @@ export const useAgentsStore = defineStore('agents', () => {
     }
     try {
       clearError();
-      loading.value = true;
+      starting.value = true;
       await initListeners();
       const resumed = await agentResumeConversation(conversationId);
       let summary = resumed.summary;
@@ -620,7 +631,7 @@ export const useAgentsStore = defineStore('agents', () => {
       error.value = formatIpcError(err);
       return false;
     } finally {
-      loading.value = false;
+      starting.value = false;
     }
   }
 
@@ -809,7 +820,7 @@ export const useAgentsStore = defineStore('agents', () => {
     let nextText: string | null = cleanPrompt;
     let nextAttachments: PromptAttachment[] = attachments;
     let stoppedTurn = false;
-    loading.value = true;
+    turnSessionIds.value = [...turnSessionIds.value.filter((id) => id !== sid), sid];
     promptStartedAt.value = { ...promptStartedAt.value, [sid]: Date.now() };
 
     try {
@@ -886,7 +897,7 @@ export const useAgentsStore = defineStore('agents', () => {
         }
       }
     } finally {
-      loading.value = false;
+      turnSessionIds.value = turnSessionIds.value.filter((id) => id !== sid);
       stoppingSessionIds.value = stoppingSessionIds.value.filter((id) => id !== sid);
       const nextStarts = { ...promptStartedAt.value };
       delete nextStarts[sid];
@@ -919,6 +930,7 @@ export const useAgentsStore = defineStore('agents', () => {
       },
     ];
     promptStartedAt.value = { ...promptStartedAt.value, [sid]: Date.now() };
+    turnSessionIds.value = [...turnSessionIds.value.filter((id) => id !== sid), sid];
     let ok = false;
     try {
       await initListeners();
@@ -927,6 +939,7 @@ export const useAgentsStore = defineStore('agents', () => {
     } catch (err) {
       error.value = formatIpcError(err);
     } finally {
+      turnSessionIds.value = turnSessionIds.value.filter((id) => id !== sid);
       const nextStarts = { ...promptStartedAt.value };
       delete nextStarts[sid];
       promptStartedAt.value = nextStarts;
@@ -1186,6 +1199,7 @@ export const useAgentsStore = defineStore('agents', () => {
     showDashboard,
     splitEditor,
     loading,
+    isTurnRunning,
     error,
     notice,
     attachments,
