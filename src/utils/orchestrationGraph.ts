@@ -38,6 +38,27 @@ function isRunningStatus(status?: string): boolean {
   return RUNNING.has((status ?? '').toLowerCase());
 }
 
+const VALIDATION_RE =
+  /\b(test|tests|vitest|jest|mocha|pytest|playwright|cypress|lint|eslint|clippy|typecheck|tsc|vue-tsc|check|ci:local|fmt|prettier|ruff|mypy|rspec|ctest)\b/;
+
+function stringField(obj: unknown, key: string): string {
+  if (!obj || typeof obj !== 'object') return '';
+  const v = (obj as Record<string, unknown>)[key];
+  return typeof v === 'string' ? v : '';
+}
+
+/** True when a command step looks like it runs tests, lint, typecheck or format checks. */
+export function isValidationCommand(step: ToolStepLike): boolean {
+  const raw = step.raw as Record<string, unknown> | undefined;
+  const parts = [
+    step.title ?? '',
+    stringField(raw, 'command'),
+    stringField(raw?.rawInput, 'command'),
+    stringField(raw?.input, 'command'),
+  ];
+  return VALIDATION_RE.test(parts.join(' ').toLowerCase());
+}
+
 function statusDisplayLabel(status: OrchestrationStageStatus): string {
   switch (status) {
     case 'completed':
@@ -73,7 +94,8 @@ export function computeOrchestrationSnapshot(input: {
   let hasEdit = false;
   let editRunning = false;
   let hasCommand = false;
-  let commandRunning = false;
+  let hasValidation = false;
+  let validationRunning = false;
   let hasAssistant = false;
   let explicitSubagents = 0;
 
@@ -109,7 +131,10 @@ export function computeOrchestrationSnapshot(input: {
       if (running) editRunning = true;
     } else if (cat === 'command') {
       hasCommand = true;
-      if (running) commandRunning = true;
+      if (isValidationCommand(item)) {
+        hasValidation = true;
+        if (running) validationRunning = true;
+      }
     }
   }
 
@@ -134,9 +159,9 @@ export function computeOrchestrationSnapshot(input: {
       implementationStatus = 'running';
     }
 
-    if (commandRunning) {
+    if (validationRunning) {
       validationStatus = 'running';
-    } else if (hasCommand) {
+    } else if (hasValidation) {
       validationStatus = 'completed';
     }
   }
@@ -166,7 +191,8 @@ export function computeOrchestrationSnapshot(input: {
   ];
 
   const completedCount = stages.filter((s) => s.status === 'completed').length;
-  const subagentsCount = explicitSubagents > 0 ? explicitSubagents : orchestrated ? stages.length : 0;
+  // Only report subagents the provider actually dispatched; never infer them from stage count.
+  const subagentsCount = explicitSubagents;
 
   return {
     modeLabel: !orchestrated ? 'Manual mode' : hasAnyTurnActivity ? 'Live workflow' : 'Active policy',
