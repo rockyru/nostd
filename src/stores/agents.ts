@@ -1051,22 +1051,16 @@ export const useAgentsStore = defineStore('agents', () => {
     }
   }
 
-  async function resetForWorkspaceChange(): Promise<void> {
-    detailBatcher.cancel();
-    const ids = sessions.value.map((s) => s.id);
-    activeSessionId.value = null;
-    activeDetail.value = null;
-    lastDetailFingerprint = '';
-    sessions.value = [];
-    userPrompts.value = [];
-    queuedPrompts.value = [];
-    pendingPermissions.value = [];
+  /**
+   * Focus moved to another folder or workspace. Running sessions, their
+   * transcripts, queued prompts and pending approvals are kept: switching
+   * only moves editor focus and never stops agents. Only the per-folder
+   * saved-conversation list and the last error are reset.
+   */
+  function onWorkspaceFocusChange(): void {
     savedConversations.value = [];
-    sessionProfiles.clear();
     clearError();
-    if (ids.length > 0) {
-      await Promise.allSettled(ids.map((id) => agentCloseSession(id)));
-    }
+    notice.value = null;
   }
 
   async function attachDiagnosticLog(
@@ -1236,7 +1230,7 @@ export const useAgentsStore = defineStore('agents', () => {
     openSession,
     closeDashboard,
     startNewChat,
-    resetForWorkspaceChange,
+    onWorkspaceFocusChange,
     savedConversations,
     sessionTitles,
     getSessionTitle,

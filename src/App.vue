@@ -619,7 +619,8 @@ watch(
   () => store.workspace?.canonicalPath,
   async (nextPath, prevPath) => {
     if (prevPath && nextPath !== prevPath) {
-      await agentsStore.resetForWorkspaceChange();
+      // Never stop agents on a switch; they keep running in their own folders.
+      agentsStore.onWorkspaceFocusChange();
     }
     // Reopen the workspace's most recent agent conversation (resumes context)
     // and recall this workspace's sidebar selection for the active mode.
