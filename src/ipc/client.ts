@@ -957,6 +957,13 @@ export async function agentBuildReview(
   return invoke<ReviewRequest>('agent_build_review', { sourceSessionId, workdir, input });
 }
 
+/** Per-file +/- counts of a session's uncommitted changes (read-only). */
+export async function agentReviewDiffstat(
+  sourceSessionId: string,
+): Promise<import('./types').ReviewDiffStat> {
+  return invoke('agent_review_diffstat', { sourceSessionId });
+}
+
 /** Commits reviewed changes; only ever called from the user's "Approve & commit" click. */
 export async function agentReviewCommit(params: {
   sourceSessionId: string | null;

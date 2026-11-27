@@ -178,6 +178,7 @@ pub fn run() {
             commands::agent_build_diagnostic_prompt,
             commands::agent_extract_proposed_fixes,
             commands::agent_build_review,
+            commands::agent_review_diffstat,
             commands::agent_parse_review,
             commands::agent_review_commit,
             commands::agent_review_publish,

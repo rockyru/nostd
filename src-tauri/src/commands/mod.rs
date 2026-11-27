@@ -1932,6 +1932,42 @@ pub async fn agent_build_review(
     .map_err(|e| AppError::AgentError(format!("Review task failed: {e}")))?
 }
 
+/// Per-file +/- counts of a session's uncommitted changes (the same change
+/// set "Review changes" and "Approve & commit" use), for the combined
+/// workspace-task review. Read-only; the session's directory must be a
+/// workspace repository or a registered worktree of one.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewDiffStat {
+    pub branch: Option<String>,
+    pub files: Vec<git::ReviewFileStat>,
+}
+
+#[tauri::command]
+pub async fn agent_review_diffstat(
+    state: State<'_, AppState>,
+    source_session_id: String,
+) -> Result<ReviewDiffStat, AppError> {
+    let roots = agent_repo_roots(&state)?;
+    let dir = PathBuf::from(state.agents.session_workdir(&source_session_id)?);
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = agent_root_for(&roots, &dir)?
+            .ok_or_else(|| AppError::PathEscape(dir.to_string_lossy().to_string()))?;
+        let policy = std::fs::read_to_string(root.join("nostd.yaml"))
+            .ok()
+            .and_then(|c| crate::workspace::project_config::parse_project_config_yaml(&c).ok())
+            .and_then(|cfg| cfg.review_policy);
+        let excludes = merged_excludes(policy.as_ref(), None);
+        let diff = git::git_review_diff(&dir, git::ReviewDiffScope::WorkingTree, &excludes, None)?;
+        Ok(ReviewDiffStat {
+            branch: diff.branch,
+            files: git::diff_file_stats(&diff.diff),
+        })
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Diffstat task failed: {e}")))?
+}
+
 /// Commits the reviewed changes after the user clicks "Approve & commit".
 /// Never called automatically; refuses if the files changed since the review.
 #[tauri::command]
