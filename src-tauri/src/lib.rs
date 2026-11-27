@@ -160,6 +160,7 @@ pub fn run() {
             commands::agent_extract_proposed_fixes,
             commands::agent_build_review,
             commands::agent_parse_review,
+            commands::agent_review_commit,
             commands::runtime_get_budget_snapshot,
             commands::runtime_list_lsp_servers,
             commands::runtime_validate_preview_url,

@@ -26,6 +26,10 @@ const props = defineProps<{
   maxAutoFixRounds: number;
   loopActive: boolean;
   belowThreshold: number;
+  /** Why approval is unavailable; null when the user may approve and commit. */
+  approvalBlocker: string | null;
+  defaultCommitMessage: string;
+  committing: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -36,7 +40,14 @@ const emit = defineEmits<{
   fix: [];
   setAutoFix: [enabled: boolean, rounds: number];
   stopLoop: [chainId: string];
+  approve: [message: string];
 }>();
+
+const commitMessage = ref(props.defaultCommitMessage);
+watch(
+  () => [props.run?.reviewSessionId, props.defaultCommitMessage] as const,
+  ([, msg]) => (commitMessage.value = msg),
+);
 
 const scope = ref<ReviewDiffScope>('workingTree');
 const depth = ref<ReviewDepth>(props.defaultDepth);
@@ -286,6 +297,37 @@ function start(): void {
           }}
         </div>
 
+        <div v-if="run.approval" class="rv-approval done" data-testid="review-approved">
+          <strong>Approved and committed</strong>
+          <span>
+            <code>{{ run.approval.sha.slice(0, 8) }}</code>
+            <template v-if="run.approval.branch"> on {{ run.approval.branch }}</template>
+            · {{ new Date(run.approval.approvedAt).toLocaleString() }}
+          </span>
+          <span class="rv-muted">Push and open a pull request from Ops or your terminal when ready.</span>
+        </div>
+        <div v-else-if="!openFindings.length && !report.parseError" class="rv-approval">
+          <strong>Your approval</strong>
+          <ul class="rv-approval-facts">
+            <li>{{ run.files.length }} file{{ run.files.length === 1 ? '' : 's' }}{{ run.branch ? ` on ${run.branch}` : '' }}</li>
+            <li>Review round {{ run.round }} · {{ run.dismissedIds.length }} dismissed</li>
+            <li>Commits exactly the reviewed changes; any later edit needs a new review.</li>
+          </ul>
+          <label class="rv-field">
+            <span>Commit message</span>
+            <textarea v-model="commitMessage" rows="4" aria-label="Commit message" />
+          </label>
+          <p v-if="approvalBlocker" class="rv-muted">{{ approvalBlocker }}</p>
+          <button
+            type="button"
+            class="rv-btn primary"
+            :disabled="!!approvalBlocker || committing || !commitMessage.trim()"
+            @click="emit('approve', commitMessage)"
+          >
+            {{ committing ? 'Committing…' : 'Approve & commit' }}
+          </button>
+        </div>
+
         <div class="rv-actions">
           <button type="button" class="rv-btn" @click="emit('openSession', run.reviewSessionId)">
             Open review
@@ -317,6 +359,44 @@ function start(): void {
 </template>
 
 <style scoped>
+.rv-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 8px;
+}
+
+.rv-approval.done {
+  gap: 4px;
+}
+
+.rv-approval-facts {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+}
+
+.rv-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.rv-field textarea {
+  resize: vertical;
+  font: inherit;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  padding: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  background: transparent;
+  color: inherit;
+}
+
 .rv {
   display: flex;
   flex-direction: column;

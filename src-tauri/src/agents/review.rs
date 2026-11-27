@@ -130,6 +130,9 @@ pub struct ReviewRequest {
     pub files: Vec<String>,
     pub diff_bytes: usize,
     pub truncated: bool,
+    /// Fingerprint of the full change set (git tree id); an approval to
+    /// commit is only honoured while the tree still matches.
+    pub tree_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -304,6 +307,7 @@ pub fn build_review_request(diff: &ReviewDiff, input: &ReviewRequestInput) -> Re
         files: diff.files.clone(),
         diff_bytes: bounded.len(),
         truncated,
+        tree_id: None,
     }
 }
 

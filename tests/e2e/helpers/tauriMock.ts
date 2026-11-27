@@ -430,7 +430,10 @@ export async function installTauriMock(
               files: ['src/App.vue', 'src/main.ts'],
               diffBytes: 120,
               truncated: false,
+              treeId: 'a'.repeat(40),
             };
+          case 'agent_review_commit':
+            return { sha: 'c0ffee'.padEnd(40, '0'), branch: 'feat/e2e-demo' };
           case 'agent_parse_review': {
             const out = String(args.agentOutput ?? '');
             if (!out.includes('nostd-review')) {

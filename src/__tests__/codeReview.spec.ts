@@ -86,3 +86,18 @@ describe('codeReview', () => {
     expect(atOrAboveSeverity('info', 'bogus')).toBe(true);
   });
 });
+
+describe('buildApprovalCommitMessage', () => {
+  it('summarises rounds, fixed and dismissed findings', async () => {
+    const { buildApprovalCommitMessage } = await import('../utils/codeReview');
+    const f = (id: string) => ({ id, severity: 'high', category: 'quality', title: id, file: null, line: null, detail: '', suggestion: null }) as never;
+    const msg = buildApprovalCommitMessage([
+      { sourceTitle: 'Add queue\nmore', depth: 'standard', round: 1, dismissedIds: [], report: { findings: [f('a'), f('b')] } },
+      { sourceTitle: 'Add queue\nmore', depth: 'standard', round: 2, dismissedIds: ['c'], report: { findings: [f('c')] } },
+    ]);
+    expect(msg).toBe(
+      'Add queue\n\nReviewed by nostd: standard review, 2 rounds.\nFindings addressed in earlier rounds: 2.\nFindings dismissed by the approver: 1.',
+    );
+    expect(buildApprovalCommitMessage([])).toBe('');
+  });
+});

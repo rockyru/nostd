@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import {
   agentBuildReview,
   agentParseReview,
+  agentReviewCommit,
   formatIpcError,
   projectConfigLoad,
 } from '../ipc/client';
@@ -18,6 +19,7 @@ import type {
 import {
   MAX_AUTO_FIX_ROUNDS,
   atOrAboveSeverity,
+  buildApprovalCommitMessage,
   buildFixPrompt,
   clampAutoFixRounds,
   isAutoFixEligible,
@@ -53,6 +55,47 @@ export interface ReviewRun {
   autoFixRounds: number;
   /** Why the loop stopped, once it has. */
   loopEnded: string | null;
+  /** Fingerprint of the reviewed change set; a commit is refused if it changed. */
+  treeId: string | null;
+  /** Set once the user approved and the commit succeeded. */
+  approval: ReviewApproval | null;
+}
+
+export interface ReviewApproval {
+  approvedAt: number;
+  sha: string;
+  branch: string | null;
+  message: string;
+}
+
+const RUNS_KEY = 'nostd.review.runs';
+const MAX_SAVED_RUNS = 40;
+
+function loadSavedRuns(): ReviewRun[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RUNS_KEY) ?? '[]') as ReviewRun[];
+    if (!Array.isArray(parsed)) return [];
+    // A review still running at shutdown can't finish: its session is gone.
+    return parsed.map((r) =>
+      r.status === 'running'
+        ? {
+            ...r,
+            status: 'done' as const,
+            finishedAt: r.finishedAt ?? Date.now(),
+            report: r.report ?? {
+              verdict: 'unknown' as const,
+              summary: '',
+              findings: [],
+              categories: [],
+              parseError: 'The review was interrupted when nostd closed. Run it again.',
+            },
+            loopEnded: r.autoFixRounds > 0 && !r.loopEnded ? 'Interrupted when nostd closed.' : r.loopEnded,
+          }
+        : { ...r, treeId: r.treeId ?? null, approval: r.approval ?? null },
+    );
+  } catch {
+    return [];
+  }
 }
 
 const AUTO_FIX_KEY = 'nostd.review.autoFixApi';
@@ -66,8 +109,14 @@ const AUTO_FIX_ROUNDS_KEY = 'nostd.review.autoFixRounds';
  */
 export const useReviewStore = defineStore('review', () => {
   const agents = useAgentsStore();
-  const runs = ref<ReviewRun[]>([]);
+  const runs = ref<ReviewRun[]>(loadSavedRuns());
+  watch(
+    runs,
+    (v) => localStorage.setItem(RUNS_KEY, JSON.stringify(v.slice(-MAX_SAVED_RUNS))),
+    { deep: false },
+  );
   const starting = ref(false);
+  const committing = ref(false);
   const error = ref<string | null>(null);
   const stoppedChains = ref<string[]>([]);
 
@@ -196,6 +245,8 @@ export const useReviewStore = defineStore('review', () => {
         round,
         autoFixRounds: loopRounds,
         loopEnded: null,
+        treeId: request.treeId ?? null,
+        approval: null,
       };
       runs.value = [...runs.value, run];
       void agents.sendPrompt(request.prompt);
@@ -273,6 +324,64 @@ export const useReviewStore = defineStore('review', () => {
     });
   }
 
+  /** Reviews of one chain, oldest first. */
+  function chainRuns(chainId: string): ReviewRun[] {
+    return runs.value.filter((r) => r.chainId === chainId).sort((a, b) => a.round - b.round);
+  }
+
+  /** Why "Approve & commit" is unavailable for `run`, or null when it is allowed. */
+  function approvalBlocker(run: ReviewRun | null): string | null {
+    if (!run) return 'No review yet.';
+    if (run.approval) return 'Already committed.';
+    if (run.status !== 'done' || !run.report) return 'The review is still running.';
+    if (run.report.parseError) return 'The review result could not be read. Run it again.';
+    if (latestFor(run.sourceSessionId) !== run) return 'A newer review exists.';
+    if (isLoopActive(run)) return 'The auto-fix loop is still running.';
+    if (openFindings(run).length) return 'Fix or dismiss the open findings first.';
+    if (!run.treeId) return 'This review has no change-set fingerprint. Run it again.';
+    if (!agents.sessions.some((s) => s.id === run.sourceSessionId)) {
+      return 'Open the session that made these changes to commit them.';
+    }
+    return null;
+  }
+
+  function defaultCommitMessage(run: ReviewRun | null): string {
+    return run ? buildApprovalCommitMessage(chainRuns(run.chainId)) : '';
+  }
+
+  /**
+   * The human approval gate: commits only on the user's click, only the exact
+   * change set that was reviewed (the backend checks the tree fingerprint).
+   */
+  async function approveAndCommit(reviewSessionId: string, message: string): Promise<boolean> {
+    const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
+    const blocker = approvalBlocker(run ?? null);
+    if (!run || blocker) {
+      error.value = blocker;
+      return false;
+    }
+    if (committing.value) return false;
+    committing.value = true;
+    error.value = null;
+    try {
+      const res = await agentReviewCommit({
+        sourceSessionId: run.sourceSessionId,
+        scope: run.scope,
+        approvedTree: run.treeId as string,
+        message,
+      });
+      patch(reviewSessionId, {
+        approval: { approvedAt: Date.now(), sha: res.sha, branch: res.branch, message: message.trim() },
+      });
+      return true;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return false;
+    } finally {
+      committing.value = false;
+    }
+  }
+
   function stopLoop(chainId: string): void {
     if (!stoppedChains.value.includes(chainId)) stoppedChains.value = [...stoppedChains.value, chainId];
     runs.value = runs.value.map((r) =>
@@ -314,6 +423,7 @@ export const useReviewStore = defineStore('review', () => {
   return {
     runs,
     starting,
+    committing,
     error,
     runningCount,
     autoFixApi,
@@ -328,6 +438,10 @@ export const useReviewStore = defineStore('review', () => {
     startReview,
     completeReview,
     stopLoop,
+    chainRuns,
+    approvalBlocker,
+    defaultCommitMessage,
+    approveAndCommit,
     dismiss,
     fixFindings,
     clearError,

@@ -824,6 +824,16 @@ export async function agentBuildReview(
   return invoke<ReviewRequest>('agent_build_review', { sourceSessionId, input });
 }
 
+/** Commits reviewed changes; only ever called from the user's "Approve & commit" click. */
+export async function agentReviewCommit(params: {
+  sourceSessionId: string | null;
+  scope: import('./types').ReviewDiffScope;
+  approvedTree: string;
+  message: string;
+}): Promise<import('./types').ReviewCommitResult> {
+  return invoke('agent_review_commit', params);
+}
+
 export async function agentParseReview(agentOutput: string): Promise<ReviewReport> {
   return invoke<ReviewReport>('agent_parse_review', { agentOutput });
 }
