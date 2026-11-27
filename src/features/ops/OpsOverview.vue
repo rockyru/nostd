@@ -85,7 +85,7 @@ function healthLabel(h: string): string {
       <div class="tile">
         <div class="tile-head">
           <span>Active agents</span>
-          <OpsIcon name="sparkle" />
+          <OpsIcon name="bot" />
         </div>
         <div class="tile-value">{{ activeAgents.length }}</div>
         <div class="tile-sub">

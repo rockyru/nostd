@@ -92,9 +92,10 @@ withDefaults(
     <template v-else-if="name === 'external'">
       <path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
     </template>
-    <template v-else-if="name === 'sparkle'">
-      <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" />
-      <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" />
+    <template v-else-if="name === 'bot'">
+      <path d="M12 4v3M9.5 4h5" />
+      <rect x="4" y="7" width="16" height="12" rx="3" />
+      <path d="M2 12v3M22 12v3M9 12v1.5M15 12v1.5M9.5 16h5" />
     </template>
     <template v-else-if="name === 'chevron'">
       <path d="m9 6 6 6-6 6" />

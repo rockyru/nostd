@@ -69,7 +69,7 @@ function choose(id: AgentProviderId): void {
       :title="providers.length === 0 ? 'Install Claude Code or Antigravity to use agents' : undefined"
       @click="onClick"
     >
-      <OpsIcon name="sparkle" :size="13" />
+      <OpsIcon name="bot" :size="13" />
       <span>{{ props.busy ? 'Starting…' : props.label }}</span>
     </button>
     <div v-if="open" class="menu" role="menu">
