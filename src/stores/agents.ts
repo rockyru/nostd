@@ -453,7 +453,7 @@ export const useAgentsStore = defineStore('agents', () => {
 
   async function startAcpSession(
     provider: AgentProviderId,
-    options: { workdir?: string | null } = {},
+    options: { workdir?: string | null; forceAsk?: boolean } = {},
   ): Promise<AgentSessionSummary | null> {
     const desc = providers.value.find((p) => p.provider === provider);
     if (desc && !desc.enabled) {
@@ -471,7 +471,7 @@ export const useAgentsStore = defineStore('agents', () => {
         options.workdir ? false : isolateNewSessions.value,
         options.workdir ?? null,
       );
-      if (approvalMode.value === 'auto') {
+      if (approvalMode.value === 'auto' && !options.forceAsk) {
         try {
           summary = await agentSetApprovalMode(summary.id, 'auto');
         } catch {

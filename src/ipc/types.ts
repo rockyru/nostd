@@ -808,3 +808,57 @@ export interface ExtensionRecord {
   validationError: string | null;
   enabled: boolean;
 }
+
+// --- Code review (user-triggered, read-only) ---
+
+export type ReviewDiffScope = 'workingTree' | 'staged';
+export type ReviewDepth = 'light' | 'standard' | 'focused' | 'deep';
+export type ReviewSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+export type ReviewCategory =
+  | 'requirements'
+  | 'quality'
+  | 'security'
+  | 'performance'
+  | 'maintainability'
+  | 'tests';
+
+export interface ReviewRequestInput {
+  scope: ReviewDiffScope;
+  depth: ReviewDepth;
+  requirements?: string | null;
+  validationSummary?: string | null;
+  excludes?: string[] | null;
+}
+
+export interface ReviewRequest {
+  prompt: string;
+  branch: string | null;
+  files: string[];
+  diffBytes: number;
+  truncated: boolean;
+}
+
+export interface ReviewFinding {
+  id: string;
+  severity: ReviewSeverity;
+  category: ReviewCategory;
+  title: string;
+  file: string | null;
+  line: number | null;
+  detail: string;
+  suggestion: string | null;
+}
+
+export interface ReviewCategorySummary {
+  category: ReviewCategory;
+  status: 'passed' | 'findings' | 'notChecked';
+  count: number;
+}
+
+export interface ReviewReport {
+  verdict: 'approve' | 'changesRequested' | 'unknown';
+  summary: string;
+  findings: ReviewFinding[];
+  categories: ReviewCategorySummary[];
+  parseError: string | null;
+}

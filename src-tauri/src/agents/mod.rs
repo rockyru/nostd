@@ -9,5 +9,6 @@ pub mod prompt_input;
 pub mod protocol;
 pub mod providers;
 pub mod redaction;
+pub mod review;
 pub mod secrets;
 pub mod workflow;

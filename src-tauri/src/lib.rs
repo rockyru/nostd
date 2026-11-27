@@ -158,6 +158,8 @@ pub fn run() {
             commands::agent_sanitize_attachment,
             commands::agent_build_diagnostic_prompt,
             commands::agent_extract_proposed_fixes,
+            commands::agent_build_review,
+            commands::agent_parse_review,
             commands::runtime_get_budget_snapshot,
             commands::runtime_list_lsp_servers,
             commands::runtime_validate_preview_url,

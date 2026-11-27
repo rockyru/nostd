@@ -35,6 +35,16 @@ import AgentComposer, {
 } from './AgentComposer.vue';
 import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
 import AgentOrchestrationView from './AgentOrchestrationView.vue';
+import CodeReviewPanel from './CodeReviewPanel.vue';
+import { useReviewStore } from '../../stores/review';
+import {
+  formatSeveritySummary,
+  lastTurnAssistantText,
+  originalRequirements,
+  reviewDepthForWorkflow,
+  validationSummary,
+} from '../../utils/codeReview';
+import type { ReviewDepth, ReviewDiffScope } from '../../ipc/types';
 import ToolDiffView from './ToolDiffView.vue';
 import AttachmentViewer from './AttachmentViewer.vue';
 import QuestionCard from './QuestionCard.vue';
@@ -108,6 +118,7 @@ interface ChatTimelineItem {
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
+const review = useReviewStore();
 
 /** Emitted by the backend when a restored agent could not reopen its context. */
 const CONTEXT_RESET_METHOD = 'nostd/context-reset';
@@ -121,7 +132,7 @@ function eventsInCurrentContext(events: AgentEvent[]): AgentEvent[] {
   return events;
 }
 const showInspector = ref(true);
-const inspectorTab = ref<'context' | 'orchestration' | 'terminal'>('context');
+const inspectorTab = ref<'context' | 'orchestration' | 'review' | 'terminal'>('context');
 const ORCH_PIN_KEY = 'nostd.agents.orchestrationPinned';
 const orchestrationPinned = ref(localStorage.getItem(ORCH_PIN_KEY) === '1');
 watch(orchestrationPinned, (v) => localStorage.setItem(ORCH_PIN_KEY, v ? '1' : '0'));
@@ -2009,6 +2020,62 @@ const orchestrationSnapshot = computed(() => {
 const orchestrationActivityLabel = computed(() =>
   formatActivitySummary(orchestrationSnapshot.value.activity),
 );
+// --- Code review (user-triggered, read-only) ---
+const reviewRun = computed(() => review.latestFor(agents.activeSessionId));
+const reviewOpenFindings = computed(() => review.openFindings(reviewRun.value));
+const reviewDefaultDepth = computed<ReviewDepth>(() => reviewDepthForWorkflow(workflowConfig.value));
+const viewingReviewSession = computed(() => review.isReviewSession(agents.activeSessionId));
+const canStartReview = computed(
+  () => !!agents.activeSession && !viewingReviewSession.value && !agents.loading,
+);
+const reviewBanner = computed(() => {
+  const run = reviewRun.value;
+  if (!run || run.status !== 'done' || !run.report || run.report.parseError) return null;
+  if (run.sourceSessionId !== agents.activeSessionId) return null;
+  const open = reviewOpenFindings.value;
+  return open.length
+    ? `Changes requested · ${formatSeveritySummary(open)}`
+    : 'Approved by reviewer';
+});
+
+async function onStartReview(scope: ReviewDiffScope, depth: ReviewDepth): Promise<void> {
+  const session = agents.activeSession;
+  if (!session || viewingReviewSession.value) return;
+  const items = chatTimeline.value;
+  const run = await review.startReview({
+    sourceSessionId: session.id,
+    provider: session.provider,
+    depth,
+    scope,
+    requirements: originalRequirements(items),
+    validationSummary: validationSummary(items),
+    sourceTitle: agents.getSessionTitle(session.id) ?? providerShortLabel(session.provider),
+  });
+  if (run) inspectorTab.value = 'review';
+}
+
+function onOpenReviewFile(file: string, line: number | null): void {
+  workspace.setWorkspaceMode('editor');
+  void workspace.openFile(file, line ?? undefined);
+}
+
+function onFixReviewFindings(): void {
+  const run = reviewRun.value;
+  if (run) void review.fixFindings(run.reviewSessionId);
+}
+
+// Collect the reviewer's report once its turn has finished.
+watch(
+  [() => agents.activeSessionId, () => agents.loading, () => chatTimeline.value],
+  ([sid, loading, items]) => {
+    if (!sid || loading) return;
+    const run = review.latestFor(sid);
+    if (!run || run.reviewSessionId !== sid || run.status !== 'running') return;
+    if (!items.some((it) => it.kind === 'user')) return;
+    void review.completeReview(sid, lastTurnAssistantText(items));
+  },
+);
+
 const orchestrationRunning = computed(
   () => agents.loading && orchestrationSnapshot.value.activity.running > 0,
 );
@@ -2879,6 +2946,18 @@ const orchestrationRunning = computed(
             </div>
           </div>
 
+          <button
+            v-if="reviewBanner"
+            type="button"
+            class="review-banner"
+            :class="{ ok: !reviewOpenFindings.length }"
+            @click="inspectorTab = 'review'; showInspector = true"
+          >
+            <span class="review-banner-label">Code review</span>
+            <span>{{ reviewBanner }}</span>
+            <span class="review-banner-view">View</span>
+          </button>
+
           <AgentComposer
             ref="composerRef"
             :can-send-prompt="canSendPrompt"
@@ -2979,6 +3058,18 @@ const orchestrationRunning = computed(
               class="insp-tab-dot"
               aria-label="Orchestration running"
             />
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="inspectorTab === 'review'"
+            class="insp-tab"
+            :class="{ active: inspectorTab === 'review' }"
+            @click="inspectorTab = 'review'"
+          >
+            Review
+            <span v-if="reviewRun?.status === 'running'" class="insp-tab-dot" aria-label="Review running" />
+            <span v-else-if="reviewOpenFindings.length" class="insp-tab-count">{{ reviewOpenFindings.length }}</span>
           </button>
           <button
             type="button"
@@ -3303,6 +3394,25 @@ const orchestrationRunning = computed(
             Active strategy: <strong>{{ orchestrationSnapshot.strategyLabel }}</strong>. Same-provider
             execution keeps subagents, reasoning effort, and context compaction within your chosen provider.
           </p>
+        </div>
+
+        <div v-show="inspectorTab === 'review'" class="insp-scroll">
+          <CodeReviewPanel
+            :run="reviewRun"
+            :open-findings="reviewOpenFindings"
+            :default-depth="reviewDefaultDepth"
+            :strategy-label="orchestrationSnapshot.strategyLabel"
+            :provider-label="orchestrationSnapshot.orchestratorTitle"
+            :can-start="canStartReview"
+            :starting="review.starting"
+            :error="review.error"
+            :reviewer-busy="agents.loading && viewingReviewSession"
+            @start="onStartReview"
+            @open-session="agents.openSession"
+            @open-file="onOpenReviewFile"
+            @dismiss="(ids) => reviewRun && review.dismiss(reviewRun.reviewSessionId, ids)"
+            @fix="onFixReviewFindings"
+          />
         </div>
 
         <div v-show="inspectorTab === 'terminal'" class="insp-term-pane">
@@ -5341,7 +5451,7 @@ const orchestrationRunning = computed(
 .insp-tabs {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   padding: 0 14px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
@@ -5370,6 +5480,7 @@ const orchestrationRunning = computed(
 
 .insp-tab {
   position: relative;
+  white-space: nowrap;
 }
 
 .insp-tab-dot {
@@ -5380,6 +5491,42 @@ const orchestrationRunning = computed(
   height: 6px;
   border-radius: 50%;
   background: var(--status-running);
+}
+
+.insp-tab-count {
+  margin-left: 4px;
+  font-size: 10.5px;
+  color: var(--status-awaiting);
+  font-variant-numeric: tabular-nums;
+}
+
+.review-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 11.5px;
+  color: var(--status-awaiting);
+  cursor: pointer;
+  text-align: left;
+}
+
+.review-banner.ok {
+  color: var(--status-completed);
+}
+
+.review-banner-label {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.review-banner-view {
+  margin-left: auto;
+  color: var(--text-muted);
 }
 
 .insp-orch-strip {

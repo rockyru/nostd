@@ -88,4 +88,40 @@ test.describe('agents workspace and provider picker', () => {
 
     tracker.assertClean();
   });
+
+  test('runs a user-triggered read-only code review and sends fixes on request', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+
+    const composer = page.getByPlaceholder('Ask anything about this project...');
+    await composer.fill('add a bounded queue');
+    await page.getByRole('button', { name: '↑' }).click();
+    await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
+
+    await page.getByRole('tab', { name: 'Review' }).click();
+    const panel = page.getByRole('region', { name: 'Code review' });
+    await expect(panel).toContainText('Independent code review');
+    await expect(panel.getByLabel('Review depth')).toHaveValue('standard');
+    await panel.getByRole('button', { name: 'Review changes' }).click();
+
+    // Reviewer runs in its own session; its report is collected when the turn ends.
+    await expect(panel).toContainText('Code review completed');
+    await expect(panel).toContainText('Unbounded agent event queue');
+    await expect(panel).toContainText('Changes requested');
+    await expect(page.getByRole('tab', { name: /Review/ })).toContainText('2');
+
+    await panel.getByRole('button', { name: /Unused configuration constant/ }).click();
+    await panel.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    await expect(panel).not.toContainText('Unused configuration constant');
+
+    // Fixes go back to the implementation session only on click.
+    await panel.getByRole('button', { name: 'Fix findings' }).click();
+    await expect(page.locator('.user-bubble').last()).toContainText('Unbounded agent event queue');
+    await expect(page.locator('.user-bubble').last()).not.toContainText('Unused configuration constant');
+    await expect(page.locator('.review-banner')).toContainText('1 high');
+
+    tracker.assertClean();
+  });
 });

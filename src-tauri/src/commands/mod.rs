@@ -18,6 +18,10 @@ use crate::agents::providers::{
     list_provider_descriptors, resolve_provider_binary, ProviderDescriptor,
 };
 use crate::agents::redaction::{redact_json_strings, redact_secrets};
+use crate::agents::review::{
+    build_review_request, parse_review_report, ReviewReport, ReviewRequest, ReviewRequestInput,
+    DEFAULT_REVIEW_EXCLUDES,
+};
 use crate::agents::secrets::{
     delete_provider_api_key, list_provider_key_statuses, save_ollama_endpoint,
     set_provider_api_key, ProviderKeyStatus,
@@ -1571,6 +1575,44 @@ pub fn agent_build_diagnostic_prompt(
 #[tauri::command]
 pub fn agent_extract_proposed_fixes(agent_output: String) -> ProposedFixPlan {
     parse_proposed_fixes(&agent_output)
+}
+
+/// Builds a read-only review prompt for the changes in a session's working
+/// directory (its isolated worktree, if any) or the workspace root.
+#[tauri::command]
+pub async fn agent_build_review(
+    state: State<'_, AppState>,
+    source_session_id: Option<String>,
+    input: ReviewRequestInput,
+) -> Result<ReviewRequest, AppError> {
+    let root = state.workspace.current_root()?;
+    let dir = match source_session_id.as_deref() {
+        Some(id) => PathBuf::from(state.agents.session_workdir(id)?),
+        None => root.clone(),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if dir != root && git::registered_linked_worktree(&root, &dir)?.is_none() {
+            return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
+        }
+        let excludes: Vec<String> = input.excludes.clone().unwrap_or_else(|| {
+            DEFAULT_REVIEW_EXCLUDES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        });
+        let diff = git::git_review_diff(&dir, input.scope, &excludes)?;
+        if diff.files.is_empty() {
+            return Err(AppError::GitError("There are no changes to review.".into()));
+        }
+        Ok(build_review_request(&diff, &input))
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Review task failed: {e}")))?
+}
+
+#[tauri::command]
+pub fn agent_parse_review(agent_output: String) -> ReviewReport {
+    parse_review_report(&agent_output)
 }
 
 #[tauri::command]
