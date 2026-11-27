@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeChip } from '../utils/gitStatus';
+import { changeChip, worktreeRemovalBlocker } from '../utils/gitStatus';
 
 const entry = (indexStatus: string, worktreeStatus: string, untracked = false) => ({
   indexStatus,
@@ -26,5 +26,16 @@ describe('changeChip', () => {
 
   it('keeps the raw code in the tooltip', () => {
     expect(changeChip(entry(' ', 'M')).title).toBe('Modified (·M)');
+  });
+});
+
+describe('worktreeRemovalBlocker', () => {
+  const wt = { isMain: false, isAgent: true, inUse: false, isDirty: false };
+  it('allows only clean, unused agent worktrees', () => {
+    expect(worktreeRemovalBlocker(wt)).toBeNull();
+    expect(worktreeRemovalBlocker({ ...wt, isMain: true })).toMatch(/main/);
+    expect(worktreeRemovalBlocker({ ...wt, isAgent: false })).toMatch(/agent worktrees/);
+    expect(worktreeRemovalBlocker({ ...wt, inUse: true })).toMatch(/running agent/);
+    expect(worktreeRemovalBlocker({ ...wt, isDirty: true })).toMatch(/uncommitted/);
   });
 });

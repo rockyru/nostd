@@ -28,3 +28,17 @@ export function changeChip(entry: { indexStatus: string; worktreeStatus: string;
   const letter = kind === 'untracked' ? 'U' : kind === 'conflict' ? '!' : kind[0].toUpperCase();
   return { kind, letter, title: `${CHANGE_LABEL[kind]} (${raw.replace(/ /g, '·')})` };
 }
+
+/** Why an agent worktree cannot be removed, or `null` when it can. */
+export function worktreeRemovalBlocker(wt: {
+  isMain: boolean;
+  isAgent: boolean;
+  inUse: boolean;
+  isDirty: boolean;
+}): string | null {
+  if (wt.isMain) return 'The main checkout cannot be removed';
+  if (!wt.isAgent) return 'Only agent worktrees can be removed here';
+  if (wt.inUse) return 'In use by a running agent session';
+  if (wt.isDirty) return 'Has uncommitted changes';
+  return null;
+}

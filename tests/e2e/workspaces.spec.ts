@@ -96,6 +96,19 @@ test.describe('multi-repository workspaces', () => {
     await expect(repoList).toContainText('pulse-api');
     await expect(repoList).toContainText('develop · 2 changes');
 
+    // Each repository lists its own agent worktrees; only clean, unused ones can go.
+    const wts = repoList.getByTestId('repo-worktree');
+    await expect(wts).toHaveCount(2);
+    const dirtyWt = wts.filter({ hasText: 'nostd/agent-bbbb2222' });
+    await expect(dirtyWt).toContainText('dirty');
+    await expect(dirtyWt.getByTestId('repo-worktree-remove')).toBeDisabled();
+    const cleanWt = wts.filter({ hasText: 'nostd/agent-aaaa1111' });
+    await expect(cleanWt).toContainText('clean');
+    await cleanWt.getByTestId('repo-worktree-remove').click();
+    await page.locator('.confirm-dialog').getByRole('button', { name: 'Remove' }).click();
+    await expect(wts).toHaveCount(1);
+    await expect(wts).toContainText('nostd/agent-bbbb2222');
+
     expect(tracker.errors).toEqual([]);
   });
 

@@ -349,6 +349,35 @@ pub fn repo_git_status(
     git::git_status(&root)
 }
 
+/// Root of a workspace repository, or the focused folder when `None`.
+fn repo_or_focused_root(state: &AppState, workspace_id: Option<&str>) -> Result<PathBuf, AppError> {
+    match workspace_id {
+        Some(id) => grouped_repo_root(state, id),
+        None => state.workspace.current_root(),
+    }
+}
+
+/// Worktrees of one repository (W6), with agent ownership and live use.
+#[tauri::command]
+pub fn repo_worktrees(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<git::RepoWorktreeInfo>, AppError> {
+    let root = repo_or_focused_root(&state, workspace_id.as_deref())?;
+    git::repo_worktrees(&root, &state.agents.active_workdirs())
+}
+
+/// Removes a clean, unused agent worktree of one repository; never forces.
+#[tauri::command]
+pub fn repo_worktree_remove(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+    worktree_path: String,
+) -> Result<(), AppError> {
+    let root = repo_or_focused_root(&state, workspace_id.as_deref())?;
+    git::remove_agent_worktree(&root, &worktree_path, &state.agents.active_workdirs())
+}
+
 #[tauri::command]
 pub fn load_workspace_session(
     state: State<'_, AppState>,

@@ -40,6 +40,7 @@ import type {
   GitHubWorkflowRun,
   GitStatusSummary,
   GitWorktreeInfo,
+  RepoWorktreeInfo,
   HostVerificationResult,
   InfraActionOutcome,
   InfraActionRequest,
@@ -191,6 +192,19 @@ export async function repoSearch(
 
 export async function repoGitStatus(workspaceId: string): Promise<GitStatusSummary> {
   return invoke<GitStatusSummary>('repo_git_status', { workspaceId });
+}
+
+/** Worktrees of a workspace repository (`null` = the focused folder). */
+export async function repoWorktrees(workspaceId: string | null): Promise<RepoWorktreeInfo[]> {
+  return invoke<RepoWorktreeInfo[]>('repo_worktrees', { workspaceId });
+}
+
+/** Removes a clean, unused agent worktree; the backend refuses anything else. */
+export async function repoWorktreeRemove(
+  workspaceId: string | null,
+  worktreePath: string,
+): Promise<void> {
+  return invoke<void>('repo_worktree_remove', { workspaceId, worktreePath });
 }
 
 export async function loadWorkspaceSession(

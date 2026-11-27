@@ -268,6 +268,18 @@ export interface GitFileDiff {
   isDeleted: boolean;
 }
 
+/** A worktree of one workspace repository (W6). */
+export interface RepoWorktreeInfo {
+  path: string;
+  branch: string | null;
+  isMain: boolean;
+  /** Created by nostd for an agent session (`<repo>-wt-*`). */
+  isAgent: boolean;
+  /** A live agent session runs in it. */
+  inUse: boolean;
+  isDirty: boolean;
+}
+
 export interface GitWorktreeInfo {
   path: string;
   headSha: string | null;
