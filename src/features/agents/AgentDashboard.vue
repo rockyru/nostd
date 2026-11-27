@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import RepoScopePicker from '../../components/RepoScopePicker.vue';
 import NostdLogo from '../../components/NostdLogo.vue';
 import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
 import ProviderIcon from '../../components/ProviderIcon.vue';
@@ -2361,6 +2362,7 @@ const orchestrationRunning = computed(
                 />
                 <span>Start new session in an isolated Git worktree</span>
               </label>
+              <RepoScopePicker class="welcome-repo-scope" />
             </div>
 
             <div

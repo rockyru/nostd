@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useWorkspaceStore } from '../stores/workspace';
 import { useAgentsStore } from '../stores/agents';
 import type { AgentSessionState, WorkspaceGroup } from '../ipc/types';
+import { repoForPath } from '../utils/repoScope';
 
 const emit = defineEmits<{ (e: 'switched'): void }>();
 
@@ -27,17 +28,11 @@ const ACTIVE_STATES: AgentSessionState[] = [
   'awaiting-approval',
 ];
 
-function underPath(dir: string | undefined, root: string): boolean {
-  if (!dir) return false;
-  return dir === root || dir.startsWith(`${root}/`);
-}
-
 /** Live agent sessions whose working directory belongs to one of the workspace's repositories. */
 function activeAgentCount(g: WorkspaceGroup): number {
   return agents.sessions.filter(
     (s) =>
-      ACTIVE_STATES.includes(s.state) &&
-      g.repos.some((r) => underPath(s.workdir, r.canonicalPath)),
+      ACTIVE_STATES.includes(s.state) && repoForPath(g.repos, s.workdir) !== null,
   ).length;
 }
 

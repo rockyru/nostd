@@ -85,11 +85,11 @@ describe('session navigation and status tracking', () => {
     store.setIsolateNewSessions(true);
     expect(localStorage.getItem('nostd:isolateAgentSessions:v1')).toBe('1');
     await store.startAcpSession('claude-terminal');
-    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, true, null);
+    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, true, null, null);
 
     store.setIsolateNewSessions(false);
     await store.startAcpSession('claude-terminal');
-    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, false, null);
+    expect(ipcClient.agentStartAcpSession).toHaveBeenLastCalledWith('claude-terminal', null, false, null, null);
   });
 
   it('starts task sessions inside a given worktree, named and pinned, without isolating again', async () => {
@@ -109,6 +109,7 @@ describe('session navigation and status tracking', () => {
       null,
       false,
       '/repo-wt-nostd-pr-7',
+      null,
     );
     expect(store.getSessionTitle('pr-review')).toBe('Review PR #7');
     expect(store.isSessionPinned('pr-review')).toBe(true);

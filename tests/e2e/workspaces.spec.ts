@@ -114,4 +114,46 @@ test.describe('multi-repository workspaces', () => {
     await page.getByRole('menuitem', { name: 'File' }).click();
     await expect(page.locator('.new-file-input')).toHaveAttribute('placeholder', 'e.g. src/notes.md');
   });
+
+  test('starts an agent session in another repository of the workspace and tags it', async ({
+    page,
+  }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    // Workspace with demo-repo (focused) and pulse-api.
+    await page.evaluate(() => {
+      (window as unknown as { __nextPickedFolder: string }).__nextPickedFolder = '/tmp/pulse-api';
+    });
+    const trigger = page.getByTestId('workspace-switcher');
+    const panel = page.getByTestId('workspace-panel');
+    await trigger.click();
+    await panel.getByTestId('add-repository').click();
+    await trigger.click();
+    await panel.getByTestId('repository-row').filter({ hasText: 'demo-repo' }).getByRole('menuitem').click();
+
+    await expect(page.getByTestId('explorer-repo-root')).toHaveCount(2);
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    const sidebar = page.locator('aside', { has: page.getByRole('button', { name: '+ New agent session' }) });
+    const scope = sidebar.getByTestId('agent-repo-scope');
+    await expect(scope.locator('option')).toHaveText(['demo-repo (focused)', 'pulse-api']);
+    await scope.selectOption({ label: 'pulse-api' });
+    await sidebar.getByRole('button', { name: '+ New agent session' }).click();
+    const composer = page.getByPlaceholder('Ask anything about this project...');
+    await composer.fill('add a login endpoint');
+    await page.getByRole('button', { name: '↑' }).click();
+
+    // The backend is asked for that repository, and the session is tagged with it.
+    await expect(sidebar.getByTestId('session-repo-tag').first()).toHaveText('pulse-api');
+    const startArgs = await page.evaluate(() => {
+      const calls = (
+        window as unknown as { __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }> } }
+      ).__NOSTD_E2E__.invokedCommands.filter((c) => c.cmd === 'agent_start_acp_session');
+      return calls[calls.length - 1]?.args;
+    });
+    expect(startArgs?.repoId).toBe('w-/tmp/pulse-api');
+
+    expect(tracker.errors).toEqual([]);
+  });
 });

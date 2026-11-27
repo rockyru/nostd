@@ -4,11 +4,20 @@ import type { AgentSessionSummary, ProviderDescriptor } from '../../ipc/types';
 import { resolveSessionStatus, type SessionStatus } from '../../utils/sessionStatus';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
+import RepoScopePicker from '../../components/RepoScopePicker.vue';
+import { repoForPath } from '../../utils/repoScope';
 import { isChatProvider, providerShortLabel } from './providerInstall';
 import ProviderIcon from '../../components/ProviderIcon.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
+
+/** Repository tag for sessions, shown when the workspace has several repositories. */
+function sessionRepoName(workdir: string | undefined): string | null {
+  const repos = workspace.activeGroup?.repos ?? [];
+  if (repos.length < 2) return null;
+  return repoForPath(repos, workdir)?.name ?? null;
+}
 
 onMounted(() => {
   if (agents.providers.length === 0) {
@@ -129,6 +138,14 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
             <ProviderIcon :provider="s.provider" :size="14" class="session-provider-icon" />
             <span class="session-title" :title="displaySessionTitle(s.id, s.provider, idx)">
               {{ displaySessionTitle(s.id, s.provider, idx) }}
+            </span>
+            <span
+              v-if="sessionRepoName(s.workdir)"
+              class="session-repo-tag"
+              :title="s.workdir"
+              data-testid="session-repo-tag"
+            >
+              {{ sessionRepoName(s.workdir) }}
             </span>
             <span class="session-row-end">
               <span
@@ -260,6 +277,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
         />
         <span>Start new sessions in their own Git worktree</span>
       </label>
+      <RepoScopePicker class="new-session-repo-scope" />
 
       <details class="providers-drawer">
         <summary class="providers-summary">
@@ -418,6 +436,23 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.session-repo-tag {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+
+.new-session-repo-scope {
+  margin: 4px 0 2px;
 }
 
 .session-row-end {
