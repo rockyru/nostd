@@ -323,4 +323,18 @@ describe('workspace store', () => {
     expect(store.settings.theme).toBe('light');
     expect(document.documentElement.dataset.theme).toBe('light');
   });
+
+  it('defaults workspaceMode to editor and switches between editor, agents, and ops', () => {
+    const store = useWorkspaceStore();
+    expect(store.workspaceMode).toBe('editor');
+
+    store.setWorkspaceMode('agents');
+    expect(store.workspaceMode).toBe('agents');
+
+    store.setWorkspaceMode('ops');
+    expect(store.workspaceMode).toBe('ops');
+
+    store.setWorkspaceMode('editor');
+    expect(store.workspaceMode).toBe('editor');
+  });
 });

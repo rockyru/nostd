@@ -20,13 +20,16 @@ import ConfirmDialog from './components/ConfirmDialog.vue';
 import NostdLogo from './components/NostdLogo.vue';
 import RailIcon from './components/RailIcon.vue';
 import ThemeSwitch from './components/ThemeSwitch.vue';
+import WorkspaceModeSwitcher from './components/WorkspaceModeSwitcher.vue';
+import AgentProviderPicker from './components/AgentProviderPicker.vue';
+import AgentSessionMenu from './components/AgentSessionMenu.vue';
 import { requestConfirm } from './utils/confirm';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
 import { useAgentsStore } from './stores/agents';
 import { useGitHubStore } from './stores/github';
 import { useServersStore } from './stores/servers';
-import { useWorkspaceStore } from './stores/workspace';
+import { useWorkspaceStore, type WorkspaceMode } from './stores/workspace';
 
 const store = useWorkspaceStore();
 const serversStore = useServersStore();
@@ -36,12 +39,15 @@ const terminalState = ref('idle');
 const showPreview = ref(false);
 const showCommandPalette = ref(false);
 const showRightAiPanel = ref(true);
-const rightAiWidth = ref(360);
+const rightAiWidth = ref(400);
 const sidebarCollapsed = ref(false);
 const sidebarWidth = ref(260);
 const splitEditorWidth = ref(520);
 let unlistenFs: UnlistenFn | null = null;
 let activeResizeCleanup: (() => void) | null = null;
+
+const localModeFallback = ref<WorkspaceMode>('editor');
+const currentMode = computed<WorkspaceMode>(() => store.workspaceMode ?? localModeFallback.value);
 
 function beginDragResize(
   startX: number,
@@ -82,18 +88,191 @@ function startSplitEditorResize(ev: MouseEvent): void {
 
 function startRightAiResize(ev: MouseEvent): void {
   ev.preventDefault();
-  beginDragResize(ev.clientX, rightAiWidth.value, -1, 280, 720, (w) => {
+  beginDragResize(ev.clientX, rightAiWidth.value, -1, 320, 640, (w) => {
     rightAiWidth.value = w;
   });
+}
+
+const WORKSPACE_LAYOUT_KEY = 'nostd:workspaceLayout:v1';
+
+interface WorkspaceLayoutMemory {
+  sidebarByMode: Partial<Record<WorkspaceMode, SidebarPanelId>>;
+  collapsedByMode: Partial<Record<WorkspaceMode, boolean>>;
+}
+
+function defaultSidebarForMode(mode: WorkspaceMode): SidebarPanelId {
+  if (mode === 'agents') return 'agents';
+  if (mode === 'ops') return 'servers';
+  return 'explorer';
+}
+
+function loadWorkspaceLayouts(): Record<string, WorkspaceLayoutMemory> {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_LAYOUT_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, WorkspaceLayoutMemory>;
+    }
+  } catch {
+    // Non-fatal in headless tests
+  }
+  return {};
+}
+
+function saveWorkspaceLayouts(all: Record<string, WorkspaceLayoutMemory>): void {
+  try {
+    localStorage.setItem(WORKSPACE_LAYOUT_KEY, JSON.stringify(all));
+  } catch {
+    // Non-fatal in headless tests
+  }
+}
+
+function layoutWorkspaceKey(): string {
+  return store.workspace?.canonicalPath ?? '__default__';
+}
+
+function rememberSidebarForMode(
+  mode: WorkspaceMode,
+  panel: SidebarPanelId,
+  collapsed: boolean,
+): void {
+  const all = loadWorkspaceLayouts();
+  const key = layoutWorkspaceKey();
+  const prev = all[key] ?? { sidebarByMode: {}, collapsedByMode: {} };
+  all[key] = {
+    sidebarByMode: { ...prev.sidebarByMode, [mode]: panel },
+    collapsedByMode: { ...prev.collapsedByMode, [mode]: collapsed },
+  };
+  saveWorkspaceLayouts(all);
+}
+
+function recallSidebarForMode(mode: WorkspaceMode): {
+  panel: SidebarPanelId;
+  collapsed: boolean;
+} {
+  const all = loadWorkspaceLayouts();
+  const entry = all[layoutWorkspaceKey()];
+  const remembered = entry?.sidebarByMode?.[mode];
+  const collapsed = entry?.collapsedByMode?.[mode] ?? false;
+  return {
+    panel: remembered ?? defaultSidebarForMode(mode),
+    collapsed,
+  };
+}
+
+function applyWorkspaceModeState(mode: WorkspaceMode): void {
+  localModeFallback.value = mode;
+  store.setWorkspaceMode?.(mode);
+}
+
+function switchWorkspaceMode(mode: WorkspaceMode, keepCurrentSidebar = false): void {
+  const prevMode = currentMode.value;
+  if (prevMode !== mode) {
+    rememberSidebarForMode(prevMode, store.settings.sidebarPanel, sidebarCollapsed.value);
+  }
+  applyWorkspaceModeState(mode);
+
+  const recalled = recallSidebarForMode(mode);
+  if (!keepCurrentSidebar && prevMode !== mode) {
+    sidebarCollapsed.value = recalled.collapsed;
+    if (store.settings.sidebarPanel !== recalled.panel) {
+      store.setSidebarPanel(recalled.panel);
+    }
+  }
+
+  if (mode === 'editor') {
+    agentsStore.showDashboard = false;
+    agentsStore.splitEditor = false;
+    serversStore.closeDashboard();
+    githubStore.closeDashboard();
+    if (
+      store.settings.sidebarPanel === 'agents' ||
+      store.settings.sidebarPanel === 'servers' ||
+      store.settings.sidebarPanel === 'github'
+    ) {
+      store.setSidebarPanel('explorer');
+    }
+    return;
+  }
+
+  if (mode === 'agents') {
+    serversStore.closeDashboard();
+    githubStore.closeDashboard();
+    agentsStore.showDashboard = true;
+    if (
+      store.settings.sidebarPanel === 'servers' ||
+      store.settings.sidebarPanel === 'github'
+    ) {
+      store.setSidebarPanel('agents');
+    }
+    return;
+  }
+
+  // mode === 'ops'
+  agentsStore.showDashboard = false;
+  agentsStore.splitEditor = false;
+  if (
+    store.settings.sidebarPanel !== 'servers' &&
+    store.settings.sidebarPanel !== 'github'
+  ) {
+    store.setSidebarPanel('servers');
+  }
+  if (store.settings.sidebarPanel === 'github') {
+    serversStore.closeDashboard();
+    githubStore.showDashboard = true;
+  } else if (serversStore.selectedServer) {
+    githubStore.closeDashboard();
+    serversStore.showDashboard = true;
+  }
+}
+
+function openOpsSection(section: 'servers' | 'github'): void {
+  sidebarCollapsed.value = false;
+  store.setSidebarPanel(section);
+  rememberSidebarForMode('ops', section, false);
+  switchWorkspaceMode('ops', true);
+}
+
+function syncModeForSidebarPanel(panel: SidebarPanelId): void {
+  if (panel === 'agents') {
+    switchWorkspaceMode('agents', true);
+  } else if (panel === 'servers') {
+    applyWorkspaceModeState('ops');
+    agentsStore.showDashboard = false;
+    agentsStore.splitEditor = false;
+    githubStore.closeDashboard();
+    if (serversStore.selectedServer) {
+      serversStore.showDashboard = true;
+    }
+  } else if (panel === 'github') {
+    applyWorkspaceModeState('ops');
+    agentsStore.showDashboard = false;
+    agentsStore.splitEditor = false;
+    serversStore.closeDashboard();
+    githubStore.showDashboard = true;
+  } else if (
+    (panel === 'explorer' || panel === 'search' || panel === 'git') &&
+    currentMode.value === 'ops'
+  ) {
+    switchWorkspaceMode('editor', true);
+  }
+  rememberSidebarForMode(currentMode.value, panel, sidebarCollapsed.value);
 }
 
 function toggleSidebarPanel(panel: SidebarPanelId): void {
   if (store.settings.sidebarPanel === panel) {
     sidebarCollapsed.value = !sidebarCollapsed.value;
+    if (!sidebarCollapsed.value) {
+      syncModeForSidebarPanel(panel);
+    } else {
+      rememberSidebarForMode(currentMode.value, panel, true);
+    }
     return;
   }
   sidebarCollapsed.value = false;
   store.setSidebarPanel(panel);
+  syncModeForSidebarPanel(panel);
 }
 
 const isPreviewableFile = computed(() => {
@@ -101,9 +280,41 @@ const isPreviewableFile = computed(() => {
   return /\.(md|markdown|mdx|json|jsonc|csv|tsv)$/.test(name);
 });
 
+const topbarAgentStatus = computed(() => {
+  const sess = agentsStore.activeSession;
+  if (sess) {
+    const state = agentsStore.loading ? 'running' : sess.state;
+    return {
+      name: sess.agentName ?? sess.provider,
+      state,
+      tone:
+        state === 'ready'
+          ? 'ok'
+          : state === 'running'
+            ? 'run'
+            : state === 'awaiting-approval' || state === 'auth-required'
+              ? 'warn'
+              : '',
+    };
+  }
+  const enabledProvider = agentsStore.providers.find(
+    (p) => (p.provider === 'claude-terminal' || p.transport === 'acp-v1') && p.enabled,
+  );
+  return {
+    name: enabledProvider
+      ? enabledProvider.provider === 'antigravity'
+        ? 'Antigravity'
+        : enabledProvider.provider === 'claude-terminal'
+          ? 'Claude Code'
+          : enabledProvider.displayName
+      : store.workspace?.name ?? 'nostd AI',
+    state: enabledProvider ? 'ready' : 'cli not installed',
+    tone: enabledProvider ? 'ok' : '',
+  };
+});
+
 function selectAiChatTab(): void {
-  agentsStore.splitEditor = false;
-  agentsStore.showDashboard = true;
+  switchWorkspaceMode('agents');
 }
 
 async function closeTabWithConfirm(relativePath: string, dirty: boolean): Promise<void> {
@@ -120,8 +331,11 @@ async function closeTabWithConfirm(relativePath: string, dirty: boolean): Promis
 }
 
 function selectEditorTab(relativePath: string): void {
-  if (!agentsStore.splitEditor) {
-    agentsStore.showDashboard = false;
+  if (
+    currentMode.value === 'ops' ||
+    (currentMode.value === 'agents' && !agentsStore.splitEditor)
+  ) {
+    switchWorkspaceMode('editor');
   }
   store.setActiveTab(relativePath);
 }
@@ -140,6 +354,17 @@ const railItems: Array<{ id: SidebarPanelId; label: string; short: string }> = [
   { id: 'settings', label: 'Settings', short: 'Prefs' },
 ];
 
+function recentWorkspaceLabel(ws: { name: string; canonicalPath: string; pinned: boolean }): string {
+  const prefix = ws.pinned ? '★ ' : '';
+  const hasDuplicateName = store.recentWorkspaces.filter((w) => w.name === ws.name).length > 1;
+  if (!hasDuplicateName) {
+    return `${prefix}${ws.name}`;
+  }
+  const parts = ws.canonicalPath.split('/').filter(Boolean);
+  const parent = parts.length >= 2 ? parts[parts.length - 2] : ws.canonicalPath;
+  return `${prefix}${ws.name} (${parent})`;
+}
+
 function onSelectRecent(ev: Event): void {
   const path = (ev.target as HTMLSelectElement).value;
   if (path) {
@@ -155,6 +380,27 @@ function toggleTerminalDrawer(): void {
 
 const paletteCommands = computed<PaletteCommand[]>(() => {
   const cmds: PaletteCommand[] = [
+    {
+      id: 'mode.editor',
+      category: 'Workspace',
+      label: 'Switch to Editor Mode',
+      shortcut: '⌘1',
+      run: () => switchWorkspaceMode('editor'),
+    },
+    {
+      id: 'mode.agents',
+      category: 'Workspace',
+      label: 'Switch to Agents Mode',
+      shortcut: '⌘2',
+      run: () => switchWorkspaceMode('agents'),
+    },
+    {
+      id: 'mode.ops',
+      category: 'Workspace',
+      label: 'Switch to Ops Mode',
+      shortcut: '⌘3',
+      run: () => switchWorkspaceMode('ops'),
+    },
     {
       id: 'workspace.open',
       category: 'Workspace',
@@ -175,14 +421,29 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
       label: store.secondaryTab ? 'Close Split Editor' : 'Split Editor Right',
       shortcut: '⌘\\',
       disabled: !store.activeTab,
-      run: () => store.toggleSplitEditor(),
+      run: () => {
+        if (currentMode.value !== 'editor') switchWorkspaceMode('editor');
+        store.toggleSplitEditor();
+      },
     },
     {
       id: 'editor.diff',
       category: 'Editor',
       label: store.diffMode ? 'Exit Diff View' : 'Toggle Diff View',
       disabled: !store.activeTab,
-      run: () => store.toggleDiffMode(),
+      run: () => {
+        if (currentMode.value !== 'editor') switchWorkspaceMode('editor');
+        store.toggleDiffMode();
+      },
+    },
+    {
+      id: 'view.ai-panel',
+      category: 'View',
+      label: showRightAiPanel.value ? 'Hide Right AI Side Panel' : 'Show Right AI Side Panel',
+      run: () => {
+        if (currentMode.value !== 'editor') switchWorkspaceMode('editor');
+        showRightAiPanel.value = !showRightAiPanel.value;
+      },
     },
     {
       id: 'view.terminal',
@@ -200,14 +461,6 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
       },
     },
     {
-      id: 'view.ai-chat',
-      category: 'AI',
-      label: agentsStore.showDashboard ? 'Hide Centered AI Chat' : 'Open Centered AI Chat',
-      run: () => {
-        agentsStore.showDashboard = !agentsStore.showDashboard;
-      },
-    },
-    {
       id: 'view.theme',
       category: 'Appearance',
       label: `Switch Theme to ${store.settings.theme === 'dark' ? 'Light' : 'Dark'}`,
@@ -218,6 +471,16 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
     },
   ];
 
+  for (const editor of availableEditors.value) {
+    cmds.push({
+      id: `external.${editor.id}`,
+      category: 'External',
+      label: `Open in ${editor.id === 'vs-code' ? 'VS Code' : editor.name}`,
+      disabled: !store.workspace,
+      run: () => store.openInExternalEditor(editor.id),
+    });
+  }
+
   for (const item of railItems) {
     cmds.push({
       id: `panel.${item.id}`,
@@ -226,6 +489,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
       run: () => {
         sidebarCollapsed.value = false;
         store.setSidebarPanel(item.id);
+        syncModeForSidebarPanel(item.id);
       },
     });
   }
@@ -244,9 +508,25 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
 
 function onGlobalKeydown(ev: KeyboardEvent): void {
   const mod = ev.metaKey || ev.ctrlKey;
-  if (mod && ev.shiftKey && ev.key.toLowerCase() === 'p') {
+  const key = ev.key.toLowerCase();
+  if ((mod && !ev.shiftKey && key === 'k') || (mod && ev.shiftKey && key === 'p')) {
     ev.preventDefault();
     showCommandPalette.value = !showCommandPalette.value;
+    return;
+  }
+  if (mod && !ev.shiftKey && ev.key === '1') {
+    ev.preventDefault();
+    switchWorkspaceMode('editor');
+    return;
+  }
+  if (mod && !ev.shiftKey && ev.key === '2') {
+    ev.preventDefault();
+    switchWorkspaceMode('agents');
+    return;
+  }
+  if (mod && !ev.shiftKey && ev.key === '3') {
+    ev.preventDefault();
+    switchWorkspaceMode('ops');
     return;
   }
   if (mod && ev.key === '\\') {
@@ -281,14 +561,12 @@ watch(
 watch(
   () => store.activeTabPath,
   (nextPath) => {
-    if (nextPath && agentsStore.showDashboard) {
-      agentsStore.closeDashboard();
-    }
-    if (nextPath && serversStore.showDashboard) {
-      serversStore.closeDashboard();
-    }
-    if (nextPath && githubStore.showDashboard) {
-      githubStore.closeDashboard();
+    if (
+      nextPath &&
+      (currentMode.value === 'ops' ||
+        (currentMode.value === 'agents' && !agentsStore.splitEditor))
+    ) {
+      switchWorkspaceMode('editor');
     }
   },
 );
@@ -296,37 +574,34 @@ watch(
 watch(
   () => serversStore.showDashboard,
   (open) => {
-    if (open && githubStore.showDashboard) {
+    if (open) {
       githubStore.closeDashboard();
+      agentsStore.showDashboard = false;
+      agentsStore.splitEditor = false;
+      applyWorkspaceModeState('ops');
     }
   },
 );
-
-function recentWorkspaceLabel(ws: { name: string; canonicalPath: string; pinned: boolean }): string {
-  const prefix = ws.pinned ? '★ ' : '';
-  const hasDuplicateName = store.recentWorkspaces.filter((w) => w.name === ws.name).length > 1;
-  if (!hasDuplicateName) {
-    return `${prefix}${ws.name}`;
-  }
-  const parts = ws.canonicalPath.split('/').filter(Boolean);
-  const parent = parts.length >= 2 ? parts[parts.length - 2] : ws.canonicalPath;
-  return `${prefix}${ws.name} (${parent})`;
-}
 
 watch(
   () => githubStore.showDashboard,
   (open) => {
-    if (open && serversStore.showDashboard) {
+    if (open) {
       serversStore.closeDashboard();
+      agentsStore.showDashboard = false;
+      agentsStore.splitEditor = false;
+      applyWorkspaceModeState('ops');
     }
   },
 );
 
 watch(
-  () => store.settings.sidebarPanel,
-  (panel) => {
-    if (panel === 'agents') {
-      agentsStore.showDashboard = true;
+  () => agentsStore.showDashboard,
+  (open) => {
+    if (open && currentMode.value !== 'agents') {
+      switchWorkspaceMode('agents');
+    } else if (!open && currentMode.value === 'agents') {
+      switchWorkspaceMode('editor');
     }
   },
 );
@@ -337,8 +612,14 @@ watch(
     if (prevPath && nextPath !== prevPath) {
       await agentsStore.resetForWorkspaceChange();
     }
-    // Reopen the workspace's most recent agent conversation (resumes context).
+    // Reopen the workspace's most recent agent conversation (resumes context)
+    // and recall this workspace's sidebar selection for the active mode.
     if (nextPath && nextPath !== prevPath) {
+      const recalled = recallSidebarForMode(currentMode.value);
+      sidebarCollapsed.value = recalled.collapsed;
+      if (store.settings.sidebarPanel !== recalled.panel) {
+        store.setSidebarPanel(recalled.panel);
+      }
       await agentsStore.restoreLastConversation();
     }
   },
@@ -381,133 +662,101 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="shell">
-    <header class="topbar">
-      <div class="brand">
-        <NostdLogo :size="20" />
-        <span class="wordmark">nostd.</span>
-      </div>
-
-      <button type="button" class="btn primary" @click="store.openWorkspaceFolderDialog()">
-        <RailIcon name="folder-open" :size="14" />
-        <span>Open Folder</span>
-      </button>
-
-      <select
-        v-if="store.recentWorkspaces.length > 0"
-        class="recent-select"
-        :value="store.workspace?.canonicalPath ?? ''"
-        aria-label="Recent workspaces"
-        @change="onSelectRecent"
-      >
-        <option value="" disabled>Recent projects...</option>
-        <option
-          v-for="ws in store.recentWorkspaces"
-          :key="ws.id"
-          :value="ws.canonicalPath"
-        >
-          {{ recentWorkspaceLabel(ws) }}
-        </option>
-      </select>
-
-      <div v-if="store.workspace" class="workspace-pill" :title="store.workspace.canonicalPath">
-        {{ store.workspace.canonicalPath }}
-      </div>
-
-      <div class="spacer" />
-
+    <div class="top-search-bar" data-tauri-drag-region>
       <button
         type="button"
-        class="btn"
-        :disabled="!store.activeTab || !store.activeTab.dirty"
-        @click="store.saveActiveTab()"
-      >
-        Save
-      </button>
-
-      <button
-        type="button"
-        class="btn"
-        :class="{ toggled: store.diffMode }"
-        :disabled="!store.activeTab"
-        @click="store.toggleDiffMode()"
-      >
-        {{ store.diffMode ? 'Exit Diff' : 'Diff View' }}
-      </button>
-
-      <button
-        type="button"
-        class="btn"
-        :class="{ toggled: !!store.secondaryTab }"
-        :disabled="!store.activeTab"
-        title="Split Editor Right (⌘\)"
-        @click="store.toggleSplitEditor()"
-      >
-        Split
-      </button>
-
-      <button
-        type="button"
-        class="btn"
-        title="Command Palette (⌘⇧P)"
+        class="topbar-search"
+        title="Search commands, open tabs, or switch workspace (⌘K)"
         @click="showCommandPalette = true"
       >
-        ⌘⇧P
+        <RailIcon name="search" :size="13" class="topbar-search-icon" />
+        <span class="topbar-search-text">
+          {{ store.workspace ? `Search ${store.workspace.name} or run command…` : 'Search commands or open project…' }}
+        </span>
+        <kbd class="cmd-kbd">⌘K</kbd>
       </button>
+    </div>
 
-      <button
-        v-for="editor in availableEditors"
-        :key="editor.id"
-        type="button"
-        class="btn"
-        :disabled="!store.workspace"
-        @click="store.openInExternalEditor(editor.id)"
-      >
-        Open in {{ editor.id === 'vs-code' ? 'VS Code' : editor.name }}
-      </button>
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <NostdLogo :size="18" />
+          <span class="wordmark">nostd.</span>
+        </div>
 
-      <button
-        type="button"
-        class="btn"
-        :class="{ toggled: agentsStore.showDashboard }"
-        title="Toggle Centered AI Chat (keeps project files on left)"
-        @click="agentsStore.showDashboard = !agentsStore.showDashboard"
-      >
-        AI Chat
-      </button>
+        <select
+          v-if="store.recentWorkspaces.length > 0"
+          class="recent-select"
+          :value="store.workspace?.canonicalPath ?? ''"
+          aria-label="Recent workspaces"
+          @change="onSelectRecent"
+        >
+          <option value="" disabled>Recent projects...</option>
+          <option
+            v-for="ws in store.recentWorkspaces"
+            :key="ws.id"
+            :value="ws.canonicalPath"
+          >
+            {{ recentWorkspaceLabel(ws) }}
+          </option>
+        </select>
 
-      <button
-        v-if="!agentsStore.showDashboard"
-        type="button"
-        class="btn"
-        :class="{ toggled: showRightAiPanel }"
-        title="Toggle Right AI Assistant Panel"
-        @click="showRightAiPanel = !showRightAiPanel"
-      >
-        AI Panel
-      </button>
+        <button
+          v-if="store.recentWorkspaces.length > 0"
+          type="button"
+          class="btn icon-btn"
+          title="Open Project Folder"
+          aria-label="Open Project Folder"
+          @click="store.openWorkspaceFolderDialog()"
+        >
+          <RailIcon name="folder-open" :size="14" />
+        </button>
+        <button
+          v-else
+          type="button"
+          class="btn primary"
+          @click="store.openWorkspaceFolderDialog()"
+        >
+          <RailIcon name="folder-open" :size="14" />
+          <span>Open Folder</span>
+        </button>
 
-      <button
-        type="button"
-        class="btn"
-        :class="{ toggled: showPreview }"
-        title="Toggle Localhost Preview"
-        @click="showPreview = !showPreview"
-      >
-        Preview
-      </button>
+        <span class="topbar-sep" aria-hidden="true" />
 
-      <button
-        type="button"
-        class="btn icon-btn"
-        :class="{ toggled: store.settings.showTerminal }"
-        title="Toggle Terminal"
-        aria-label="Toggle Terminal"
-        @click="toggleTerminalDrawer"
-      >
-        <RailIcon name="terminal" :size="15" />
-      </button>
+        <button
+          type="button"
+          class="topbar-agent-status"
+          title="Active AI agent status (switch to Agents)"
+          @click="switchWorkspaceMode('agents')"
+        >
+          <span class="topbar-agent-name">{{ topbarAgentStatus.name }}</span>
+          <span class="topbar-agent-badge" :class="topbarAgentStatus.tone">
+            {{ topbarAgentStatus.state }}
+          </span>
+        </button>
+      </div>
 
-      <ThemeSwitch />
+      <div class="topbar-center">
+        <WorkspaceModeSwitcher :model-value="currentMode" @select="switchWorkspaceMode" />
+      </div>
+
+      <div class="topbar-right">
+        <AgentProviderPicker @selected="switchWorkspaceMode('agents')" />
+        <AgentSessionMenu />
+
+        <button
+          type="button"
+          class="btn icon-btn"
+          :class="{ toggled: store.settings.showTerminal }"
+          title="Toggle Terminal (⌃`)"
+          aria-label="Toggle Terminal"
+          @click="toggleTerminalDrawer"
+        >
+          <RailIcon name="terminal" :size="15" />
+        </button>
+
+        <ThemeSwitch />
+      </div>
     </header>
 
     <div v-if="store.errorBanner" class="error-banner">
@@ -552,287 +801,356 @@ onBeforeUnmount(() => {
       </template>
 
       <section class="center-pane">
-        <ServerDashboard v-if="serversStore.showDashboard && serversStore.selectedServer" />
-        <GitHubDashboard v-else-if="githubStore.showDashboard" />
-        <template v-else>
-          <div
-            v-if="store.workspace || store.openTabs.length > 0 || agentsStore.showDashboard"
-            class="tabstrip"
-          >
-            <div
-              class="tab ai-tab"
-              :class="{ active: agentsStore.showDashboard && !agentsStore.splitEditor }"
-              title="Project-aware AI Chat tab"
-              @click="selectAiChatTab()"
-            >
-              <span class="ai-spark">✦</span>
-              <span class="tab-name">
-                AI Chat{{ store.workspace ? ` · ${store.workspace.name}` : '' }}
-              </span>
+        <template v-if="currentMode === 'ops'">
+          <ServerDashboard v-if="serversStore.showDashboard && serversStore.selectedServer" />
+          <GitHubDashboard v-else-if="githubStore.showDashboard" />
+          <div v-else class="ops-landing-wrap">
+            <div class="ops-landing">
+              <div class="ops-landing-shell">
+                <div class="ops-landing-head">
+                  <h2>Operations Control Plane</h2>
+                  <p>
+                    Connect to remote Linux hosts over SSH, inspect GitHub Actions workflows and PRs,
+                    and manage deployments from one workspace.
+                  </p>
+                </div>
+                <div class="ops-cards">
+                  <button type="button" class="ops-card" @click="openOpsSection('servers')">
+                    <RailIcon name="servers" :size="20" />
+                    <div class="ops-card-title">Servers &amp; SSH</div>
+                    <div class="ops-card-desc">
+                      Manage server profiles, host-key fingerprints, SFTP transfers, and live metrics.
+                    </div>
+                  </button>
+                  <button type="button" class="ops-card" @click="openOpsSection('github')">
+                    <RailIcon name="github" :size="20" />
+                    <div class="ops-card-title">GitHub Pipelines &amp; PRs</div>
+                    <div class="ops-card-desc">
+                      Browse repository pull requests, workflow runs, redacted logs, and environments.
+                    </div>
+                  </button>
+                </div>
+              </div>
             </div>
-            <div
-              v-for="tab in store.openTabs"
-              :key="tab.relativePath"
-              class="tab"
-              :class="{
-                active:
-                  (!agentsStore.showDashboard || agentsStore.splitEditor) &&
-                  tab.relativePath === store.activeTabPath,
-              }"
-              @click="selectEditorTab(tab.relativePath)"
-            >
-              <span class="tab-name">{{ tab.name }}</span>
-              <span v-if="tab.dirty" class="dirty-dot" title="Unsaved changes">●</span>
+          </div>
+        </template>
+
+        <template v-else>
+          <div v-if="currentMode === 'editor'" class="tabstrip">
+            <div class="tabs-scroll">
+              <div
+                v-for="tab in store.openTabs"
+                :key="tab.relativePath"
+                class="tab"
+                :class="{ active: tab.relativePath === store.activeTabPath }"
+                @click="selectEditorTab(tab.relativePath)"
+              >
+                <span class="tab-name">{{ tab.name }}</span>
+                <span v-if="tab.dirty" class="dirty-dot" title="Unsaved changes">●</span>
+                <button
+                  type="button"
+                  class="close-tab"
+                  aria-label="Close tab"
+                  @click.stop="closeTabWithConfirm(tab.relativePath, tab.dirty)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div v-if="store.workspace || store.openTabs.length > 0" class="editor-actions">
               <button
                 type="button"
-                class="close-tab"
-                aria-label="Close tab"
-                @click.stop="closeTabWithConfirm(tab.relativePath, tab.dirty)"
+                class="tab-action"
+                :class="{ primary: store.activeTab?.dirty }"
+                :disabled="!store.activeTab || !store.activeTab.dirty"
+                title="Save Active File (⌘S)"
+                @click="store.saveActiveTab()"
               >
-                ×
+                Save
+              </button>
+              <button
+                type="button"
+                class="tab-action"
+                :class="{ toggled: store.diffMode }"
+                :disabled="!store.activeTab"
+                title="Toggle Diff View"
+                @click="store.toggleDiffMode()"
+              >
+                {{ store.diffMode ? 'Exit Diff' : 'Diff' }}
+              </button>
+              <button
+                type="button"
+                class="tab-action"
+                :class="{ toggled: !!store.secondaryTab }"
+                :disabled="!store.activeTab"
+                title="Split Editor Right (⌘\)"
+                @click="store.toggleSplitEditor()"
+              >
+                Split
+              </button>
+              <button
+                type="button"
+                class="tab-action"
+                :class="{ toggled: showPreview }"
+                title="Toggle Localhost Preview"
+                @click="showPreview = !showPreview"
+              >
+                Preview
+              </button>
+              <button
+                v-if="store.workspace"
+                type="button"
+                class="tab-action"
+                :class="{ toggled: showRightAiPanel }"
+                title="Toggle Right AI Side Panel"
+                @click="showRightAiPanel = !showRightAiPanel"
+              >
+                AI Panel
               </button>
             </div>
           </div>
 
           <div class="center-split">
-            <AgentDashboard v-if="agentsStore.showDashboard" />
+            <AgentDashboard v-if="currentMode === 'agents'" />
 
             <div
-              v-if="agentsStore.showDashboard && agentsStore.splitEditor"
+              v-if="currentMode === 'agents' && agentsStore.splitEditor"
               class="v-resizer"
               title="Drag to resize split editor"
               @mousedown="startSplitEditorResize"
             />
 
             <div
-              v-if="!agentsStore.showDashboard || agentsStore.splitEditor"
+              v-if="currentMode === 'editor' || agentsStore.splitEditor"
               class="editor-column"
+              :class="{
+                'split-beside-agent':
+                  currentMode === 'agents' && agentsStore.splitEditor,
+              }"
               :style="
-                agentsStore.showDashboard && agentsStore.splitEditor
+                currentMode === 'agents' && agentsStore.splitEditor
                   ? { width: `${splitEditorWidth}px`, flex: '0 0 auto' }
                   : undefined
               "
             >
-
-          <div
-            v-if="store.activeTab && (store.activeTab.externalChangeDetected || store.activeTab.recoveredFromBackup || (store.diffMode && store.activeTab.diffLabel))"
-            class="editor-notices"
-          >
-            <div v-if="store.activeTab.externalChangeDetected" class="notice-bar warn">
-              <span>File changed on disk outside nostd.</span>
-              <div class="notice-actions">
-                <button
-                  type="button"
-                  class="notice-btn"
-                  @click="store.reloadTabFromDisk(store.activeTab.relativePath)"
-                >
-                  Reload from Disk
-                </button>
-                <button
-                  type="button"
-                  class="notice-btn"
-                  @click="store.saveActiveTab(true)"
-                >
-                  Overwrite Disk
-                </button>
+              <div
+                v-if="store.activeTab && (store.activeTab.externalChangeDetected || store.activeTab.recoveredFromBackup || (store.diffMode && store.activeTab.diffLabel))"
+                class="editor-notices"
+              >
+                <div v-if="store.activeTab.externalChangeDetected" class="notice-bar warn">
+                  <span>File changed on disk outside nostd.</span>
+                  <div class="notice-actions">
+                    <button
+                      type="button"
+                      class="notice-btn"
+                      @click="store.reloadTabFromDisk(store.activeTab.relativePath)"
+                    >
+                      Reload from Disk
+                    </button>
+                    <button
+                      type="button"
+                      class="notice-btn"
+                      @click="store.saveActiveTab(true)"
+                    >
+                      Overwrite Disk
+                    </button>
+                  </div>
+                </div>
+                <div v-if="store.activeTab.recoveredFromBackup" class="notice-bar info">
+                  <span>Recovered unsaved changes from local backup.</span>
+                </div>
+                <div v-if="store.diffMode && store.activeTab.diffLabel" class="notice-bar info">
+                  <span>Comparing {{ store.activeTab.diffLabel }}</span>
+                </div>
               </div>
-            </div>
-            <div v-if="store.activeTab.recoveredFromBackup" class="notice-bar info">
-              <span>Recovered unsaved changes from local backup.</span>
-            </div>
-            <div v-if="store.diffMode && store.activeTab.diffLabel" class="notice-bar info">
-              <span>Comparing {{ store.activeTab.diffLabel }}</span>
-            </div>
-          </div>
 
-          <div class="editor-area" :class="{ 'split-active': !!store.secondaryTab }">
-            <div class="editor-pane primary-pane">
-              <FilePreview
-                v-if="store.activeTab && isPreviewableFile && store.filePreviewMode && !store.diffMode"
-                :tab="store.activeTab"
-                @open-source="store.filePreviewMode = false"
-              />
-              <MonacoEditor
-                v-else-if="store.activeTab"
-                :tab="store.activeTab"
-                :diff-mode="store.diffMode"
-                :theme="store.settings.theme"
-                :font-size="store.settings.editorFontSize"
-                :diff-original-content="store.activeTab.diffOriginalContent"
-                :reveal-line="store.revealLine"
-                :reveal-seq="store.revealSeq"
-                @update:content="(val) => store.updateTabContent(store.activeTab!.relativePath, val)"
-                @save="store.saveActiveTab()"
-                @cursor="(line, col) => store.setCursorPosition(line, col)"
-              />
-              <div v-else class="empty-editor">
-              <div class="welcome-shell">
-                <div class="welcome-hero">
-                  <NostdLogo :size="36" />
-                  <div>
-                    <h1>nostd.</h1>
-                    <p class="tagline">Beyond the standard · Local-First Engineering Control Plane</p>
+              <div class="editor-area" :class="{ 'split-active': !!store.secondaryTab }">
+                <div class="editor-pane primary-pane">
+                  <FilePreview
+                    v-if="store.activeTab && isPreviewableFile && store.filePreviewMode && !store.diffMode"
+                    :tab="store.activeTab"
+                    @open-source="store.filePreviewMode = false"
+                  />
+                  <MonacoEditor
+                    v-else-if="store.activeTab"
+                    :tab="store.activeTab"
+                    :diff-mode="store.diffMode"
+                    :theme="store.settings.theme"
+                    :font-size="store.settings.editorFontSize"
+                    :diff-original-content="store.activeTab.diffOriginalContent"
+                    :reveal-line="store.revealLine"
+                    :reveal-seq="store.revealSeq"
+                    @update:content="(val) => store.updateTabContent(store.activeTab!.relativePath, val)"
+                    @save="store.saveActiveTab()"
+                    @cursor="(line, col) => store.setCursorPosition(line, col)"
+                  />
+                  <div v-else class="empty-editor">
+                    <div class="welcome-shell">
+                      <div class="welcome-hero">
+                        <NostdLogo :size="36" />
+                        <div>
+                          <h1>nostd.</h1>
+                          <p class="tagline">Beyond the standard · Local-First Engineering Control Plane</p>
+                        </div>
+                      </div>
+
+                      <div class="welcome-grid">
+                        <div class="welcome-top-row">
+                          <div class="welcome-section">
+                            <h2>Start</h2>
+                            <div class="start-links">
+                              <button
+                                type="button"
+                                class="start-link"
+                                @click="store.openWorkspaceFolderDialog()"
+                              >
+                                <span class="start-title">Open Project Folder…</span>
+                                <span class="start-hint">Browse local codebase</span>
+                              </button>
+                              <button
+                                type="button"
+                                class="start-link"
+                                @click="selectAiChatTab()"
+                              >
+                                <span class="start-title">Open Agents Workspace…</span>
+                                <span class="start-hint">Claude Code &amp; Antigravity ACP</span>
+                              </button>
+                              <button
+                                v-if="store.workspace"
+                                type="button"
+                                class="start-link"
+                                @click="
+                                  store.pendingCreateMode = 'file';
+                                  store.pendingNewFileDir = '';
+                                  sidebarCollapsed = false;
+                                  store.setSidebarPanel('explorer');
+                                "
+                              >
+                                <span class="start-title">New File…</span>
+                                <span class="start-hint">Create in {{ store.workspace.name }}</span>
+                              </button>
+                              <button
+                                type="button"
+                                class="start-link"
+                                @click="store.updateSettings({ showTerminal: true })"
+                              >
+                                <span class="start-title">Open Terminal…</span>
+                                <span class="start-hint">Launch supervised shell PTY</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div v-if="store.recentWorkspaces.length > 0" class="welcome-section">
+                            <h2>Recent</h2>
+                            <div class="recent-welcome">
+                              <button
+                                v-for="ws in store.recentWorkspaces.slice(0, 6)"
+                                :key="ws.id"
+                                type="button"
+                                class="recent-item"
+                                @click="store.openWorkspacePath(ws.canonicalPath)"
+                              >
+                                <span class="recent-name">{{ ws.pinned ? '★ ' : '' }}{{ ws.name }}</span>
+                                <span class="recent-path">{{ ws.canonicalPath }}</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="welcome-section welcome-walkthroughs">
+                          <h2>Walkthroughs</h2>
+                          <div class="walkthrough-list">
+                            <button type="button" class="walk-card" @click="selectAiChatTab()">
+                              <div class="walk-title">Project-Aware AI Workspace</div>
+                              <div class="walk-desc">
+                                Use Claude Code or Antigravity ACP with searchable models, live context meter, and inline diffs.
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              class="walk-card"
+                              @click="
+                                sidebarCollapsed = false;
+                                store.setSidebarPanel('git');
+                              "
+                            >
+                              <div class="walk-title">Git, Worktrees &amp; GitHub</div>
+                              <div class="walk-desc">
+                                Inspect diffs, manage isolated branches, and check Pull Requests &amp; Actions without leaving nostd.
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              class="walk-card"
+                              @click="openOpsSection('servers')"
+                            >
+                              <div class="walk-title">Servers &amp; Hardened SSH</div>
+                              <div class="walk-desc">
+                                Monitor live hosts, inspect logs safely, and open interactive SSH terminals with host-key pinning.
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              class="walk-card"
+                              @click="
+                                sidebarCollapsed = false;
+                                store.setSidebarPanel('settings');
+                              "
+                            >
+                              <div class="walk-title">Customize nostd.</div>
+                              <div class="walk-desc">
+                                Configure editor font size, theme, LSP diagnostics, and capability-scoped extensions.
+                              </div>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                <div class="welcome-grid">
-                  <div class="welcome-top-row">
-                    <div class="welcome-section">
-                      <h2>Start</h2>
-                      <div class="start-links">
-                        <button
-                          type="button"
-                          class="start-link"
-                          @click="store.openWorkspaceFolderDialog()"
-                        >
-                          <span class="start-title">Open Project Folder…</span>
-                          <span class="start-hint">Browse local codebase</span>
-                        </button>
-                        <button
-                          type="button"
-                          class="start-link"
-                          @click="selectAiChatTab()"
-                        >
-                          <span class="start-title">Open AI Chat…</span>
-                          <span class="start-hint">Claude Code &amp; Antigravity ACP</span>
-                        </button>
-                        <button
-                          v-if="store.workspace"
-                          type="button"
-                          class="start-link"
-                          @click="
-                            store.pendingCreateMode = 'file';
-                            store.pendingNewFileDir = '';
-                            sidebarCollapsed = false;
-                            store.setSidebarPanel('explorer');
-                          "
-                        >
-                          <span class="start-title">New File…</span>
-                          <span class="start-hint">Create in {{ store.workspace.name }}</span>
-                        </button>
-                        <button
-                          type="button"
-                          class="start-link"
-                          @click="store.updateSettings({ showTerminal: true })"
-                        >
-                          <span class="start-title">Open Terminal…</span>
-                          <span class="start-hint">Launch supervised shell PTY</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div v-if="store.recentWorkspaces.length > 0" class="welcome-section">
-                      <h2>Recent</h2>
-                      <div class="recent-welcome">
-                        <button
-                          v-for="ws in store.recentWorkspaces.slice(0, 6)"
-                          :key="ws.id"
-                          type="button"
-                          class="recent-item"
-                          @click="store.openWorkspacePath(ws.canonicalPath)"
-                        >
-                          <span class="recent-name">{{ ws.pinned ? '★ ' : '' }}{{ ws.name }}</span>
-                          <span class="recent-path">{{ ws.canonicalPath }}</span>
-                        </button>
-                      </div>
-                    </div>
+                <div v-if="store.secondaryTab" class="editor-pane secondary-pane">
+                  <div class="split-header">
+                    <select
+                      class="split-select"
+                      :value="store.secondaryTab.relativePath"
+                      aria-label="Secondary editor file"
+                      @change="store.setSecondaryTab(($event.target as HTMLSelectElement).value)"
+                    >
+                      <option
+                        v-for="tab in store.openTabs"
+                        :key="tab.relativePath"
+                        :value="tab.relativePath"
+                      >
+                        {{ tab.relativePath }}
+                      </option>
+                    </select>
+                    <button
+                      type="button"
+                      class="close-tab"
+                      title="Close Split Editor"
+                      aria-label="Close Split Editor"
+                      @click="store.setSecondaryTab(null)"
+                    >
+                      ×
+                    </button>
                   </div>
-
-                  <div class="welcome-section welcome-walkthroughs">
-                    <h2>Walkthroughs</h2>
-                    <div class="walkthrough-list">
-                      <button type="button" class="walk-card" @click="selectAiChatTab()">
-                        <div class="walk-title">Project-Aware AI Workspace</div>
-                        <div class="walk-desc">
-                          Use Claude Code or Antigravity ACP with searchable models, live context meter, and inline diffs.
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        class="walk-card"
-                        @click="
-                          sidebarCollapsed = false;
-                          store.setSidebarPanel('git');
-                        "
-                      >
-                        <div class="walk-title">Git, Worktrees &amp; GitHub</div>
-                        <div class="walk-desc">
-                          Inspect diffs, manage isolated branches, and check Pull Requests &amp; Actions without leaving nostd.
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        class="walk-card"
-                        @click="
-                          sidebarCollapsed = false;
-                          store.setSidebarPanel('servers');
-                        "
-                      >
-                        <div class="walk-title">Servers &amp; Hardened SSH</div>
-                        <div class="walk-desc">
-                          Monitor live hosts, inspect logs safely, and open interactive SSH terminals with host-key pinning.
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        class="walk-card"
-                        @click="
-                          sidebarCollapsed = false;
-                          store.setSidebarPanel('settings');
-                        "
-                      >
-                        <div class="walk-title">Customize nostd.</div>
-                        <div class="walk-desc">
-                          Configure editor font size, theme, LSP diagnostics, and capability-scoped extensions.
-                        </div>
-                      </button>
-                    </div>
+                  <div class="split-editor-host">
+                    <MonacoEditor
+                      :tab="store.secondaryTab"
+                      :diff-mode="false"
+                      :theme="store.settings.theme"
+                      :font-size="store.settings.editorFontSize"
+                      @update:content="(val) => store.updateTabContent(store.secondaryTab!.relativePath, val)"
+                      @save="store.saveActiveTab()"
+                    />
                   </div>
                 </div>
               </div>
             </div>
-            </div>
-            <div v-if="store.secondaryTab" class="editor-pane secondary-pane">
-              <div class="split-header">
-                <select
-                  class="split-select"
-                  :value="store.secondaryTab.relativePath"
-                  aria-label="Secondary editor file"
-                  @change="store.setSecondaryTab(($event.target as HTMLSelectElement).value)"
-                >
-                  <option
-                    v-for="tab in store.openTabs"
-                    :key="tab.relativePath"
-                    :value="tab.relativePath"
-                  >
-                    {{ tab.relativePath }}
-                  </option>
-                </select>
-                <button
-                  type="button"
-                  class="close-tab"
-                  title="Close Split Editor"
-                  aria-label="Close Split Editor"
-                  @click="store.setSecondaryTab(null)"
-                >
-                  ×
-                </button>
-              </div>
-              <div class="split-editor-host">
-                <MonacoEditor
-                  :tab="store.secondaryTab"
-                  :diff-mode="false"
-                  :theme="store.settings.theme"
-                  :font-size="store.settings.editorFontSize"
-                  @update:content="(val) => store.updateTabContent(store.secondaryTab!.relativePath, val)"
-                  @save="store.saveActiveTab()"
-                />
-              </div>
-            </div>
-          </div>
-          </div>
 
-            <template v-if="!agentsStore.showDashboard && showRightAiPanel && store.workspace">
+            <template v-if="currentMode === 'editor' && showRightAiPanel && store.workspace">
               <div
                 class="v-resizer"
                 title="Drag to resize AI panel"
@@ -861,11 +1179,25 @@ onBeforeUnmount(() => {
     </main>
 
     <footer class="statusbar">
-      <span>{{ store.statusMessage }}</span>
+      <span class="status-mode-pill">{{ currentMode }}</span>
+      <span
+        v-if="store.workspace"
+        class="status-workspace"
+        :title="store.workspace.canonicalPath"
+      >
+        {{ store.workspace.canonicalPath }}
+      </span>
+      <span v-else>{{ store.statusMessage }}</span>
       <span v-if="store.gitSummary?.isRepo" class="git-pill">
         git: {{ store.gitSummary.branch ?? 'detached' }}{{ store.gitSummary.dirty ? ' *' : '' }}
       </span>
       <div class="spacer" />
+      <span
+        v-if="store.workspace && store.statusMessage && store.statusMessage !== 'Ready'"
+        class="status-note"
+      >
+        {{ store.statusMessage }}
+      </span>
       <span v-if="store.activeTab">{{ store.activeTab.language }}</span>
       <span v-if="store.activeTab">
         Ln {{ store.cursorPosition.line }}, Col {{ store.cursorPosition.column }}
@@ -891,58 +1223,186 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+.top-search-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 84px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  user-select: none;
+  -webkit-user-select: none;
+  flex-shrink: 0;
+}
+
 .topbar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  flex-shrink: 0;
+}
+
+.topbar-left {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.topbar-center {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  align-self: stretch;
+  /* Cancel the topbar's vertical padding so tab underlines sit on its bottom border. */
+  margin: -6px 0;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.topbar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.topbar-agent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.topbar-agent-status:hover {
+  background: var(--bg-hover);
+}
+
+.topbar-agent-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 185px;
+}
+
+.topbar-agent-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.topbar-agent-badge.ok {
+  background: var(--accent-muted);
+  color: var(--accent);
+}
+
+.topbar-agent-badge.run {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.topbar-agent-badge.warn {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+
+.topbar-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: min(480px, 52vw);
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
   background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.topbar-search:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.topbar-search:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.topbar-search-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.topbar-search-text {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmd-kbd {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-right: 6px;
+  gap: 7px;
+  margin-right: 4px;
 }
 
 .wordmark {
   font-weight: 700;
-  font-size: 16px;
+  font-size: 15px;
   letter-spacing: -0.045em;
   line-height: 1;
-}
-
-.phase-tag {
-  font-size: 10px;
-  color: var(--accent);
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  padding: 1px 5px;
 }
 
 .recent-select {
   max-width: 190px;
   border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  border-radius: 5px;
+  background: var(--bg-surface);
+  border-radius: 6px;
   padding: 4px 8px;
   font-size: 12px;
-}
-
-.workspace-pill {
-  max-width: 280px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  padding: 3px 8px;
 }
 
 .spacer {
@@ -1032,10 +1492,10 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  width: 48px;
+  width: 44px;
   padding: 10px 6px;
   border-right: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg-sidebar);
   flex-shrink: 0;
 }
 
@@ -1044,11 +1504,11 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   border: 1px solid transparent;
   background: transparent;
-  border-radius: 8px;
+  border-radius: 6px;
   color: var(--text-muted);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
@@ -1066,7 +1526,7 @@ onBeforeUnmount(() => {
 .rail-btn.active {
   background: var(--accent-muted);
   border-color: transparent;
-  color: var(--text-primary);
+  color: var(--accent);
 }
 
 .center-pane {
@@ -1093,6 +1553,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.editor-column.split-beside-agent {
   border-left: 1px solid var(--border-subtle);
 }
 
@@ -1102,6 +1565,7 @@ onBeforeUnmount(() => {
   min-width: 180px;
   min-height: 0;
   overflow: hidden;
+  background: var(--bg-sidebar);
 }
 
 .sidebar-shell > :deep(*) {
@@ -1124,7 +1588,7 @@ onBeforeUnmount(() => {
 
 .right-ai-panel {
   flex-shrink: 0;
-  min-width: 280px;
+  min-width: 320px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1136,9 +1600,174 @@ onBeforeUnmount(() => {
 .tabstrip {
   display: flex;
   align-items: stretch;
+  min-height: 40px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+}
+
+.tabstrip-switcher {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 6px 12px 6px 16px;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.tabs-scroll {
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+  min-width: 0;
   overflow-x: auto;
+}
+
+.editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  flex-shrink: 0;
+  margin-left: auto;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+}
+
+.tab-action {
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tab-action:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.tab-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tab-action.toggled {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.tab-action.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.ops-landing-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ops-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 6px 16px;
+  box-sizing: border-box;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.ops-header-switcher {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.ops-header-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ops-landing {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px;
+  overflow-y: auto;
+  background: var(--bg-canvas);
+}
+
+.ops-landing-shell {
+  width: 100%;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ops-landing-head h2 {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ops-landing-head p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.ops-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ops-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ops-card:hover {
+  background: var(--bg-elevated);
+  border-color: var(--accent);
+}
+
+.ops-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ops-card-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
 }
 
 .tab {
@@ -1470,12 +2099,36 @@ onBeforeUnmount(() => {
 .statusbar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   padding: 4px 12px;
   border-top: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg-sidebar);
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.status-mode-pill {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-muted);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.status-workspace {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.status-note {
+  color: var(--text-muted);
 }
 
 .git-pill {

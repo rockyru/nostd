@@ -11,12 +11,12 @@ export function ensureMonacoThemes(): void {
     inherit: true,
     rules: [],
     colors: {
-      'editor.background': '#0A0A0A',
-      'editorGutter.background': '#0A0A0A',
+      'editor.background': '#101010',
+      'editorGutter.background': '#101010',
       'editorLineNumber.foreground': '#737373',
-      'editorLineNumber.activeForeground': '#FAFAFA',
-      'editorCursor.foreground': '#B7F34D',
-      'editor.selectionBackground': '#B7F34D29',
+      'editorLineNumber.activeForeground': '#EDEDED',
+      'editorCursor.foreground': '#B5FA48',
+      'editor.selectionBackground': '#B5FA4829',
     },
   });
   monaco.editor.defineTheme('nostd-light', {

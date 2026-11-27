@@ -27,7 +27,20 @@ function parseQuestion(v: unknown): AgentQuestion | null {
   if (!q || typeof q.question !== 'string' || !q.question.trim()) return null;
   const options: AgentQuestionOption[] = Array.isArray(q.options)
     ? q.options.flatMap((o) => {
-        if (typeof o === 'string') return o.trim() ? [{ label: o }] : [];
+        if (typeof o === 'string') {
+          const trimmed = o.trim();
+          if (!trimmed) return [];
+          const sepIdx = trimmed.indexOf(' — ');
+          if (sepIdx > 0) {
+            return [
+              {
+                label: trimmed.slice(0, sepIdx).trim(),
+                description: trimmed.slice(sepIdx + 3).trim() || undefined,
+              },
+            ];
+          }
+          return [{ label: trimmed }];
+        }
         const r = asRecord(o);
         if (!r || typeof r.label !== 'string' || !r.label.trim()) return [];
         return [

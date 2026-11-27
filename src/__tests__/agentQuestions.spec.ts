@@ -35,6 +35,24 @@ describe('extractQuestions', () => {
     ]);
   });
 
+  it('splits string options on em-dash into label and description', () => {
+    const qs = extractQuestions({
+      rawInput: {
+        questions: [
+          {
+            question: 'Next step?',
+            is_multi_select: false,
+            options: ['Rebuild app — Compile a fresh release bundle', 'Plain option'],
+          },
+        ],
+      },
+    });
+    expect(qs[0].options).toEqual([
+      { label: 'Rebuild app', description: 'Compile a fresh release bundle' },
+      { label: 'Plain option' },
+    ]);
+  });
+
   it('ignores other tools', () => {
     expect(extractQuestions({ rawInput: { command: 'ls' } })).toEqual([]);
     expect(extractQuestions(null)).toEqual([]);

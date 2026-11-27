@@ -1,0 +1,153 @@
+<script setup lang="ts">
+import type { WorkspaceMode } from '../stores/workspace';
+
+defineProps<{
+  modelValue: WorkspaceMode;
+}>();
+
+const emit = defineEmits<{
+  (e: 'select', mode: WorkspaceMode): void;
+}>();
+
+const modeTabs: Array<{ id: WorkspaceMode; label: string; shortcut: string }> = [
+  { id: 'editor', label: 'Editor', shortcut: '⌘1' },
+  { id: 'agents', label: 'Agents', shortcut: '⌘2' },
+  { id: 'ops', label: 'Ops', shortcut: '⌘3' },
+];
+</script>
+
+<template>
+  <div class="mode-switcher">
+    <span id="workspace-mode-label" class="mode-label">Workspace</span>
+    <div class="mode-tabs" role="tablist" aria-labelledby="workspace-mode-label">
+      <button
+        v-for="m in modeTabs"
+        :key="m.id"
+        type="button"
+        role="tab"
+        class="mode-tab"
+        :class="{ active: modelValue === m.id }"
+        :aria-selected="modelValue === m.id"
+        :title="`${m.label} workspace (${m.shortcut})`"
+        @click="emit('select', m.id)"
+      >
+        <svg
+          class="mode-icon"
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <!-- Editor: code brackets -->
+          <template v-if="m.id === 'editor'">
+            <path d="m8 7-5 5 5 5" />
+            <path d="m16 7 5 5-5 5" />
+            <path d="m13.5 4-3 16" />
+          </template>
+          <!-- Agents: sparkles -->
+          <template v-else-if="m.id === 'agents'">
+            <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" />
+            <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" />
+          </template>
+          <!-- Ops: activity pulse -->
+          <template v-else>
+            <path d="M3 12h4l3-8 4 16 3-8h4" />
+          </template>
+        </svg>
+        <span>{{ m.label }}</span>
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.mode-switcher {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.mode-label {
+  display: flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted, var(--text-secondary));
+  user-select: none;
+}
+
+.mode-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.mode-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease;
+}
+
+.mode-tab::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.mode-tab:hover {
+  color: var(--text-primary);
+}
+
+.mode-tab:hover::after {
+  background: var(--border-subtle);
+}
+
+.mode-tab.active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.mode-tab.active .mode-icon {
+  color: var(--accent);
+}
+
+.mode-tab.active::after {
+  background: var(--accent);
+}
+
+.mode-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.mode-icon {
+  flex-shrink: 0;
+  display: block;
+}
+</style>

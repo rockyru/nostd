@@ -183,7 +183,7 @@ async function onOpenDeployments(): Promise<void> {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg-sidebar);
 }
 
 .panel-header {

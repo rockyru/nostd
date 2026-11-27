@@ -101,28 +101,158 @@ function highlightCodeLine(rawLine: string, lang: string): string {
   return out.join('');
 }
 
-export function renderInlineMarkdown(text: string): string {
-  let out = escapeHtml(text);
-  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+const COPY_ICON_SVG =
+  '<svg class="code-copy-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.75" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.25A1.75 1.75 0 0 0 8.75 1.5h-5A1.75 1.75 0 0 0 2 3.25v5c0 .97.78 1.75 1.75 1.75" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+
+/** Copy-to-clipboard button rendered in every fenced code block header (handled by `handleCodeCopyClick`). */
+export const CODE_COPY_BUTTON = `<button type="button" class="code-copy-btn" data-code-copy title="Copy code" aria-label="Copy code">${COPY_ICON_SVG}<span class="code-copy-label">Copy</span></button>`;
+
+function normalizeWorkspaceRoot(workspaceRoot?: string | null): string | null {
+  if (!workspaceRoot) return null;
+  const cleaned = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function toRelativeFileTarget(rawPath: string, workspaceRoot?: string | null): string {
+  const cleaned = rawPath.replace(/\\/g, '/');
+  const root = normalizeWorkspaceRoot(workspaceRoot);
+  if (root && cleaned.startsWith(`${root}/`)) {
+    return cleaned.slice(root.length + 1);
+  }
+  return cleaned;
+}
+
+function fileBaseName(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = normalized.lastIndexOf('/');
+  return idx === -1 ? normalized : normalized.slice(idx + 1) || normalized;
+}
+
+function renderFileChip(
+  rawPath: string,
+  workspaceRoot: string | null | undefined,
+  explicitLabel?: string,
+  lineNumber?: number | null,
+): string {
+  const relPath = toRelativeFileTarget(rawPath, workspaceRoot);
+  const base = fileBaseName(relPath);
+  const trimmedLabel = explicitLabel?.trim() ?? '';
+  const looksLikeFullPath =
+    trimmedLabel.startsWith('/') ||
+    trimmedLabel.startsWith('file://') ||
+    trimmedLabel.includes('/');
+  const visible =
+    trimmedLabel && !looksLikeFullPath
+      ? trimmedLabel
+      : lineNumber && lineNumber > 0
+        ? `${base}:${lineNumber}`
+        : base;
+  const title = lineNumber && lineNumber > 0 ? `${relPath}:${lineNumber}` : relPath;
+  const lineAttr = lineNumber && lineNumber > 0 ? ` data-file-line="${lineNumber}"` : '';
+  return `<button type="button" class="md-file-link" data-file-path="${escapeHtml(relPath)}"${lineAttr} title="${escapeHtml(title)}">${escapeHtml(visible)}</button>`;
+}
+
+function parseFileUri(uri: string): { path: string; line: number | null } | null {
+  if (!uri.startsWith('file://')) return null;
+  let rest = uri.slice('file://'.length);
+  let line: number | null = null;
+  const hashIdx = rest.indexOf('#');
+  if (hashIdx !== -1) {
+    const frag = rest.slice(hashIdx + 1);
+    rest = rest.slice(0, hashIdx);
+    const lineMatch = frag.match(/^L(\d+)/i);
+    if (lineMatch) line = Number(lineMatch[1]);
+  }
+  const colonLine = rest.match(/:(\d+)(?::\d+)?$/);
+  if (colonLine) {
+    line = line ?? Number(colonLine[1]);
+    rest = rest.slice(0, colonLine.index);
+  }
+  try {
+    rest = decodeURIComponent(rest);
+  } catch {
+    // keep raw path if malformed URI encoding
+  }
+  return rest ? { path: rest, line } : null;
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function renderInlineMarkdown(text: string, workspaceRoot?: string | null): string {
+  const placeholders: string[] = [];
+  const hold = (html: string): string => {
+    const idx = placeholders.push(html) - 1;
+    return `@@NOSTD_MD_${idx}@@`;
+  };
+
+  // 1. Markdown file:// links -> clickable filename chip
+  let staged = text.replace(/\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/g, (_m, label: string, uri: string) => {
+    const parsed = parseFileUri(uri);
+    if (!parsed) return _m;
+    return hold(renderFileChip(parsed.path, workspaceRoot, label, parsed.line));
+  });
+
+  // 2. Markdown http(s) links -> anchor
+  staged = staged.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+    (_m, label: string, url: string) =>
+      hold(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`),
+  );
+
+  const root = normalizeWorkspaceRoot(workspaceRoot);
+  const absPathRe = root
+    ? new RegExp(`${escapeRegExp(root)}/([^\\s\`'"()<>\\[\\]{},;]+)`, 'g')
+    : null;
+
+  // 3. Inline code spans (turn workspace-rooted absolute paths into clickable filename chips)
+  staged = staged.replace(/`([^`]+)`/g, (_m, code: string) => {
+    if (root && code.startsWith(`${root}/`) && !/\s/.test(code)) {
+      const m = code.match(/^(.+?)(?::(\d+)(?::\d+)?)?$/);
+      if (m) {
+        return hold(renderFileChip(m[1], root, undefined, m[2] ? Number(m[2]) : null));
+      }
+    }
+    return hold(`<code>${escapeHtml(code)}</code>`);
+  });
+
+  // 4. Bare workspace absolute paths in plain prose
+  if (absPathRe && root) {
+    staged = staged.replace(absPathRe, (full: string) => {
+      const cleaned = full.replace(/[.)]+$/, '');
+      const trailing = full.slice(cleaned.length);
+      const m = cleaned.match(/^(.+?)(?::(\d+)(?::\d+)?)?$/);
+      if (!m) return full;
+      return `${hold(renderFileChip(m[1], root, undefined, m[2] ? Number(m[2]) : null))}${trailing}`;
+    });
+  }
+
+  let out = escapeHtml(staged);
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  out = out.replace(
-    /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
-  );
+  out = out.replace(/@@NOSTD_MD_(\d+)@@/g, (_m, idxStr: string) => placeholders[Number(idxStr)] ?? '');
   return out;
 }
 
 /**
  * Renders an XSS-escaped Markdown subset (headings, ordered/unordered lists,
  * syntax-highlighted fenced code blocks, blockquotes, horizontal rules, tables,
- * and inline formatting) for both FilePreview and AI chat responses.
+ * clickable workspace file chips, and inline formatting) for both FilePreview
+ * and AI chat responses.
  */
-export function renderMarkdownHtml(source: string): string {
+export function renderMarkdownHtml(source: string, workspaceRoot?: string | null): string {
   const lines = source.split(/\r?\n/);
   const html: string[] = [];
   let inCode = false;
   let codeLang = '';
+  let codeHead = '';
+  let codeLines: string[] = [];
+  const closeCode = () => {
+    html.push(`${codeHead}${codeLines.join('\n')}</code></pre></div>`);
+    codeLines = [];
+    codeHead = '';
+  };
   let listTag: 'ul' | 'ol' | null = null;
   let inTable = false;
 
@@ -148,18 +278,17 @@ export function renderMarkdownHtml(source: string): string {
         inCode = true;
         codeLang = line.trim().slice(3).trim().toLowerCase();
         const label = escapeHtml(codeLang || 'code');
-        html.push(
-          `<div class="code-block"><div class="code-block-head"><span>${label}</span></div><pre><code>`,
-        );
+        codeHead = `<div class="code-block"><div class="code-block-head"><span>${label}</span>${CODE_COPY_BUTTON}</div><pre><code>`;
+        codeLines = [];
       } else {
         inCode = false;
         codeLang = '';
-        html.push('</code></pre></div>');
+        closeCode();
       }
       continue;
     }
     if (inCode) {
-      html.push(`${highlightCodeLine(line, codeLang)}\n`);
+      codeLines.push(highlightCodeLine(line, codeLang));
       continue;
     }
 
@@ -182,14 +311,14 @@ export function renderMarkdownHtml(source: string): string {
       closeList();
       closeTable();
       const level = heading[1].length;
-      html.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+      html.push(`<h${level}>${renderInlineMarkdown(heading[2], workspaceRoot)}</h${level}>`);
       continue;
     }
 
     if (trimmed.startsWith('> ')) {
       closeList();
       closeTable();
-      html.push(`<blockquote>${renderInlineMarkdown(trimmed.slice(2))}</blockquote>`);
+      html.push(`<blockquote>${renderInlineMarkdown(trimmed.slice(2), workspaceRoot)}</blockquote>`);
       continue;
     }
 
@@ -200,7 +329,7 @@ export function renderMarkdownHtml(source: string): string {
         html.push('<ul>');
         listTag = 'ul';
       }
-      html.push(`<li>${renderInlineMarkdown(trimmed.replace(/^[-*+]\s+/, ''))}</li>`);
+      html.push(`<li>${renderInlineMarkdown(trimmed.replace(/^[-*+]\s+/, ''), workspaceRoot)}</li>`);
       continue;
     }
 
@@ -211,7 +340,7 @@ export function renderMarkdownHtml(source: string): string {
         html.push('<ol>');
         listTag = 'ol';
       }
-      html.push(`<li>${renderInlineMarkdown(trimmed.replace(/^\d+\.\s+/, ''))}</li>`);
+      html.push(`<li>${renderInlineMarkdown(trimmed.replace(/^\d+\.\s+/, ''), workspaceRoot)}</li>`);
       continue;
     }
 
@@ -228,13 +357,13 @@ export function renderMarkdownHtml(source: string): string {
         inTable = true;
         html.push('<div class="table-scroll"><table><thead><tr>');
         for (const c of cells) {
-          html.push(`<th>${renderInlineMarkdown(c)}</th>`);
+          html.push(`<th>${renderInlineMarkdown(c, workspaceRoot)}</th>`);
         }
         html.push('</tr></thead><tbody>');
       } else {
         html.push('<tr>');
         for (const c of cells) {
-          html.push(`<td>${renderInlineMarkdown(c)}</td>`);
+          html.push(`<td>${renderInlineMarkdown(c, workspaceRoot)}</td>`);
         }
         html.push('</tr>');
       }
@@ -247,8 +376,10 @@ export function renderMarkdownHtml(source: string): string {
     const pctColon = trimmed.match(/^([^:]{2,42}):\s+(\d{1,3})%\s+used(?:\s*[·•-]\s*(.+))?$/i);
     if (pctColon) {
       const pct = Math.min(100, Number(pctColon[2]));
-      const label = renderInlineMarkdown(pctColon[1].trim());
-      const sub = pctColon[3] ? `<div class="md-metric-sub">${renderInlineMarkdown(pctColon[3].trim())}</div>` : '';
+      const label = renderInlineMarkdown(pctColon[1].trim(), workspaceRoot);
+      const sub = pctColon[3]
+        ? `<div class="md-metric-sub">${renderInlineMarkdown(pctColon[3].trim(), workspaceRoot)}</div>`
+        : '';
       html.push(
         `<div class="md-metric"><div class="md-metric-top"><span class="md-metric-label">${label}</span><span class="md-metric-pct">${pct}%</span></div><div class="md-metric-bar"><span style="width:${pct}%"></span></div>${sub}</div>`,
       );
@@ -259,8 +390,11 @@ export function renderMarkdownHtml(source: string): string {
     if (pctLead) {
       const pct = Math.min(100, Number(pctLead[1]));
       const parts = pctLead[2].split(/\s*[·•]\s*/);
-      const label = renderInlineMarkdown(parts[0] ?? pctLead[2]);
-      const sub = parts.length > 1 ? `<div class="md-metric-sub">${renderInlineMarkdown(parts.slice(1).join(' · '))}</div>` : '';
+      const label = renderInlineMarkdown(parts[0] ?? pctLead[2], workspaceRoot);
+      const sub =
+        parts.length > 1
+          ? `<div class="md-metric-sub">${renderInlineMarkdown(parts.slice(1).join(' · '), workspaceRoot)}</div>`
+          : '';
       html.push(
         `<div class="md-metric"><div class="md-metric-top"><span class="md-metric-label">${label}</span><span class="md-metric-pct">${pct}%</span></div><div class="md-metric-bar"><span style="width:${pct}%"></span></div>${sub}</div>`,
       );
@@ -268,23 +402,23 @@ export function renderMarkdownHtml(source: string): string {
     }
 
     if (/^(Last \d+[hd]\s*[·•]|What's contributing)/i.test(trimmed)) {
-      html.push(`<h4 class="md-subhead">${renderInlineMarkdown(trimmed)}</h4>`);
+      html.push(`<h4 class="md-subhead">${renderInlineMarkdown(trimmed, workspaceRoot)}</h4>`);
       continue;
     }
 
     const kvLine = trimmed.match(/^(Top [a-zA-Z ]{2,24}):\s+(.+)$/);
     if (kvLine) {
       html.push(
-        `<div class="md-kv"><span class="md-kv-key">${renderInlineMarkdown(kvLine[1])}</span><span class="md-kv-val">${renderInlineMarkdown(kvLine[2])}</span></div>`,
+        `<div class="md-kv"><span class="md-kv-key">${renderInlineMarkdown(kvLine[1], workspaceRoot)}</span><span class="md-kv-val">${renderInlineMarkdown(kvLine[2], workspaceRoot)}</span></div>`,
       );
       continue;
     }
 
-    html.push(`<p>${renderInlineMarkdown(trimmed)}</p>`);
+    html.push(`<p>${renderInlineMarkdown(trimmed, workspaceRoot)}</p>`);
   }
 
   closeList();
   closeTable();
-  if (inCode) html.push('</code></pre></div>');
+  if (inCode) closeCode();
   return html.join('\n');
 }
