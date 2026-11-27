@@ -23,6 +23,8 @@ import {
   buildFixPrompt,
   clampAutoFixRounds,
   isAutoFixEligible,
+  resolveReviewer,
+  type ReviewerChoice,
 } from '../utils/codeReview';
 import { useAgentsStore } from './agents';
 
@@ -31,8 +33,14 @@ export interface ReviewRun {
   reviewSessionId: string;
   /** The session whose changes were reviewed. */
   sourceSessionId: string;
+  /** Reviewer provider (may differ from the reviewed session's). */
   provider: AgentProviderId;
+  /** Reviewer model, or null for the provider default. */
+  model: string | null;
+  /** Billing of the reviewed session; gates the auto-fix loop. */
   billingMode: AgentBillingMode;
+  /** Billing of the reviewer session. */
+  reviewerBillingMode: AgentBillingMode;
   depth: ReviewDepth;
   scope: ReviewDiffScope;
   branch: string | null;
@@ -91,7 +99,13 @@ function loadSavedRuns(): ReviewRun[] {
             },
             loopEnded: r.autoFixRounds > 0 && !r.loopEnded ? 'Interrupted when nostd closed.' : r.loopEnded,
           }
-        : { ...r, treeId: r.treeId ?? null, approval: r.approval ?? null },
+        : {
+            ...r,
+            treeId: r.treeId ?? null,
+            approval: r.approval ?? null,
+            model: r.model ?? null,
+            reviewerBillingMode: r.reviewerBillingMode ?? r.billingMode,
+          },
     );
   } catch {
     return [];
@@ -100,6 +114,16 @@ function loadSavedRuns(): ReviewRun[] {
 
 const AUTO_FIX_KEY = 'nostd.review.autoFixApi';
 const AUTO_FIX_ROUNDS_KEY = 'nostd.review.autoFixRounds';
+const REVIEWERS_KEY = 'nostd.review.reviewers';
+
+function loadReviewers(): Partial<Record<string, ReviewerChoice>> {
+  try {
+    const v = JSON.parse(localStorage.getItem(REVIEWERS_KEY) ?? '{}');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
 
 /**
  * Read-only code review. Reviews start on a click. The only automatic
@@ -124,6 +148,17 @@ export const useReviewStore = defineStore('review', () => {
   const autoFixRounds = ref(clampAutoFixRounds(Number(localStorage.getItem(AUTO_FIX_ROUNDS_KEY) ?? 2)));
   watch(autoFixApi, (v) => localStorage.setItem(AUTO_FIX_KEY, v ? '1' : '0'));
   watch(autoFixRounds, (v) => localStorage.setItem(AUTO_FIX_ROUNDS_KEY, String(v)));
+
+  /** Reviewer per strategy key; missing = same provider as the session. */
+  const reviewers = ref<Partial<Record<string, ReviewerChoice>>>(loadReviewers());
+  watch(reviewers, (v) => localStorage.setItem(REVIEWERS_KEY, JSON.stringify(v)));
+
+  function setReviewer(strategyKey: string, choice: ReviewerChoice): void {
+    const next = { ...reviewers.value };
+    if (choice.provider === 'same') delete next[strategyKey];
+    else next[strategyKey] = { provider: choice.provider, model: choice.model.trim() || 'default' };
+    reviewers.value = next;
+  }
 
   function setAutoFix(enabled: boolean, rounds?: number): void {
     autoFixApi.value = enabled;
@@ -182,7 +217,10 @@ export const useReviewStore = defineStore('review', () => {
 
   async function startReview(opts: {
     sourceSessionId: string;
-    provider: AgentProviderId;
+    /** Reviewer provider/model; defaults to the strategy's reviewer setting. */
+    provider?: AgentProviderId;
+    model?: string | null;
+    strategyKey?: string;
     depth: ReviewDepth;
     scope: ReviewDiffScope;
     requirements: string | null;
@@ -196,6 +234,13 @@ export const useReviewStore = defineStore('review', () => {
     try {
       const source = agents.sessions.find((s) => s.id === opts.sourceSessionId);
       const billingMode: AgentBillingMode = source?.billingMode ?? 'unknown';
+      if (!source) {
+        error.value = 'The session to review is closed.';
+        return null;
+      }
+      const resolved = opts.provider
+        ? { provider: opts.provider, model: opts.model ?? null }
+        : resolveReviewer(reviewers.value, opts.strategyKey ?? 'manual', source.provider);
       const [request, policy] = await Promise.all([
         agentBuildReview(opts.sourceSessionId, {
           scope: opts.scope,
@@ -207,7 +252,7 @@ export const useReviewStore = defineStore('review', () => {
       ]);
       // Same working directory as the source so the reviewer can read the
       // changed files; always "ask" so nothing it tries is auto-approved.
-      const summary = await agents.startAcpSession(opts.provider, {
+      const summary = await agents.startAcpSession(resolved.provider, {
         workdir: source?.workdir ?? null,
         forceAsk: true,
       });
@@ -215,6 +260,11 @@ export const useReviewStore = defineStore('review', () => {
         error.value = agents.error ?? 'Could not start the review session.';
         return null;
       }
+      agents.setSessionModelOverride(summary.id, resolved.model);
+      const reviewerBillingMode: AgentBillingMode =
+        summary.billingMode ??
+        agents.providers.find((p) => p.provider === resolved.provider)?.billingMode ??
+        'unknown';
       const round = opts.chain?.round ?? 1;
       agents.renameSession(
         summary.id,
@@ -222,12 +272,16 @@ export const useReviewStore = defineStore('review', () => {
       );
       const loopRounds =
         opts.chain?.autoFixRounds ??
-        (autoFixApi.value && isAutoFixEligible(billingMode) ? autoFixRounds.value : 0);
+        (autoFixApi.value && isAutoFixEligible(billingMode) && isAutoFixEligible(reviewerBillingMode)
+          ? autoFixRounds.value
+          : 0);
       const run: ReviewRun = {
         reviewSessionId: summary.id,
         sourceSessionId: opts.sourceSessionId,
-        provider: opts.provider,
+        provider: resolved.provider,
+        model: resolved.model,
         billingMode,
+        reviewerBillingMode,
         depth: opts.depth,
         scope: opts.scope,
         branch: request.branch,
@@ -288,8 +342,11 @@ export const useReviewStore = defineStore('review', () => {
     const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
     if (!run || !isLoopActive(run)) return;
     // Re-check eligibility every round; never loop on subscription or local billing.
-    if (!isAutoFixEligible(run.billingMode)) {
-      patch(reviewSessionId, { loopEnded: 'Auto-fix runs only on metered API providers.' });
+    // Both the fixing session and the reviewer run unattended, so both must be metered.
+    if (!isAutoFixEligible(run.billingMode) || !isAutoFixEligible(run.reviewerBillingMode)) {
+      patch(reviewSessionId, {
+        loopEnded: 'Auto-fix runs only when both the session and the reviewer use metered API providers.',
+      });
       return;
     }
     if (run.report?.parseError) {
@@ -315,6 +372,7 @@ export const useReviewStore = defineStore('review', () => {
     await startReview({
       sourceSessionId: run.sourceSessionId,
       provider: run.provider,
+      model: run.model,
       depth: run.depth,
       scope: run.scope,
       requirements: run.requirements,
@@ -430,6 +488,8 @@ export const useReviewStore = defineStore('review', () => {
     autoFixRounds,
     maxAutoFixRounds: MAX_AUTO_FIX_ROUNDS,
     setAutoFix,
+    reviewers,
+    setReviewer,
     latestFor,
     isReviewSession,
     openFindings,

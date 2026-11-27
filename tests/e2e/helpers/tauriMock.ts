@@ -391,6 +391,8 @@ export async function installTauriMock(
             const prompt = String(args.prompt ?? '');
             const sess = sessions.get(sid);
             if (!sess) throw new Error('Session missing');
+            const w = window as unknown as { __nostdSentPrompts?: unknown[] };
+            (w.__nostdSentPrompts ??= []).push({ provider: sess.summary.provider, model: args.model ?? null, prompt });
             if (prompt.toLowerCase().includes('slow')) {
               sess.summary.state = 'running';
               sess.events.push({

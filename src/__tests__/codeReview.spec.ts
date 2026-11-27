@@ -101,3 +101,20 @@ describe('buildApprovalCommitMessage', () => {
     expect(buildApprovalCommitMessage([])).toBe('');
   });
 });
+
+describe('resolveReviewer', () => {
+  it('falls back to the session provider and ignores models for "same"', async () => {
+    const { resolveReviewer } = await import('../utils/codeReview');
+    expect(resolveReviewer({}, 'balanced', 'codex')).toEqual({ provider: 'codex', model: null });
+    expect(resolveReviewer({ balanced: { provider: 'same', model: 'opus' } }, 'balanced', 'codex')).toEqual({
+      provider: 'codex',
+      model: null,
+    });
+    const by = { precision: { provider: 'claude-terminal' as const, model: ' opus ' } };
+    expect(resolveReviewer(by, 'precision', 'codex')).toEqual({ provider: 'claude-terminal', model: 'opus' });
+    expect(resolveReviewer(by, 'economy', 'codex')).toEqual({ provider: 'codex', model: null });
+    expect(
+      resolveReviewer({ manual: { provider: 'claude-terminal', model: 'default' } }, 'manual', 'codex'),
+    ).toEqual({ provider: 'claude-terminal', model: null });
+  });
+});
