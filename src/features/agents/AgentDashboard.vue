@@ -266,6 +266,8 @@ function scheduleMeasureBump(): void {
   measureRafId = requestAnimationFrame(() => {
     measureRafId = null;
     measuredVersion.value += 1;
+    // Measured heights replace estimates and shift spacer sizes; re-pin.
+    if (stickToBottom.value) scrollToBottom(false);
   });
 }
 
@@ -578,11 +580,18 @@ onMounted(() => {
       viewportHeight.value = chatScrollRef.value.clientHeight || 640;
       scrollContainerObserver = new ResizeObserver((entries) => {
         const h = entries[0]?.contentRect.height ?? chatScrollRef.value?.clientHeight ?? 0;
-        if (h > 0) viewportHeight.value = h;
+        if (h > 0) {
+          viewportHeight.value = h;
+          // Pane became visible or resized: keep the tail in view.
+          if (stickToBottom.value) scrollToBottom(false);
+        }
       });
       scrollContainerObserver.observe(chatScrollRef.value);
     }
   }
+  // A restored session doesn't trigger the activeSessionId watcher, so the
+  // virtual window renders the tail while scrollTop stays at 0 (blank pane).
+  scrollToBottom(true);
   if (agents.providers.length === 0) {
     void agents.refreshProviders();
   }
