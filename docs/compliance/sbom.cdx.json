@@ -37,18 +37,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/ahash@0.8.14",
-      "name": "ahash",
-      "version": "0.8.14",
-      "purl": "pkg:cargo/ahash@0.8.14",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/aho-corasick@1.1.5",
       "name": "aho-corasick",
       "version": "1.1.5",
@@ -1621,18 +1609,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/hashbrown@0.14.5",
-      "name": "hashbrown",
-      "version": "0.14.5",
-      "purl": "pkg:cargo/hashbrown@0.14.5",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/hashbrown@0.17.2",
       "name": "hashbrown",
       "version": "0.17.2",
@@ -1645,10 +1621,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/hashlink@0.9.1",
+      "bom-ref": "pkg:cargo/hashlink@0.12.2",
       "name": "hashlink",
-      "version": "0.9.1",
-      "purl": "pkg:cargo/hashlink@0.9.1",
+      "version": "0.12.2",
+      "purl": "pkg:cargo/hashlink@0.12.2",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -2401,10 +2377,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/libsqlite3-sys@0.30.1",
+      "bom-ref": "pkg:cargo/libsqlite3-sys@0.40.0",
       "name": "libsqlite3-sys",
-      "version": "0.30.1",
-      "purl": "pkg:cargo/libsqlite3-sys@0.30.1",
+      "version": "0.40.0",
+      "purl": "pkg:cargo/libsqlite3-sys@0.40.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -3481,10 +3457,22 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/rusqlite@0.32.1",
+      "bom-ref": "pkg:cargo/rsqlite-vfs@0.2.0",
+      "name": "rsqlite-vfs",
+      "version": "0.2.0",
+      "purl": "pkg:cargo/rsqlite-vfs@0.2.0",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/rusqlite@0.43.0",
       "name": "rusqlite",
-      "version": "0.32.1",
-      "purl": "pkg:cargo/rusqlite@0.32.1",
+      "version": "0.43.0",
+      "purl": "pkg:cargo/rusqlite@0.43.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -3989,6 +3977,18 @@
       "name": "soup3-sys",
       "version": "0.5.0",
       "purl": "pkg:cargo/soup3-sys@0.5.0",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/sqlite-wasm-rs@0.6.3",
+      "name": "sqlite-wasm-rs",
+      "version": "0.6.3",
+      "purl": "pkg:cargo/sqlite-wasm-rs@0.6.3",
       "licenses": [
         {
           "expression": "MIT"
@@ -5665,30 +5665,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/zerocopy@0.8.66",
-      "name": "zerocopy",
-      "version": "0.8.66",
-      "purl": "pkg:cargo/zerocopy@0.8.66",
-      "licenses": [
-        {
-          "expression": "BSD-2-Clause OR Apache-2.0 OR MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/zerocopy-derive@0.8.66",
-      "name": "zerocopy-derive",
-      "version": "0.8.66",
-      "purl": "pkg:cargo/zerocopy-derive@0.8.66",
-      "licenses": [
-        {
-          "expression": "BSD-2-Clause OR Apache-2.0 OR MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/zerofrom@0.1.8",
       "name": "zerofrom",
       "version": "0.1.8",
@@ -5916,11 +5892,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/happy-dom@17.6.3",
+      "bom-ref": "pkg:npm/happy-dom@21.0.4",
       "name": "happy-dom",
-      "version": "17.6.3",
+      "version": "21.0.4",
       "scope": "optional",
-      "purl": "pkg:npm/happy-dom@17.6.3",
+      "purl": "pkg:npm/happy-dom@21.0.4",
       "licenses": [
         {
           "expression": "MIT"
@@ -5942,11 +5918,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/pinia@3.0.4",
+      "bom-ref": "pkg:npm/pinia@4.1.0",
       "name": "pinia",
-      "version": "3.0.4",
+      "version": "4.1.0",
       "scope": "required",
-      "purl": "pkg:npm/pinia@3.0.4",
+      "purl": "pkg:npm/pinia@4.1.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -5955,11 +5931,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/typescript@5.8.3",
+      "bom-ref": "pkg:npm/typescript@6.0.3",
       "name": "typescript",
-      "version": "5.8.3",
+      "version": "6.0.3",
       "scope": "optional",
-      "purl": "pkg:npm/typescript@5.8.3",
+      "purl": "pkg:npm/typescript@6.0.3",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -5994,11 +5970,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/vitest@3.2.7",
+      "bom-ref": "pkg:npm/vitest@5.1.2",
       "name": "vitest",
-      "version": "3.2.7",
+      "version": "5.1.2",
       "scope": "optional",
-      "purl": "pkg:npm/vitest@3.2.7",
+      "purl": "pkg:npm/vitest@5.1.2",
       "licenses": [
         {
           "expression": "MIT"

@@ -4,7 +4,8 @@
 #
 # Usage: pnpm ci:local            # everything
 #        pnpm ci:local frontend   # only the frontend job
-#        pnpm ci:local rust       # only the Rust job (incl. SBOM check)
+#        pnpm ci:local rust       # only the Rust job
+# Every scope also runs the SBOM/license check (it covers npm and Cargo).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,8 +63,11 @@ if [ "$SCOPE" != frontend ]; then
   step "Check Rust formatting" cargo fmt --manifest-path "$MANIFEST" --all -- --check
   step "Run Clippy" cargo clippy --manifest-path "$MANIFEST" --all-targets --locked -- -D warnings
   step "Run Rust tests" cargo test --manifest-path "$MANIFEST" --locked
-  step "Verify SBOM and license compliance" python3 scripts/generate_sbom.py --check
 fi
+
+# CI runs this in the Rust job, but the SBOM covers npm packages too, so a
+# frontend-only dependency bump can make it stale. Always check it.
+step "Verify SBOM and license compliance" python3 scripts/generate_sbom.py --check
 
 CURRENT=""
 printf '\n\033[1;32m✓ CI checks passed (%s) in %ss\033[0m\n' "$SCOPE" "$((SECONDS - START))"
