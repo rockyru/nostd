@@ -447,6 +447,66 @@ describe('agents store', () => {
     expect(store.isTurnRunning('sess-a')).toBe(false);
   });
 
+  it('drains a session queue in the background while another session is open', async () => {
+    const store = useAgentsStore();
+    const summary = (id: string) => ({
+      id,
+      provider: 'claude-terminal' as const,
+      billingMode: 'subscription' as const,
+      state: 'ready' as const,
+      remoteSessionId: `remote-${id}`,
+      authMethods: ['claude-cli'],
+      agentName: 'Claude Code',
+      agentVersion: null,
+      lastError: null,
+    });
+    vi.mocked(ipcClient.agentStartAcpSession)
+      .mockResolvedValueOnce(summary('sess-a'))
+      .mockResolvedValueOnce(summary('sess-b'));
+    vi.mocked(ipcClient.agentGetSession).mockImplementation(async (id: string) => ({
+      summary: summary(id),
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    }));
+    await store.startAcpSession('claude-terminal');
+    await store.startAcpSession('claude-terminal', { focus: false });
+    store.openSession('sess-a');
+
+    let finishFirst!: () => void;
+    const first = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    vi.mocked(ipcClient.agentSendPrompt)
+      .mockImplementationOnce(async () => {
+        await first;
+        return { sessionId: 'sess-a', state: 'ready', result: { stopReason: 'end_turn' } };
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'sess-a',
+        state: 'ready',
+        result: { stopReason: 'end_turn' },
+      });
+
+    const sending = store.sendPrompt('first');
+    await store.sendPrompt('follow-up');
+    expect(store.queuedPrompts.map((q) => q.text)).toEqual(['follow-up']);
+
+    // Move to another session before A's turn ends; A's queue still drains.
+    store.openSession('sess-b');
+    finishFirst();
+    await sending;
+
+    expect(store.queuedPrompts).toHaveLength(0);
+    expect(ipcClient.agentSendPrompt).toHaveBeenNthCalledWith(2, 'sess-a', 'follow-up', null, null, []);
+    expect(store.isTurnRunning('sess-a')).toBe(false);
+    expect(store.activeSessionId).toBe('sess-b');
+    expect(store.userPrompts.filter((p) => p.sessionId === 'sess-a').map((p) => p.text)).toEqual([
+      'first',
+      'follow-up',
+    ]);
+  });
+
   it('queues follow-up prompts while a turn is processing and drains them in order', async () => {
     const store = useAgentsStore();
     vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce({

@@ -799,6 +799,25 @@ export const useAgentsStore = defineStore('agents', () => {
     queuedPrompts.value = queuedPrompts.value.filter((q) => q.id !== id);
   }
 
+  /** Last event sequence of a session, so a new prompt lands in the right place. */
+  async function lastSequenceOf(sid: string): Promise<number> {
+    if (activeSessionId.value === sid) {
+      return activeDetail.value?.events[activeDetail.value.events.length - 1]?.sequence ?? 0;
+    }
+    try {
+      const detail = await agentGetSession(sid);
+      return detail.events[detail.events.length - 1]?.sequence ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Names a session in an error shown while another session is open. */
+  function sessionErrorLabel(sid: string): string {
+    const title = sessionTitles.value[sid]?.trim();
+    return title ? `Session "${title}"` : 'A background session';
+  }
+
   async function sendPrompt(prompt: string, attachments: PromptAttachment[] = []): Promise<void> {
     if (!activeSessionId.value || !prompt.trim()) return;
     const sid = activeSessionId.value;
@@ -824,8 +843,10 @@ export const useAgentsStore = defineStore('agents', () => {
     promptStartedAt.value = { ...promptStartedAt.value, [sid]: Date.now() };
 
     try {
-      while (nextText && activeSessionId.value === sid) {
-        const lastSeq = activeDetail.value?.events[activeDetail.value.events.length - 1]?.sequence ?? 0;
+      // Runs to the end of this session's queue even if you open another
+      // session meanwhile; each session's queue drains on its own.
+      while (nextText) {
+        const lastSeq = await lastSequenceOf(sid);
         userPrompts.value = [
           ...userPrompts.value,
           {
@@ -837,12 +858,13 @@ export const useAgentsStore = defineStore('agents', () => {
           },
         ];
 
+        // Live updates only matter while this session is on screen.
         const pollTimer = setInterval(() => {
-          void refreshActiveSession(false, false, true);
+          if (activeSessionId.value === sid) void refreshActiveSession(false, false, true);
         }, 150);
 
         try {
-          clearError();
+          if (activeSessionId.value === sid) clearError();
           const sessProvider = sessions.value.find((s) => s.id === sid)?.provider;
           const pickedModel =
             sessionModelOverrides.value[sid] ??
@@ -865,18 +887,21 @@ export const useAgentsStore = defineStore('agents', () => {
             stoppedTurn = true;
           }
           clearInterval(pollTimer);
-          await refreshActiveSession(false, true);
+          if (activeSessionId.value === sid) await refreshActiveSession(false, true);
         } catch (err) {
           clearInterval(pollTimer);
-          error.value = formatIpcError(err);
-          await refreshActiveSession(false, true);
+          const msg = formatIpcError(err);
+          error.value =
+            activeSessionId.value === sid ? msg : `${sessionErrorLabel(sid)}: ${msg}`;
+          if (activeSessionId.value === sid) await refreshActiveSession(false, true);
         } finally {
           clearInterval(pollTimer);
         }
         // Save after every turn so a restart can resume this conversation.
         void persistSession(sid);
 
-        if (activeSessionId.value !== sid) {
+        // Session closed meanwhile: nothing left to send to.
+        if (!sessions.value.some((s) => s.id === sid)) {
           nextText = null;
           break;
         }
