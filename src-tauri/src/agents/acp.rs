@@ -981,6 +981,27 @@ impl AcpClient {
         Ok(res)
     }
 
+    /// Asks the agent to stop the running prompt (ACP `session/cancel`
+    /// notification). The pending `session/prompt` then returns with
+    /// `stopReason: "cancelled"`.
+    pub fn cancel(&self, session_id: &str) -> Result<(), AppError> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": { "sessionId": session_id }
+        });
+        let mut guard = self
+            .stdin
+            .lock()
+            .map_err(|_| AppError::AgentError("ACP stdin lock poisoned".into()))?;
+        let writer = guard
+            .as_mut()
+            .ok_or_else(|| AppError::AgentError("Agent stdin closed".into()))?;
+        writeln!(writer, "{payload}")
+            .and_then(|_| writer.flush())
+            .map_err(|e| AppError::AgentError(format!("Failed writing session/cancel: {e}")))
+    }
+
     pub fn malformed_line_count(&self) -> u64 {
         self.malformed_lines.load(Ordering::SeqCst)
     }

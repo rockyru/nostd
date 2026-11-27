@@ -380,6 +380,10 @@ const executionStatus = computed<{
   return { visible: false, tone: 'idle', label: 'Ready' };
 });
 
+const isStopping = computed(
+  () => Boolean(agents.activeSessionId && agents.stoppingSessionIds.includes(agents.activeSessionId)),
+);
+
 function onComposerEscape(): void {
   if (showSlashMenu.value) {
     showSlashMenu.value = false;
@@ -833,8 +837,9 @@ defineExpose({ setDraftAndFocus });
             v-if="agents.loading"
             type="button"
             class="btn stop-btn"
-            title="Interrupt agent (Esc)"
-            aria-label="Interrupt agent"
+            :disabled="isStopping"
+            :title="isStopping ? 'Stopping…' : 'Stop the reply (Esc). The conversation is kept.'"
+            :aria-label="isStopping ? 'Stopping' : 'Stop reply'"
             @click="emit('interrupt')"
           >
             <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
@@ -867,7 +872,7 @@ defineExpose({ setDraftAndFocus });
         <span>⌘↵ Allow once · ⇧⌘↵ Always allow</span>
       </template>
       <template v-else-if="agents.loading">
-        <span>↵ Queue message · Esc Interrupt agent</span>
+        <span>↵ Queue message · Esc Stop reply</span>
       </template>
       <template v-else>
         <span>↵ Send · ⇧↵ New line · / Commands</span>

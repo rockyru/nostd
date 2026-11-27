@@ -76,7 +76,7 @@ interface ChatTimelineItem {
   text: string;
   title?: string;
   status?: string;
-  noticeTone?: 'warn' | 'compact';
+  noticeTone?: 'warn' | 'compact' | 'stopped';
   raw?: unknown;
   attachments?: PromptAttachment[];
   diffs?: ToolDiff[];
@@ -88,6 +88,7 @@ const workspace = useWorkspaceStore();
 
 /** Emitted by the backend when a restored agent could not reopen its context. */
 const CONTEXT_RESET_METHOD = 'nostd/context-reset';
+const TURN_STOPPED_METHOD = 'nostd/turn-stopped';
 
 /** Events since the agent's current context began (after the last reset marker). */
 function eventsInCurrentContext(events: AgentEvent[]): AgentEvent[] {
@@ -178,9 +179,10 @@ async function reviewChangesCard(entries: ChangesEntry[]): Promise<void> {
   }
 }
 
+/** Stops the running reply in place; the conversation and its context stay. */
 async function onInterruptActiveSession(): Promise<void> {
   if (!agents.activeSession) return;
-  await agents.restartSession(agents.activeSession.id);
+  await agents.stopPrompt(agents.activeSession.id);
 }
 
 function openExplorerToAttachContext(): void {
@@ -619,6 +621,15 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
         kind: 'notice',
         noticeTone: 'warn',
         text: typeof reason === 'string' ? reason : 'The agent started a fresh context.',
+      });
+      continue;
+    }
+    if (ev.method === TURN_STOPPED_METHOD) {
+      items.push({
+        id: `stopped-${ev.sequence}`,
+        kind: 'notice',
+        noticeTone: 'stopped',
+        text: 'Stopped by you',
       });
       continue;
     }
@@ -3343,7 +3354,8 @@ async function openChangeDiffInSplit(
   color: var(--warn);
 }
 
-.context-notice.compact .context-notice-text {
+.context-notice.compact .context-notice-text,
+.context-notice.stopped .context-notice-text {
   display: inline-flex;
   align-items: center;
   gap: 6px;

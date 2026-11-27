@@ -14,6 +14,7 @@ vi.mock('../ipc/client', async (importOriginal) => {
     agentStartAcpSession: vi.fn(),
     agentSendPrompt: vi.fn(),
     agentRespondPermission: vi.fn(),
+    agentCancelPrompt: vi.fn(),
     agentSetApprovalMode: vi.fn(),
     agentGetSession: vi.fn(),
     agentCloseSession: vi.fn(),
@@ -235,6 +236,57 @@ describe('agents store', () => {
     expect(store.activeSessionId).toBeNull();
     expect(store.activeDetail).toBeNull();
     expect(store.userPrompts).toHaveLength(0);
+  });
+
+  it('stops a running reply in place and keeps queued messages waiting', async () => {
+    const store = useAgentsStore();
+    const summary = {
+      id: 'sess-stop',
+      provider: 'codex' as const,
+      billingMode: 'subscription' as const,
+      state: 'ready' as const,
+      remoteSessionId: 'thr-1',
+      authMethods: ['chatgpt'],
+      agentName: 'Codex',
+      agentVersion: null,
+      lastError: null,
+    };
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce(summary);
+    vi.mocked(ipcClient.agentGetSession).mockResolvedValue({
+      summary,
+      events: [],
+      pendingPermissions: [],
+      stderrPreview: '',
+    });
+    await store.startAcpSession('codex');
+
+    let finishTurn!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finishTurn = resolve;
+    });
+    vi.mocked(ipcClient.agentSendPrompt).mockImplementationOnce(async () => {
+      await turn;
+      return { sessionId: 'sess-stop', state: 'ready', result: { stopReason: 'cancelled' } };
+    });
+    vi.mocked(ipcClient.agentCancelPrompt).mockImplementationOnce(async () => {
+      finishTurn();
+      return { ...summary, state: 'canceling' as const };
+    });
+
+    const running = store.sendPrompt('long task');
+    await store.sendPrompt('follow-up');
+    expect(store.queuedPrompts).toHaveLength(1);
+
+    await store.stopPrompt('sess-stop');
+    expect(ipcClient.agentCancelPrompt).toHaveBeenCalledWith('sess-stop');
+    await running;
+
+    expect(store.loading).toBe(false);
+    expect(store.stoppingSessionIds).toEqual([]);
+    // Not closed or restarted, and the queued follow-up did not start.
+    expect(ipcClient.agentCloseSession).not.toHaveBeenCalled();
+    expect(ipcClient.agentSendPrompt).toHaveBeenCalledTimes(1);
+    expect(store.queuedPrompts.map((q) => q.text)).toEqual(['follow-up']);
   });
 
   it('queues follow-up prompts while a turn is processing and drains them in order', async () => {

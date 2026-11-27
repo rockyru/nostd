@@ -136,6 +136,20 @@ function handleRequest(msg) {
       return;
     }
 
+    if (mode === 'cancellable') {
+      // Streams one chunk, then waits for session/cancel.
+      pendingPromptId = msg.id;
+      sendJson({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: msg.params?.sessionId ?? 'fake-session-1',
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working' } },
+        },
+      });
+      return;
+    }
+
     if (mode === 'permission-flow') {
       pendingPromptId = msg.id;
       sendJson({
@@ -217,6 +231,13 @@ rl.on('line', (line) => {
         permissionOutcome: outcome,
       },
     });
+    return;
+  }
+
+  if (parsed.method === 'session/cancel' && parsed.id === undefined && pendingPromptId !== null) {
+    const promptId = pendingPromptId;
+    pendingPromptId = null;
+    sendJson({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'cancelled' } });
     return;
   }
 

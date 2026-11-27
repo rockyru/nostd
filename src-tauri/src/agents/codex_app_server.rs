@@ -369,6 +369,7 @@ pub struct CodexAppServerClient {
     pending_approvals: Arc<AtomicU64>,
     stderr_buffer: Arc<Mutex<BoundedStderrBuffer>>,
     has_started_turn: AtomicBool,
+    cancel_requested: AtomicBool,
     stdout_thread: Mutex<Option<JoinHandle<()>>>,
     stderr_thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -617,6 +618,7 @@ impl CodexAppServerClient {
             pending_approvals,
             stderr_buffer,
             has_started_turn: AtomicBool::new(false),
+            cancel_requested: AtomicBool::new(false),
             stdout_thread: Mutex::new(Some(stdout_thread)),
             stderr_thread: Mutex::new(Some(stderr_thread)),
         })
@@ -749,6 +751,7 @@ impl CodexAppServerClient {
         }
         self.coalesce_floor_seq
             .store(self.event_seq.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.cancel_requested.store(false, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         if let Ok(mut g) = self.turn_done.lock() {
             *g = Some(tx);
@@ -773,6 +776,13 @@ impl CodexAppServerClient {
 
         let idle_ms = idle_timeout.as_millis().max(1) as u64;
         let result = loop {
+            // Stop requested: interrupt once Codex has reported the turn id.
+            if self.cancel_requested.load(Ordering::SeqCst)
+                && self.active_turn_id.lock().ok().is_some_and(|g| g.is_some())
+            {
+                self.cancel_requested.store(false, Ordering::SeqCst);
+                self.interrupt(thread_id);
+            }
             if self.pending_approvals.load(Ordering::SeqCst) > 0 {
                 self.last_activity_ms
                     .store(elapsed_ms(self.epoch), Ordering::SeqCst);
@@ -817,6 +827,12 @@ impl CodexAppServerClient {
                 self.push_local_event(CODEX_RATE_LIMITS_METHOD, json!({ "rateLimits": limits }));
             }
         }
+    }
+
+    /// Requests that the running turn stop (`turn/interrupt`). `prompt` then
+    /// returns `stopReason: "cancelled"`.
+    pub fn cancel(&self) {
+        self.cancel_requested.store(true, Ordering::SeqCst);
     }
 
     fn interrupt(&self, thread_id: &str) {
@@ -1160,6 +1176,62 @@ mod tests {
         let reply = texts(&client.events(), "agent_message_chunk");
         println!("reply: {reply:?}");
         assert!(reply.contains("OK"));
+        client.shutdown();
+    }
+
+    /// Live stop against the installed Codex (uses a little plan usage).
+    /// Run manually: `cargo test live_codex_interrupt -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_codex_interrupt() {
+        let bin = crate::agents::providers::resolve_provider_binary(
+            crate::agents::protocol::Provider::Codex,
+        )
+        .expect("codex installed");
+        let args = vec![
+            "app-server".to_string(),
+            "--listen".into(),
+            "stdio://".into(),
+        ];
+        let cwd = repo_root().join("fixtures/sample-workspace");
+        let client = Arc::new(
+            CodexAppServerClient::spawn(
+                &bin,
+                &args,
+                &cwd,
+                &[],
+                Box::new(|_| PermissionDecision::Deny),
+            )
+            .expect("spawn codex"),
+        );
+        client
+            .initialize("live-test", Duration::from_secs(15))
+            .unwrap();
+        let thread = client
+            .start_thread(&cwd, ApprovalMode::Ask, Duration::from_secs(15))
+            .unwrap();
+        let runner = Arc::clone(&client);
+        let t = thread.clone();
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || {
+            runner.prompt(
+                &t,
+                "Write the numbers from 1 to 400, one per line, with a short fact about each.",
+                &[],
+                ApprovalMode::Ask,
+                Duration::from_secs(120),
+            )
+        });
+        std::thread::sleep(Duration::from_secs(4));
+        client.cancel();
+        let res = handle.join().unwrap().expect("interrupted turn");
+        println!(
+            "stopReason={} after {:?}",
+            res["stopReason"],
+            started.elapsed()
+        );
+        assert_eq!(res["stopReason"], "cancelled");
+        assert!(started.elapsed() < Duration::from_secs(30));
         client.shutdown();
     }
 
