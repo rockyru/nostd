@@ -3032,12 +3032,6 @@ async function openChangeDiffInSplit(
   color: var(--text-muted);
 }
 
-.provider-check {
-  color: var(--accent);
-  font-weight: 700;
-  font-size: 11px;
-}
-
 .provider-empty {
   padding: 10px 8px;
   text-align: center;

@@ -660,7 +660,7 @@ defineExpose({ setDraftAndFocus });
               title="Switch subscription account or add another for this AI"
               @click="toggleAccountMenu"
             >
-              <span>Sub: {{ currentProfileLabel }}</span>
+              <span>Subs: {{ currentProfileLabel }}</span>
               <svg
                 class="caret"
                 :class="{ open: accountMenuOpen }"
@@ -727,7 +727,7 @@ defineExpose({ setDraftAndFocus });
                   v-model="newAccountLabel"
                   type="text"
                   class="ai-picker-search"
-                  placeholder="Add sub (e.g. Work Pro)..."
+                  placeholder="Add Subs (e.g. Work Pro)..."
                 />
                 <button
                   type="submit"
