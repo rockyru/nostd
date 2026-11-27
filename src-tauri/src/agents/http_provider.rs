@@ -981,6 +981,41 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
+    fn read_full_http_request(stream: &mut std::net::TcpStream) -> String {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut header_end: Option<usize> = None;
+        let mut content_length: usize = 0;
+
+        loop {
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = pos + 4;
+                    header_end = Some(end);
+                    let headers = String::from_utf8_lossy(&raw[..end]);
+                    for line in headers.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse::<usize>().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if raw.len() >= end + content_length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&raw).to_string()
+    }
+
     fn spawn_mock_http<F>(handler: F) -> (String, thread::JoinHandle<()>)
     where
         F: FnOnce(String, std::net::TcpStream) + Send + 'static,
@@ -989,9 +1024,8 @@ mod tests {
         let port = listener.local_addr().expect("addr").port();
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let req = read_full_http_request(&mut stream);
             handler(req, stream);
         });
         (format!("http://127.0.0.1:{port}"), handle)
