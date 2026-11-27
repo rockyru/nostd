@@ -7,6 +7,7 @@ import { useWorkspaceTasksStore } from '../../stores/workspaceTasks';
 import { dependencyOrder } from '../../utils/repoDependencies';
 import { planLayers, scheduleLayers, type WorkspaceTaskRepoState } from '../../utils/workspaceTask';
 import { isChatProvider, providerShortLabel } from './providerInstall';
+import WorkspaceTaskReview from './WorkspaceTaskReview.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
@@ -215,6 +216,7 @@ function openRepoSession(sessionId: string): void {
       >
         Continue anyway (step {{ blockedLayer(o)! + 1 }})
       </button>
+      <WorkspaceTaskReview :orchestration="o" />
     </div>
   </section>
 </template>

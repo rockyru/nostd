@@ -184,6 +184,53 @@ pub fn git_review_diff(
     })
 }
 
+/// Lines added/removed in one file of a review diff.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewFileStat {
+    pub path: String,
+    pub additions: u32,
+    pub deletions: u32,
+}
+
+/// Per-file +/- counts parsed from a review diff (including the synthetic
+/// untracked-file entries `git_review_diff` appends). Binary files count 0/0.
+pub fn diff_file_stats(diff: &str) -> Vec<ReviewFileStat> {
+    let mut out: Vec<ReviewFileStat> = Vec::new();
+    let mut in_body = false;
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            // "a/<old> b/<new>": the new path follows the last " b/".
+            let path = rest
+                .rfind(" b/")
+                .map(|i| rest[i + 3..].to_string())
+                .unwrap_or_else(|| rest.to_string());
+            out.push(ReviewFileStat {
+                path,
+                additions: 0,
+                deletions: 0,
+            });
+            in_body = false;
+            continue;
+        }
+        let Some(cur) = out.last_mut() else {
+            continue;
+        };
+        if !in_body {
+            if line.starts_with("+++ ") || line.starts_with("@@") {
+                in_body = true;
+            }
+            continue;
+        }
+        if line.starts_with('+') {
+            cur.additions += 1;
+        } else if line.starts_with('-') {
+            cur.deletions += 1;
+        }
+    }
+    out
+}
+
 /// Result of committing an approved change set.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -411,6 +458,33 @@ pub fn publish_approved_commit(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diff_file_stats_counts_hunks_and_untracked_files() {
+        let diff = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n ctx\n-old\n--- not a header\n+new\n+more\ndiff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\ndiff --git a/new.txt b/new.txt\nnew file (untracked)\n--- /dev/null\n+++ b/new.txt\n+one\n+two\n\n(3 more untracked files omitted)\n";
+        let stats = diff_file_stats(diff);
+        assert_eq!(
+            stats,
+            vec![
+                ReviewFileStat {
+                    path: "src/a.rs".into(),
+                    additions: 2,
+                    deletions: 2
+                },
+                ReviewFileStat {
+                    path: "img.png".into(),
+                    additions: 0,
+                    deletions: 0
+                },
+                ReviewFileStat {
+                    path: "new.txt".into(),
+                    additions: 2,
+                    deletions: 0
+                },
+            ]
+        );
+        assert!(diff_file_stats("").is_empty());
+    }
+
     use super::*;
     use tempfile::tempdir;
 

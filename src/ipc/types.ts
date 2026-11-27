@@ -917,6 +917,19 @@ export interface ReviewRequest {
   treeId: string | null;
 }
 
+/** +/- lines of one changed file (W9 combined review). */
+export interface ReviewFileStat {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+/** A session's uncommitted change set as per-file counts. */
+export interface ReviewDiffStat {
+  branch: string | null;
+  files: ReviewFileStat[];
+}
+
 export interface ReviewPublishResult {
   branch: string;
   url: string;

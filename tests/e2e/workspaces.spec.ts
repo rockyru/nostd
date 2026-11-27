@@ -304,6 +304,48 @@ test.describe('multi-repository workspaces', () => {
     expect(autoApprove).toBe(false);
     await expect(repoRow('pulse-web').getByRole('button', { name: 'Open' })).toBeVisible();
 
+    // W9: combined review grouped by repository in dependency order.
+    await task.getByTestId('workspace-review-toggle').click();
+    const review = task.getByTestId('workspace-review');
+    const reviewRows = review.getByTestId('workspace-review-repo');
+    await expect(reviewRows).toHaveCount(3);
+    await expect(reviewRows.nth(0)).toContainText('demo-repo');
+    await expect(reviewRows.nth(0)).toContainText('No changes');
+    await expect(reviewRows.nth(1)).toContainText('pulse-api');
+    await expect(reviewRows.nth(1).getByTestId('workspace-review-stat')).toHaveText('2 files · +5 −2');
+    await expect(reviewRows.nth(2)).toContainText('pulse-web');
+    await expect(review.getByTestId('workspace-review-total')).toHaveText('4 files · +10 −4');
+    await expect(reviewRows.nth(1).getByTestId('workspace-review-validation')).toHaveText(
+      'Checks: no check configured',
+    );
+    await reviewRows.nth(1).getByRole('button', { name: 'pulse-api' }).click();
+    await expect(reviewRows.nth(1)).toContainText('pulse-api/src/user.ts');
+    // Nothing was committed or published by opening the review.
+    const writes = await page.evaluate(() =>
+      (
+        window as unknown as { __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string }> } }
+      ).__NOSTD_E2E__.invokedCommands.filter((c) => c.cmd === 'agent_review_commit' || c.cmd === 'agent_review_publish').length,
+    );
+    expect(writes).toBe(0);
+
+    // Integration review: one more session, not isolated, still asking for approvals.
+    await review.getByTestId('workspace-review-integration').click();
+    await expect.poll(async () => (await starts()).length).toBe(4);
+    expect((await starts())[3].isolate).toBe(false);
+    const integrationPrompt = await page.evaluate(() => {
+      const p = (window as unknown as { __nostdSentPrompts: Array<{ prompt: string }> }).__nostdSentPrompts;
+      return p[p.length - 1].prompt;
+    });
+    expect(integrationPrompt).toContain('READ-ONLY CROSS-REPOSITORY INTEGRATION REVIEW');
+    expect(integrationPrompt).toContain('pulse-api/src/user.ts +4 -2');
+    expect(
+      await page.evaluate(() =>
+        (
+          window as unknown as { __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string }> } }
+        ).__NOSTD_E2E__.invokedCommands.some((c) => c.cmd === 'agent_set_approval_mode'),
+      ),
+    ).toBe(false);
+
     expect(tracker.errors).toEqual([]);
   });
 });

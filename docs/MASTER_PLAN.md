@@ -738,6 +738,8 @@ A workspace orchestrator plans a cross-repository task, delegates one agent per 
 
 W8 slice (implemented): a "Workspace task" in Agents mode takes one task, the repositories to involve and a provider/profile, shows the plan as dependency steps, and only on explicit confirm starts one isolated-worktree session per repository with a preamble (repository, role, dependencies, dependents). A step starts when every session of earlier steps has finished its turn, or when the user chooses "Continue anyway"; a failure holds later steps. Orchestrations (redacted task, provider, profile, per-repository layer/status/session id, released step) persist in SQLite (migration v10) and are removed with their workspace. Per-repository validation, the integration/review step and coordinated PRs remain for W9/W11.
 
+W9 slice (implemented): a workspace task's "Review changes" shows each repository's session worktree change set (uncommitted, working-tree scope, via the read-only `agent_review_diffstat`) grouped in dependency order with per-repository and combined file/+/- totals. Commit and publish stay the existing per-session actions, each with its own approval; there is no batch publish. Per-repository validation reads "no check configured" until repositories can declare a check command. An optional integration review starts one read-only, always-ask session in the focused repository with the combined diffstat to check cross-repository contract consistency.
+
 ### Roadmap
 
 | Phase | Ticket | Scope | Priority |

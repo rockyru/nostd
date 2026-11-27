@@ -667,6 +667,20 @@ export async function installTauriMock(
               (w.__nostdPublished ??= []).push(args);
             }
             return { branch: 'feat/e2e-demo', url: 'https://github.com/rockyru/nostd/pull/99' };
+          case 'agent_review_diffstat': {
+            const sid = String(args.sourceSessionId ?? '');
+            const sess = sessions.get(sid);
+            if (!sess) throw new Error(`Unknown session ${sid}`);
+            const repo = String(sess.summary.workdir ?? '').split('/').pop() ?? 'repo';
+            if (repo === 'demo-repo' || repo === 'demo') return { branch: 'nostd/demo', files: [] };
+            return {
+              branch: `nostd/${repo}`,
+              files: [
+                { path: `${repo}/src/user.ts`, additions: 4, deletions: 2 },
+                { path: `${repo}/README.md`, additions: 1, deletions: 0 },
+              ],
+            };
+          }
           case 'agent_review_commit':
             return { sha: 'c0ffee'.padEnd(40, '0'), branch: 'feat/e2e-demo' };
           case 'agent_parse_review': {
