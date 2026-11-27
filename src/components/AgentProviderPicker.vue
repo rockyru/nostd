@@ -3,6 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { AgentProviderId } from '../ipc/types';
 import { useAgentsStore } from '../stores/agents';
 import ProviderIcon from './ProviderIcon.vue';
+import {
+  PROVIDER_INSTALL_COMMANDS,
+  installableChatProviders,
+  isChatProvider,
+} from '../features/agents/providerInstall';
 
 const emit = defineEmits<{
   (e: 'selected', provider: AgentProviderId): void;
@@ -14,11 +19,13 @@ const searchQuery = ref('');
 const pickerRef = ref<HTMLElement | null>(null);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 
-const chatProviders = computed(() =>
-  agents.providers.filter(
-    (p) => (p.provider === 'claude-terminal' || p.transport === 'acp-v1') && p.enabled,
-  ),
-);
+const chatProviders = computed(() => agents.providers.filter((p) => isChatProvider(p) && p.enabled));
+const installRows = computed(() => installableChatProviders(agents.providers));
+const missingCount = computed(() => installRows.value.filter((p) => !p.enabled).length);
+const checking = ref(false);
+const checkNote = ref('');
+const copiedProvider = ref<AgentProviderId | null>(null);
+let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 const activeChatProvider = computed(() => {
   if (agents.activeSession) {
@@ -56,10 +63,36 @@ function providerBillingLabel(mode: string): string {
   return '';
 }
 
+async function copyInstallCommand(provider: AgentProviderId): Promise<void> {
+  const command = PROVIDER_INSTALL_COMMANDS[provider];
+  if (!command) return;
+  try {
+    await navigator.clipboard.writeText(command);
+  } catch {
+    return;
+  }
+  copiedProvider.value = provider;
+  if (copiedTimer) clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => (copiedProvider.value = null), 1500);
+}
+
+async function checkAgain(): Promise<void> {
+  const before = new Set(chatProviders.value.map((p) => p.provider));
+  checking.value = true;
+  checkNote.value = '';
+  await agents.refreshProviders();
+  checking.value = false;
+  const found = chatProviders.value.filter((p) => !before.has(p.provider));
+  checkNote.value = found.length
+    ? `Added ${found.map((p) => providerShortLabel(p.provider)).join(', ')}`
+    : 'Not found yet. Install, then check again.';
+}
+
 function toggleMenu(): void {
   menuOpen.value = !menuOpen.value;
   if (menuOpen.value) {
     searchQuery.value = '';
+    checkNote.value = '';
     void nextTick(() => searchInputRef.value?.focus());
   }
 }
@@ -84,11 +117,14 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('mousedown', onOutsideClick);
+  if (copiedTimer) clearTimeout(copiedTimer);
 });
 </script>
 
 <template>
-  <div v-if="chatProviders.length > 0" ref="pickerRef" class="provider-picker-wrap">
+  <div
+    v-if="installRows.length > 0 || chatProviders.length > 0"
+    ref="pickerRef" class="provider-picker-wrap">
     <button
       type="button"
       class="provider-trigger"
@@ -100,7 +136,13 @@ onBeforeUnmount(() => {
       <ProviderIcon v-if="activeChatProvider" :provider="activeChatProvider.provider" :size="14" />
       <span v-else class="provider-dot" />
       <span class="provider-trigger-label">
-        {{ activeChatProvider ? providerShortLabel(activeChatProvider.provider) : 'Select AI' }}
+        {{
+          activeChatProvider
+            ? providerShortLabel(activeChatProvider.provider)
+            : chatProviders.length > 0
+              ? 'Select AI'
+              : 'Add AI'
+        }}
       </span>
       <span v-if="chatProviders.length > 1" class="provider-count">
         {{ chatProviders.length }}
@@ -170,7 +212,46 @@ onBeforeUnmount(() => {
           </span>
         </button>
         <div v-if="filteredChatProviders.length === 0" class="provider-empty">
-          No matching providers
+          {{ chatProviders.length === 0 ? 'No AI installed yet' : 'No matching providers' }}
+        </div>
+      </div>
+      <div v-if="installRows.length > 0" class="provider-add">
+        <div class="provider-add-head">Add provider</div>
+        <div v-for="m in installRows" :key="m.provider" class="provider-add-row">
+          <div class="provider-add-title">
+            <ProviderIcon :provider="m.provider" :size="14" />
+            <span class="provider-option-name">{{ providerShortLabel(m.provider) }}</span>
+            <span class="provider-tag" :class="{ installed: m.enabled }">
+              {{ m.enabled ? 'Installed' : 'Not installed' }}
+            </span>
+          </div>
+          <div v-if="!m.enabled" class="provider-add-cmd">
+            <code :title="PROVIDER_INSTALL_COMMANDS[m.provider]">{{
+              PROVIDER_INSTALL_COMMANDS[m.provider]
+            }}</code>
+            <button
+              type="button"
+              class="provider-add-btn"
+              title="Copy install command"
+              @click="copyInstallCommand(m.provider)"
+            >
+              {{ copiedProvider === m.provider ? 'Copied' : 'Copy' }}
+            </button>
+          </div>
+        </div>
+        <div class="provider-add-foot">
+          <span>{{
+            checkNote ||
+            (missingCount > 0 ? 'Run it in a terminal, then' : 'All available AIs are installed')
+          }}</span>
+          <button
+            type="button"
+            class="provider-add-btn"
+            :disabled="checking"
+            @click="checkAgain"
+          >
+            {{ checking ? 'Checking…' : 'Check again' }}
+          </button>
         </div>
       </div>
     </div>
@@ -336,6 +417,96 @@ onBeforeUnmount(() => {
   border-radius: 4px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.provider-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.provider-add-head {
+  padding: 0 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.provider-add-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 2px;
+}
+
+.provider-add-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.provider-add-title .provider-tag {
+  margin-left: auto;
+}
+
+.provider-tag.installed {
+  color: var(--accent);
+}
+
+.provider-add-cmd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.provider-add-cmd code {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-add-btn {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.provider-add-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.provider-add-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.provider-add-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 

@@ -89,8 +89,8 @@ pub fn list_provider_descriptors() -> Vec<ProviderDescriptor> {
         },
         ProviderDescriptor {
             provider: Provider::Codex,
-            display_name: "OpenAI Codex CLI (Interactive PTY)".to_string(),
-            transport: "interactive-pty".to_string(),
+            display_name: "OpenAI Codex (App Server)".to_string(),
+            transport: "codex-app-server".to_string(),
             billing_mode: BillingMode::Subscription,
             installed: codex_path.is_some(),
             enabled: codex_path.is_some(),
@@ -101,7 +101,7 @@ pub fn list_provider_descriptors() -> Vec<ProviderDescriptor> {
                 Some("`codex` CLI not installed in allowlisted paths; explicitly disabled".to_string())
             },
             compliance_note:
-                "Official `codex` CLI in PTY first; native App Server / SIWC gated on explicit eligibility."
+                "Official `codex app-server` over stdio; Codex owns ChatGPT sign-in (personal local use, ledger §5); refuses API-key auth, never falls back to metered billing."
                     .to_string(),
         },
         ProviderDescriptor {

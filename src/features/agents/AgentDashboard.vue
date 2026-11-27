@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import NostdLogo from '../../components/NostdLogo.vue';
 import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
 import ProviderIcon from '../../components/ProviderIcon.vue';
+import { isChatProvider } from './providerInstall';
 import type {
   AgentApprovalMode,
   AgentEvent,
@@ -46,6 +47,8 @@ import {
 } from '../../utils/turnSummary';
 import { resolveSessionStatus } from '../../utils/sessionStatus';
 import { claudeContextTokens } from '../../utils/claudeUsage';
+import { CODEX_RATE_LIMITS_METHOD, CODEX_USAGE_METHOD, codexUsage } from '../../utils/codexUsage';
+import { asOfLabel, loadLimits, saveLimits, type CachedLimits } from '../../utils/limitsCache';
 import {
   computeTurnTelemetry,
   formatElapsed,
@@ -259,11 +262,7 @@ function scrollToBottom(force = false): void {
   });
 }
 
-const chatProviders = computed(() =>
-  agents.providers.filter(
-    (p) => (p.provider === 'claude-terminal' || p.transport === 'acp-v1') && p.enabled,
-  ),
-);
+const chatProviders = computed(() => agents.providers.filter((p) => isChatProvider(p) && p.enabled));
 
 const activeChatProvider = computed(() => {
   if (agents.activeSession) {
@@ -604,7 +603,13 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
 
   for (const ev of events) {
     flushPromptsUpTo(ev.sequence - 1);
-    if (ev.method === 'claude/usage' || ev.method === 'acp/models' || ev.method === 'acp/usage') {
+    if (
+      ev.method === 'claude/usage' ||
+      ev.method === 'acp/models' ||
+      ev.method === 'acp/usage' ||
+      ev.method === CODEX_USAGE_METHOD ||
+      ev.method === CODEX_RATE_LIMITS_METHOD
+    ) {
       continue;
     }
     if (ev.method === CONTEXT_RESET_METHOD) {
@@ -869,31 +874,67 @@ const sessionWorkdirLabel = computed(() => {
   return parts[parts.length - 1] ?? env.workdir;
 });
 
-/** Subscription rate-limit windows, coloured by how close they are to the limit. */
-const subscriptionMeters = computed(() => {
+type SubscriptionMeter = {
+  key: string;
+  label: string;
+  pct: number;
+  reset: string | null;
+  tone: string;
+  /** Set when the numbers come from an earlier reply, e.g. "as of 14:05". */
+  asOf: string | null;
+};
+
+/** Live Claude limit windows from this session's replies (raw reset epochs). */
+const claudeLiveLimits = computed<CachedLimits | null>(() => {
   const u = claudeUsage.value;
-  if (!u) return [];
-  const meters: Array<{ key: string; label: string; pct: number; reset: string | null; tone: string }> =
-    [];
+  if (!u) return null;
+  const windows: CachedLimits['windows'] = [];
   if (u.fiveHourPct !== null) {
-    meters.push({
-      key: '5h',
-      label: '5-hour window',
-      pct: u.fiveHourPct,
-      reset: u.fiveHourReset,
-      tone: usageTone(u.fiveHourPct),
-    });
+    windows.push({ key: '5h', label: '5-hour window', pct: u.fiveHourPct, resetsAt: u.fiveHourResetsAt });
   }
   if (u.sevenDayPct !== null) {
-    meters.push({
-      key: '7d',
-      label: '7-day window',
-      pct: u.sevenDayPct,
-      reset: u.sevenDayReset,
-      tone: usageTone(u.sevenDayPct),
-    });
+    windows.push({ key: '7d', label: '7-day window', pct: u.sevenDayPct, resetsAt: u.sevenDayResetsAt });
   }
-  return meters;
+  return windows.length > 0 ? { at: Date.now(), windows } : null;
+});
+
+/** Limits Claude reported in an earlier chat for the active account. */
+const cachedClaudeLimits = ref<CachedLimits | null>(null);
+
+function reloadCachedClaudeLimits(): void {
+  cachedClaudeLimits.value =
+    activeChatProvider.value?.provider === 'claude-terminal'
+      ? loadLimits('claude-terminal', agents.getActiveProfileId('claude-terminal'))
+      : null;
+}
+
+
+/** Subscription rate-limit windows, coloured by how close they are to the limit. */
+const subscriptionMeters = computed<SubscriptionMeter[]>(() => {
+  const provider = activeChatProvider.value?.provider;
+  if (provider === 'codex') {
+    return (codexUsageInfo.value?.limits ?? []).map((w) => ({
+      key: w.key,
+      label: w.label,
+      pct: w.pct,
+      reset: formatResetTime(w.resetsAt),
+      tone: usageTone(w.pct),
+      asOf: null,
+    }));
+  }
+  if (provider !== 'claude-terminal') return [];
+  const live = claudeLiveLimits.value;
+  const source = live ?? cachedClaudeLimits.value;
+  if (!source) return [];
+  const asOf = live ? null : asOfLabel(source.at);
+  return source.windows.map((w) => ({
+    key: w.key,
+    label: w.label,
+    pct: w.pct,
+    reset: formatResetTime(w.resetsAt),
+    tone: usageTone(w.pct),
+    asOf,
+  }));
 });
 
 const telemetryStats = computed(() => {
@@ -1365,6 +1406,12 @@ const acpUsage = computed(() => {
   };
 });
 
+const codexUsageInfo = computed(() =>
+  activeChatProvider.value?.provider === 'codex'
+    ? codexUsage(eventsInCurrentContext(agents.activeDetail?.events ?? []))
+    : null,
+);
+
 const claudeUsage = computed(() => {
   const events = eventsInCurrentContext(agents.activeDetail?.events ?? []);
   const usageEvents = events.filter((e) => e.method === 'claude/usage');
@@ -1378,8 +1425,8 @@ const claudeUsage = computed(() => {
   let contextWindow = 0;
   let fiveHourPct: number | null = null;
   let sevenDayPct: number | null = null;
-  let fiveHourReset: string | null = null;
-  let sevenDayReset: string | null = null;
+  let fiveHourResetsAt: number | null = null;
+  let sevenDayResetsAt: number | null = null;
   let numTurns = 0;
   const discoveredCommands: string[] = [];
 
@@ -1412,8 +1459,10 @@ const claudeUsage = computed(() => {
       const seven = windows.seven_day?.utilization;
       if (typeof five === 'number') fiveHourPct = Math.round(five * 100);
       if (typeof seven === 'number') sevenDayPct = Math.round(seven * 100);
-      fiveHourReset = formatResetTime(windows.five_hour?.resetsAt) ?? fiveHourReset;
-      sevenDayReset = formatResetTime(windows.seven_day?.resetsAt) ?? sevenDayReset;
+      const fiveAt = windows.five_hour?.resetsAt;
+      const sevenAt = windows.seven_day?.resetsAt;
+      if (typeof fiveAt === 'number') fiveHourResetsAt = fiveAt;
+      if (typeof sevenAt === 'number') sevenDayResetsAt = sevenAt;
     }
   }
 
@@ -1434,12 +1483,33 @@ const claudeUsage = computed(() => {
     cacheCreationTokens,
     fiveHourPct,
     sevenDayPct,
-    fiveHourReset,
-    sevenDayReset,
+    fiveHourResetsAt,
+    sevenDayResetsAt,
     numTurns,
     discoveredCommands,
   };
 });
+
+// Declared after claudeUsage: watch getters run during setup.
+watch(
+  () => [
+    activeChatProvider.value?.provider,
+    agents.getActiveProfileId('claude-terminal'),
+    agents.activeSession?.id,
+  ],
+  reloadCachedClaudeLimits,
+  { immediate: true },
+);
+
+// Remember the latest live limits so the next Claude chat can show them first.
+watch(
+  () => (claudeLiveLimits.value ? JSON.stringify(claudeLiveLimits.value.windows) : ''),
+  (key) => {
+    const live = claudeLiveLimits.value;
+    if (!key || !live) return;
+    saveLimits('claude-terminal', agents.getActiveProfileId('claude-terminal'), live);
+  },
+);
 
 const DEFAULT_AGY_COMMANDS: SlashCommandOption[] = [
   { cmd: '/compact', label: 'Antigravity: Compact conversation', native: true },
@@ -1538,6 +1608,22 @@ const inspectorContextSummary = computed<{
       ],
     };
   }
+  if (provider === 'codex' && codexUsageInfo.value) {
+    const u = codexUsageInfo.value;
+    return {
+      pct: u.contextPct ?? 0,
+      usedLabel: formatTokens(u.contextTokens),
+      windowLabel: u.contextWindow ? `${formatTokens(u.contextWindow)} tokens` : 'tokens',
+      hasWindow: u.contextWindow !== null,
+      model: currentAiOptionLabel.value === 'Select AI' ? 'Codex default' : currentAiOptionLabel.value,
+      metrics: [
+        { label: 'Input', value: formatTokens(u.inputTokens) },
+        { label: 'Output', value: formatTokens(u.outputTokens) },
+        { label: 'Cache read', value: formatTokens(u.cachedInputTokens) },
+        { label: 'Reasoning', value: formatTokens(u.reasoningTokens) },
+      ],
+    };
+  }
   if (acpUsage.value) {
     const u = acpUsage.value;
     return {
@@ -1551,6 +1637,20 @@ const inspectorContextSummary = computed<{
         { label: 'Output', value: formatTokens(u.outputTokens) },
         { label: 'Cache read', value: formatTokens(u.cachedReadTokens) },
         { label: 'Thought', value: formatTokens(u.thoughtTokens) },
+      ],
+    };
+  }
+  // Nothing reported yet: a chat that has not sent a prompt uses no context.
+  if (provider) {
+    return {
+      pct: 0,
+      usedLabel: '0',
+      windowLabel: 'tokens',
+      hasWindow: false,
+      model: currentAiOptionLabel.value,
+      metrics: [
+        { label: 'Input', value: '0' },
+        { label: 'Output', value: '0' },
       ],
     };
   }
@@ -2453,13 +2553,7 @@ async function openChangeDiffInSplit(
                   <span class="ctx-metric-val">{{ m.value }}</span>
                 </div>
               </div>
-              <template
-                v-if="
-                  activeChatProvider?.provider === 'claude-terminal' &&
-                  claudeUsage &&
-                  (claudeUsage.fiveHourPct !== null || claudeUsage.sevenDayPct !== null)
-                "
-              >
+              <template v-if="subscriptionMeters.length > 0">
                 <div v-for="meter in subscriptionMeters" :key="meter.key" class="usage-meter">
                   <div class="usage-meter-head">
                     <span class="insp-key">{{ meter.label }}</span>
@@ -2479,7 +2573,9 @@ async function openChangeDiffInSplit(
                       :style="{ width: `${Math.min(100, meter.pct)}%` }"
                     />
                   </div>
-                  <div v-if="meter.reset" class="usage-reset">{{ meter.reset }}</div>
+                  <div v-if="meter.reset || meter.asOf" class="usage-reset">
+                    {{ [meter.reset, meter.asOf].filter(Boolean).join(' · ') }}
+                  </div>
                 </div>
               </template>
             </template>

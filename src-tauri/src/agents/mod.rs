@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod claude_cli;
+pub mod codex_app_server;
 pub mod diagnostics;
 pub mod manager;
 pub mod profiles;
