@@ -161,83 +161,7 @@ impl WorkspaceService {
 
     pub fn list_directory(&self, relative_path: Option<&str>) -> Result<Vec<DirEntry>, AppError> {
         let root = self.current_root()?;
-        let (target_dir, prefix) = match relative_path {
-            None | Some("") | Some(".") => (root.clone(), String::new()),
-            Some(rel) => {
-                let norm = normalize_relative(rel)?;
-                let resolved = resolve_existing_path(&root, rel)?;
-                (resolved, path_to_slash(&norm))
-            }
-        };
-
-        if !target_dir.is_dir() {
-            return Err(AppError::InvalidPath(format!(
-                "{} is not a directory",
-                target_dir.display()
-            )));
-        }
-
-        let mut entries = Vec::new();
-        for item in fs::read_dir(&target_dir)? {
-            let entry = item?;
-            let file_name = entry.file_name();
-            let name = file_name.to_string_lossy().to_string();
-            if name == ".DS_Store" {
-                continue;
-            }
-
-            let entry_path = entry.path();
-            let sym_meta = fs::symlink_metadata(&entry_path)?;
-            let is_symlink = sym_meta.file_type().is_symlink();
-
-            let (is_dir, size_bytes) = if is_symlink {
-                match fs::canonicalize(&entry_path) {
-                    Ok(canon) if canon.starts_with(&root) => match fs::metadata(&canon) {
-                        Ok(meta) => (
-                            meta.is_dir(),
-                            if meta.is_file() {
-                                Some(meta.len())
-                            } else {
-                                None
-                            },
-                        ),
-                        Err(_) => (false, None),
-                    },
-                    _ => (false, None),
-                }
-            } else {
-                let is_dir = sym_meta.is_dir();
-                let size_bytes = if sym_meta.is_file() {
-                    Some(sym_meta.len())
-                } else {
-                    None
-                };
-                (is_dir, size_bytes)
-            };
-
-            let relative_path = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}/{name}")
-            };
-
-            entries.push(DirEntry {
-                name,
-                relative_path,
-                is_dir,
-                is_symlink,
-                size_bytes,
-            });
-        }
-
-        entries.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.name.cmp(&b.name))
-        });
-
-        Ok(entries)
+        list_directory_in(&root, relative_path)
     }
 
     pub fn read_file(&self, relative_path: &str) -> Result<FileContent, AppError> {
@@ -429,6 +353,92 @@ pub(crate) fn normalize_relative(relative_path: &str) -> Result<PathBuf, AppErro
     }
 
     Ok(clean)
+}
+
+/// Lists one directory of `root` (a canonical repository root), refusing
+/// paths and symlinks that escape it.
+pub fn list_directory_in(
+    root: &Path,
+    relative_path: Option<&str>,
+) -> Result<Vec<DirEntry>, AppError> {
+    let root = root.to_path_buf();
+    let (target_dir, prefix) = match relative_path {
+        None | Some("") | Some(".") => (root.clone(), String::new()),
+        Some(rel) => {
+            let norm = normalize_relative(rel)?;
+            let resolved = resolve_existing_path(&root, rel)?;
+            (resolved, path_to_slash(&norm))
+        }
+    };
+
+    if !target_dir.is_dir() {
+        return Err(AppError::InvalidPath(format!(
+            "{} is not a directory",
+            target_dir.display()
+        )));
+    }
+
+    let mut entries = Vec::new();
+    for item in fs::read_dir(&target_dir)? {
+        let entry = item?;
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy().to_string();
+        if name == ".DS_Store" {
+            continue;
+        }
+
+        let entry_path = entry.path();
+        let sym_meta = fs::symlink_metadata(&entry_path)?;
+        let is_symlink = sym_meta.file_type().is_symlink();
+
+        let (is_dir, size_bytes) = if is_symlink {
+            match fs::canonicalize(&entry_path) {
+                Ok(canon) if canon.starts_with(&root) => match fs::metadata(&canon) {
+                    Ok(meta) => (
+                        meta.is_dir(),
+                        if meta.is_file() {
+                            Some(meta.len())
+                        } else {
+                            None
+                        },
+                    ),
+                    Err(_) => (false, None),
+                },
+                _ => (false, None),
+            }
+        } else {
+            let is_dir = sym_meta.is_dir();
+            let size_bytes = if sym_meta.is_file() {
+                Some(sym_meta.len())
+            } else {
+                None
+            };
+            (is_dir, size_bytes)
+        };
+
+        let relative_path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+
+        entries.push(DirEntry {
+            name,
+            relative_path,
+            is_dir,
+            is_symlink,
+            size_bytes,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    Ok(entries)
 }
 
 fn resolve_existing_path(root: &Path, relative_path: &str) -> Result<PathBuf, AppError> {

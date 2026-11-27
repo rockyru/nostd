@@ -1,10 +1,20 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { useWorkspaceStore } from '../../stores/workspace';
 
 const store = useWorkspaceStore();
 
 function onSubmit(): void {
   void store.runSearch();
+}
+
+const multiRoot = computed(() => (store.activeGroup?.repos.length ?? 0) > 1);
+
+function toggleAllRepos(): void {
+  store.searchAllRepos = !store.searchAllRepos;
+  if (store.searchQuery.trim()) {
+    void store.runSearch();
+  }
 }
 
 function toggleCase(): void {
@@ -40,6 +50,17 @@ function toggleCase(): void {
         >
           Aa
         </button>
+        <button
+          v-if="multiRoot"
+          type="button"
+          class="toggle-btn"
+          :class="{ active: store.searchAllRepos }"
+          :title="store.searchAllRepos ? 'Searching all repositories' : 'Searching the focused repository'"
+          data-testid="search-all-repos"
+          @click="toggleAllRepos"
+        >
+          All
+        </button>
       </div>
       <button
         type="submit"
@@ -71,6 +92,7 @@ function toggleCase(): void {
         @click="store.openSearchMatch(match)"
       >
         <div class="match-path">
+          <span v-if="match.repoName" class="repo-tag">{{ match.repoName }}</span>
           <span>{{ match.relativePath }}</span>
           <span class="line-num">:{{ match.lineNumber }}</span>
         </div>
@@ -101,6 +123,15 @@ function toggleCase(): void {
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--text-muted);
+}
+
+.repo-tag {
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 10px;
 }
 
 .meta-pill {

@@ -222,6 +222,9 @@ export interface SearchMatch {
   lineNumber: number;
   column: number;
   lineText: string;
+  /** Set for workspace-wide search: the repository the match is in. */
+  repoId?: string;
+  repoName?: string;
 }
 
 export interface SearchResponse {

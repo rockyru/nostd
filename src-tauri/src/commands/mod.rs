@@ -268,6 +268,57 @@ pub fn workspace_group_activate(
         .activate_workspace_group(&group_id, workspace_id.as_deref())
 }
 
+/// Root of a repository registered in a workspace, re-canonicalized so a
+/// folder that moved or became a symlink since it was added is refused.
+fn grouped_repo_root(state: &AppState, workspace_id: &str) -> Result<PathBuf, AppError> {
+    let stored = state
+        .storage
+        .grouped_repo_path(workspace_id)?
+        .ok_or_else(|| AppError::NotFound(format!("Repository {workspace_id}")))?;
+    let canonical = std::fs::canonicalize(&stored)
+        .map_err(|_| AppError::NotFound(format!("Repository folder {stored}")))?;
+    if canonical.as_path() != std::path::Path::new(&stored) || !canonical.is_dir() {
+        return Err(AppError::InvalidPath(format!(
+            "{stored} no longer matches its registered location"
+        )));
+    }
+    Ok(canonical)
+}
+
+/// Read-only listing of any repository in a workspace (multi-root explorer).
+#[tauri::command]
+pub fn repo_list_directory(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    relative_path: Option<String>,
+) -> Result<Vec<DirEntry>, AppError> {
+    let root = grouped_repo_root(&state, &workspace_id)?;
+    crate::workspace::list_directory_in(&root, relative_path.as_deref())
+}
+
+/// Text search in any repository of a workspace.
+#[tauri::command]
+pub fn repo_search(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    query: String,
+    case_sensitive: bool,
+    max_results: Option<usize>,
+) -> Result<SearchResponse, AppError> {
+    let root = grouped_repo_root(&state, &workspace_id)?;
+    search::search_workspace(&root, &query, case_sensitive, max_results.unwrap_or(150))
+}
+
+/// Git status of any repository of a workspace.
+#[tauri::command]
+pub fn repo_git_status(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<GitStatusSummary, AppError> {
+    let root = grouped_repo_root(&state, &workspace_id)?;
+    git::git_status(&root)
+}
+
 #[tauri::command]
 pub fn load_workspace_session(
     state: State<'_, AppState>,

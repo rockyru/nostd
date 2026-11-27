@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { requestConfirm } from '../../utils/confirm';
 import { changeChip } from '../../utils/gitStatus';
@@ -7,6 +7,16 @@ import { changeChip } from '../../utils/gitStatus';
 const store = useWorkspaceStore();
 const newBranchName = ref('');
 const createNewBranch = ref(true);
+
+const multiRoot = computed(() => (store.activeGroup?.repos.length ?? 0) > 1);
+
+function repoLine(repoId: string): string {
+  const st = store.repoStatuses[repoId];
+  if (st === undefined) return '…';
+  if (!st || !st.isRepo) return 'not a Git repository';
+  const n = st.entries.length;
+  return `${st.branch ?? 'detached'} · ${n ? `${n} change${n === 1 ? '' : 's'}` : 'clean'}`;
+}
 
 async function onCreateWorktree(): Promise<void> {
   const branch = newBranchName.value.trim();
@@ -46,6 +56,27 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
         </svg>
       </button>
     </div>
+
+    <section v-if="multiRoot && store.activeGroup" class="section repo-list" data-testid="git-repo-list">
+      <div class="section-title">REPOSITORIES</div>
+      <button
+        v-for="r in store.activeGroup.repos"
+        :key="r.workspaceId"
+        type="button"
+        class="repo-line"
+        :class="{ focused: r.workspaceId === store.focusedRepoId }"
+        :title="r.canonicalPath"
+        @click="r.workspaceId !== store.focusedRepoId && store.switchRepository(r.workspaceId)"
+      >
+        <span class="repo-line-name">{{ r.name }}</span>
+        <span
+          class="repo-line-meta"
+          :class="{ dirty: (store.repoStatuses[r.workspaceId]?.entries.length ?? 0) > 0 }"
+        >
+          {{ repoLine(r.workspaceId) }}
+        </span>
+      </button>
+    </section>
 
     <div v-if="!store.workspace" class="empty">Open a workspace to inspect Git status.</div>
     <div v-else-if="store.gitSummary && !store.gitSummary.isRepo" class="empty">
@@ -187,6 +218,45 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
 </template>
 
 <style scoped>
+.repo-list {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.repo-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 3px 10px;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.repo-line:hover {
+  background: var(--bg-hover);
+}
+
+.repo-line.focused {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.repo-line-meta {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.repo-line-meta.dirty {
+  color: var(--warning, #d6a64a);
+}
+
 .panel {
   display: flex;
   flex-direction: column;

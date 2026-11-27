@@ -6,6 +6,9 @@ import {
   createWorkspaceGroup as ipcCreateWorkspaceGroup,
   deleteWorkspaceGroup as ipcDeleteWorkspaceGroup,
   listWorkspaceGroups,
+  repoGitStatus,
+  repoListDirectory,
+  repoSearch,
   removeRepoFromWorkspaceGroup,
   renameWorkspaceGroup as ipcRenameWorkspaceGroup,
   clearDirtyBuffer,
@@ -94,6 +97,19 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const activeGroup = computed(
     () => workspaceGroups.value.find((g) => g.id === activeGroupId.value) ?? null,
   );
+  /** Repository of the current workspace that the editor is focused on. */
+  const focusedRepoId = computed(
+    () =>
+      activeGroup.value?.repos.find((r) => r.canonicalPath === workspace.value?.canonicalPath)
+        ?.workspaceId ?? null,
+  );
+  /** Git status of every repository in the current workspace (W4). */
+  const repoStatuses = ref<Record<string, GitStatusSummary | null>>({});
+  /** Read-only trees of the workspace's other repositories, by repo then directory. */
+  const repoEntries = ref<Record<string, Record<string, DirEntry[]>>>({});
+  const repoExpanded = ref<Record<string, Record<string, boolean>>>({});
+  /** Search every repository of the workspace instead of only the focused one. */
+  const searchAllRepos = ref(true);
   const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
   const mode = ref<AppMode>('editor');
 
@@ -225,6 +241,58 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         errorBanner.value = null;
       }
     }
+  }
+
+  async function refreshRepoStatuses(): Promise<void> {
+    const g = activeGroup.value;
+    if (!g) {
+      repoStatuses.value = {};
+      return;
+    }
+    const next: Record<string, GitStatusSummary | null> = {};
+    await Promise.all(
+      g.repos.map(async (r) => {
+        if (r.workspaceId === focusedRepoId.value && gitSummary.value) {
+          next[r.workspaceId] = gitSummary.value;
+          return;
+        }
+        try {
+          next[r.workspaceId] = await repoGitStatus(r.workspaceId);
+        } catch {
+          next[r.workspaceId] = null;
+        }
+      }),
+    );
+    repoStatuses.value = next;
+  }
+
+  async function loadRepoDirectory(repoId: string, relativePath = ''): Promise<void> {
+    try {
+      const list = await repoListDirectory(repoId, relativePath);
+      repoEntries.value = {
+        ...repoEntries.value,
+        [repoId]: { ...(repoEntries.value[repoId] ?? {}), [relativePath]: list },
+      };
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  async function toggleRepoDirectory(repoId: string, relativePath: string): Promise<void> {
+    const cur = repoExpanded.value[repoId] ?? {};
+    const open = !cur[relativePath];
+    repoExpanded.value = { ...repoExpanded.value, [repoId]: { ...cur, [relativePath]: open } };
+    if (open && !repoEntries.value[repoId]?.[relativePath]) {
+      await loadRepoDirectory(repoId, relativePath);
+    }
+  }
+
+  /** Opens a file from another repository: focus moves there, then the file opens. */
+  async function openRepoFile(repoId: string, relativePath: string, line?: number): Promise<void> {
+    if (repoId !== focusedRepoId.value) {
+      await switchRepository(repoId);
+    }
+    await openFile(relativePath, line);
   }
 
   async function refreshWorkspaceGroups(): Promise<void> {
@@ -900,8 +968,36 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       clearError();
       searchLoading.value = true;
       const res = await searchWorkspace(searchQuery.value, searchCaseSensitive.value, 150);
-      searchResults.value = res.matches;
-      searchTruncated.value = res.truncated;
+      const g = activeGroup.value;
+      const others =
+        searchAllRepos.value && g ? g.repos.filter((r) => r.workspaceId !== focusedRepoId.value) : [];
+      if (others.length === 0) {
+        searchResults.value = res.matches;
+        searchTruncated.value = res.truncated;
+        searchEngine.value = res.engine;
+        return;
+      }
+      const focused = g?.repos.find((r) => r.workspaceId === focusedRepoId.value);
+      const tagged: SearchMatch[] = res.matches.map((m) => ({
+        ...m,
+        repoId: focused?.workspaceId,
+        repoName: focused?.name ?? workspace.value?.name,
+      }));
+      let truncated = res.truncated;
+      const query = searchQuery.value;
+      const rest = await Promise.all(
+        others.map(async (r) => {
+          try {
+            const out = await repoSearch(r.workspaceId, query, searchCaseSensitive.value, 150);
+            truncated = truncated || out.truncated;
+            return out.matches.map((m) => ({ ...m, repoId: r.workspaceId, repoName: r.name }));
+          } catch {
+            return [];
+          }
+        }),
+      );
+      searchResults.value = [...tagged, ...rest.flat()];
+      searchTruncated.value = truncated;
       searchEngine.value = res.engine;
     } catch (err) {
       setError(err);
@@ -911,6 +1007,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   async function openSearchMatch(match: SearchMatch): Promise<void> {
+    if (match.repoId && match.repoId !== focusedRepoId.value) {
+      await openRepoFile(match.repoId, match.relativePath, match.lineNumber);
+      return;
+    }
     await openFile(match.relativePath, match.lineNumber);
   }
 
@@ -928,6 +1028,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         gitBranchList.value = [];
         gitWorktreeList.value = [];
       }
+      void refreshRepoStatuses();
     } catch (err) {
       setError(err);
     } finally {
@@ -1000,6 +1101,15 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     workspaceGroups,
     activeGroupId,
     activeGroup,
+    focusedRepoId,
+    repoStatuses,
+    repoEntries,
+    repoExpanded,
+    searchAllRepos,
+    refreshRepoStatuses,
+    loadRepoDirectory,
+    toggleRepoDirectory,
+    openRepoFile,
     refreshWorkspaceGroups,
     switchWorkspaceGroup,
     switchRepository,

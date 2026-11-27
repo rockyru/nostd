@@ -48,6 +48,57 @@ test.describe('multi-repository workspaces', () => {
     expect(tracker.errors).toEqual([]);
   });
 
+  test('shows every repository in the explorer, search and source control', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    // Add a second repository, then focus the first one again.
+    await page.evaluate(() => {
+      (window as unknown as { __nextPickedFolder: string }).__nextPickedFolder = '/tmp/pulse-api';
+    });
+    const trigger = page.getByTestId('workspace-switcher');
+    const panel = page.getByTestId('workspace-panel');
+    await trigger.click();
+    await panel.getByTestId('add-repository').click();
+    await trigger.click();
+    await panel.getByTestId('repository-row').filter({ hasText: 'demo-repo' }).getByRole('menuitem').click();
+    // The unfocused repository still shows its own branch and changes.
+    await trigger.click();
+    await expect(panel.getByTestId('repository-row').filter({ hasText: 'pulse-api' })).toContainText(
+      'develop',
+    );
+    await expect(panel.getByTestId('repository-row').filter({ hasText: 'pulse-api' })).toContainText(
+      '2 changes',
+    );
+    await page.keyboard.press('Escape');
+
+    // Explorer: one root per repository; the other repository browses read-only.
+    const roots = page.getByTestId('explorer-repo-root');
+    await expect(roots).toHaveCount(2);
+    const apiRoot = roots.filter({ hasText: 'pulse-api' });
+    await expect(apiRoot).toContainText('develop · 2 changes');
+    await apiRoot.click();
+    await page.getByTestId('repo-tree-node').filter({ hasText: 'routes' }).click();
+    await expect(page.getByTestId('repo-tree-node').filter({ hasText: 'api.php' })).toBeVisible();
+
+    // Search covers all repositories and labels each match.
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.getByTestId('search-all-repos')).toHaveClass(/active/);
+    await page.getByPlaceholder('Search files...').fill('login');
+    await page.getByPlaceholder('Search files...').press('Enter');
+    await expect(page.locator('.match-row')).toHaveCount(2);
+    await expect(page.locator('.match-row .repo-tag')).toHaveText(['demo-repo', 'pulse-api']);
+
+    // Source control lists each repository with its branch and changes.
+    await page.getByRole('button', { name: 'Source Control' }).click();
+    const repoList = page.getByTestId('git-repo-list');
+    await expect(repoList).toContainText('pulse-api');
+    await expect(repoList).toContainText('develop · 2 changes');
+
+    expect(tracker.errors).toEqual([]);
+  });
+
   test('explorer creates files and folders from a single New menu', async ({ page }) => {
     await installTauriMock(page, { openWorkspace: true });
     await page.goto('/');

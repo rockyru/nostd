@@ -48,7 +48,9 @@ function plural(n: number, word: string, many = `${word}s`): string {
 const currentPath = computed(() => store.workspace?.canonicalPath ?? null);
 const triggerLabel = computed(() => store.activeGroup?.name ?? 'No workspace');
 
-const changeCount = computed(() => store.gitSummary?.entries.length ?? 0);
+function changesOf(repoId: string): number {
+  return store.repoStatuses[repoId]?.entries.length ?? 0;
+}
 
 /** Recently opened folders that aren't in the current workspace yet. */
 const otherRecent = computed(() => {
@@ -68,7 +70,7 @@ function toggle(): void {
   if (open.value) close();
   else {
     open.value = true;
-    void store.refreshWorkspaceGroups();
+    void store.refreshWorkspaceGroups().then(() => store.refreshRepoStatuses());
   }
 }
 
@@ -245,10 +247,10 @@ onBeforeUnmount(() => {
             @click="pickRepo(r.workspaceId, r.canonicalPath)"
           >
             <span class="ws-row-name">{{ r.name }}</span>
-            <span v-if="r.canonicalPath === currentPath && store.gitSummary?.isRepo" class="ws-row-meta">
-              ⑂ {{ store.gitSummary.branch ?? 'detached' }}
-              <span :class="changeCount ? 'ws-changes' : 'ws-clean'">
-                {{ changeCount ? plural(changeCount, 'change') : 'Clean' }}
+            <span v-if="store.repoStatuses[r.workspaceId]?.isRepo" class="ws-row-meta">
+              ⑂ {{ store.repoStatuses[r.workspaceId]?.branch ?? 'detached' }}
+              <span :class="changesOf(r.workspaceId) ? 'ws-changes' : 'ws-clean'">
+                {{ changesOf(r.workspaceId) ? plural(changesOf(r.workspaceId), 'change') : 'Clean' }}
               </span>
             </span>
           </button>

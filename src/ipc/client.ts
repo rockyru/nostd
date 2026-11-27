@@ -173,6 +173,26 @@ export async function activateWorkspaceGroup(
   return invoke<WorkspaceGroup>('workspace_group_activate', { groupId, workspaceId });
 }
 
+export async function repoListDirectory(
+  workspaceId: string,
+  relativePath = '',
+): Promise<DirEntry[]> {
+  return invoke<DirEntry[]>('repo_list_directory', { workspaceId, relativePath });
+}
+
+export async function repoSearch(
+  workspaceId: string,
+  query: string,
+  caseSensitive: boolean,
+  maxResults = 150,
+): Promise<SearchResponse> {
+  return invoke<SearchResponse>('repo_search', { workspaceId, query, caseSensitive, maxResults });
+}
+
+export async function repoGitStatus(workspaceId: string): Promise<GitStatusSummary> {
+  return invoke<GitStatusSummary>('repo_git_status', { workspaceId });
+}
+
 export async function loadWorkspaceSession(
   canonicalPath: string,
 ): Promise<WorkspaceSessionState | null> {
