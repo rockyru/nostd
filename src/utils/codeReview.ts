@@ -1,0 +1,122 @@
+import type {
+  AgentBillingMode,
+  AgentWorkflowConfig,
+  ReviewDepth,
+  ReviewFinding,
+  ReviewSeverity,
+} from '../ipc/types';
+import { isValidationCommand } from './orchestrationGraph';
+import type { ToolStepLike } from './turnSummary';
+
+/** Review depth each execution strategy uses by default. */
+export function reviewDepthForWorkflow(workflow: AgentWorkflowConfig): ReviewDepth {
+  if (!workflow.enabled) return 'standard';
+  switch (workflow.profile) {
+    case 'performance':
+      return 'light';
+    case 'economy':
+      return 'focused';
+    case 'precision':
+      return 'deep';
+    default:
+      return 'standard';
+  }
+}
+
+export const REVIEW_DEPTH_LABELS: Record<ReviewDepth, { label: string; hint: string }> = {
+  light: { label: 'Light', hint: 'Changed lines only' },
+  standard: { label: 'Standard', hint: 'Changes and affected code' },
+  focused: { label: 'Focused', hint: 'Riskiest hunks only' },
+  deep: { label: 'Deep', hint: 'Adds security and regression analysis' },
+};
+
+export const SEVERITY_ORDER: ReviewSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
+
+export function severityCounts(findings: readonly ReviewFinding[]): Record<ReviewSeverity, number> {
+  const counts: Record<ReviewSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  for (const f of findings) counts[f.severity] += 1;
+  return counts;
+}
+
+/** "1 high · 2 medium" — highest severities first, zero buckets omitted. */
+export function formatSeveritySummary(findings: readonly ReviewFinding[]): string {
+  const counts = severityCounts(findings);
+  return SEVERITY_ORDER.filter((s) => counts[s] > 0)
+    .map((s) => `${counts[s]} ${s}`)
+    .join(' · ');
+}
+
+interface TimelineItemLike extends ToolStepLike {
+  kind: string;
+  text?: string;
+}
+
+/** Assistant text of the most recent turn (everything after the last user message). */
+export function lastTurnAssistantText(items: readonly TimelineItemLike[]): string {
+  let start = 0;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i].kind === 'user') {
+      start = i + 1;
+      break;
+    }
+  }
+  return items
+    .slice(start)
+    .filter((it) => it.kind === 'assistant' && it.text)
+    .map((it) => it.text as string)
+    .join('\n');
+}
+
+/** First user message of a session: the original request the work was for. */
+export function originalRequirements(items: readonly TimelineItemLike[]): string | null {
+  const first = items.find((it) => it.kind === 'user' && (it.text ?? '').trim());
+  return first?.text?.trim() ?? null;
+}
+
+/** "pnpm test — completed" lines for the test/lint/build commands the session ran. */
+export function validationSummary(items: readonly TimelineItemLike[]): string | null {
+  const lines: string[] = [];
+  for (const it of items) {
+    if (it.kind !== 'tool' || !isValidationCommand(it)) continue;
+    const title = (it.title ?? '').trim() || 'command';
+    lines.push(`${title} — ${it.status ?? 'unknown'}`);
+  }
+  return lines.length ? lines.slice(-20).join('\n') : null;
+}
+
+/** Prompt sent to the implementation session when the user clicks "Fix findings". */
+export function buildFixPrompt(findings: readonly ReviewFinding[]): string {
+  const out: string[] = [
+    'An independent code review of your changes requested the fixes below.',
+    'Fix each one, keep unrelated code unchanged, then rerun the relevant tests and lint.',
+    'If you disagree with a finding, explain why instead of changing the code.',
+    '',
+  ];
+  findings.forEach((f, i) => {
+    const where = f.file ? ` (${f.file}${f.line ? `:${f.line}` : ''})` : '';
+    out.push(`${i + 1}. [${f.severity}] ${f.title}${where}`);
+    if (f.detail) out.push(`   ${f.detail}`);
+    if (f.suggestion) out.push(`   Suggested fix: ${f.suggestion}`);
+  });
+  return out.join('\n');
+}
+
+/** Hard cap on automatic fix rounds, whatever the user sets. */
+export const MAX_AUTO_FIX_ROUNDS = 5;
+
+export function clampAutoFixRounds(n: number): number {
+  if (!Number.isFinite(n)) return 2;
+  return Math.min(MAX_AUTO_FIX_ROUNDS, Math.max(1, Math.round(n)));
+}
+
+/** The auto-fix loop is only allowed on pay-per-token API billing. */
+export function isAutoFixEligible(billingMode: AgentBillingMode | undefined): boolean {
+  return billingMode === 'api-metered';
+}
+
+/** True when `severity` meets the minimum; no minimum means everything counts. */
+export function atOrAboveSeverity(severity: ReviewSeverity, min: string | null | undefined): boolean {
+  const minIdx = SEVERITY_ORDER.indexOf((min ?? '') as ReviewSeverity);
+  if (minIdx === -1) return true;
+  return SEVERITY_ORDER.indexOf(severity) <= minIdx;
+}

@@ -2,6 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  ReviewReport,
+  ReviewRequest,
+  ReviewRequestInput,
   AgentAccountProfile,
   AgentConversationSummary,
   ResumedConversation,
@@ -812,6 +815,17 @@ export async function agentBuildDiagnosticPrompt(
   attachments: DiagnosticAttachment[],
 ): Promise<string> {
   return invoke<string>('agent_build_diagnostic_prompt', { userQuestion, attachments });
+}
+
+export async function agentBuildReview(
+  sourceSessionId: string | null,
+  input: ReviewRequestInput,
+): Promise<ReviewRequest> {
+  return invoke<ReviewRequest>('agent_build_review', { sourceSessionId, input });
+}
+
+export async function agentParseReview(agentOutput: string): Promise<ReviewReport> {
+  return invoke<ReviewReport>('agent_parse_review', { agentOutput });
 }
 
 export async function agentExtractProposedFixes(

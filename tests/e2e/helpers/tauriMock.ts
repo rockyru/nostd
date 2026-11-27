@@ -408,17 +408,51 @@ export async function installTauriMock(
                 sess.pendingPromptResolve = resolve;
               });
             }
+            const reply = prompt.includes('READ-ONLY REVIEW (mock)')
+              ? 'Reviewed.\n```nostd-review\n{"verdict":"changes_requested"}\n```'
+              : `Mocked reply to: ${prompt}`;
             sess.events.push({
               sequence: nextEventSeq++,
               method: 'session/update',
               payload: {
                 update: {
                   sessionUpdate: 'agent_message_chunk',
-                  content: { type: 'text', text: `Mocked reply to: ${prompt}` },
+                  content: { type: 'text', text: reply },
                 },
               },
             });
             return { sessionId: sid, state: 'ready', result: { stopReason: 'end_turn' } };
+          }
+          case 'agent_build_review':
+            return {
+              prompt: 'READ-ONLY REVIEW (mock) of src/App.vue',
+              branch: 'feat/e2e-demo',
+              files: ['src/App.vue', 'src/main.ts'],
+              diffBytes: 120,
+              truncated: false,
+            };
+          case 'agent_parse_review': {
+            const out = String(args.agentOutput ?? '');
+            if (!out.includes('nostd-review')) {
+              return { verdict: 'unknown', summary: '', findings: [], categories: [], parseError: 'The reviewer did not return a nostd-review block.' };
+            }
+            return {
+              verdict: 'changesRequested',
+              summary: 'One performance issue and one cleanup.',
+              findings: [
+                { id: 'f1', severity: 'high', category: 'performance', title: 'Unbounded agent event queue', file: 'src/App.vue', line: 3, detail: 'The queue grows without limit.', suggestion: 'Bound it.' },
+                { id: 'f2', severity: 'low', category: 'maintainability', title: 'Unused configuration constant', file: 'src/main.ts', line: 1, detail: 'Never read.', suggestion: null },
+              ],
+              categories: [
+                { category: 'requirements', status: 'passed', count: 0 },
+                { category: 'quality', status: 'passed', count: 0 },
+                { category: 'security', status: 'passed', count: 0 },
+                { category: 'performance', status: 'findings', count: 1 },
+                { category: 'maintainability', status: 'findings', count: 1 },
+                { category: 'tests', status: 'passed', count: 0 },
+              ],
+              parseError: null,
+            };
           }
           case 'agent_cancel_prompt': {
             const sid = String(args.sessionId ?? '');

@@ -88,4 +88,73 @@ test.describe('agents workspace and provider picker', () => {
 
     tracker.assertClean();
   });
+
+  test('runs a user-triggered read-only code review and sends fixes on request', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+
+    const composer = page.getByPlaceholder('Ask anything about this project...');
+    await composer.fill('add a bounded queue');
+    await page.getByRole('button', { name: '↑' }).click();
+    await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
+
+    await page.getByRole('tab', { name: 'Review' }).click();
+    const panel = page.getByRole('region', { name: 'Code review' });
+    await expect(panel).toContainText('Independent code review');
+    await expect(panel.getByLabel('Review depth')).toHaveValue('standard');
+    // Subscription provider: no automatic loop offered.
+    await expect(panel).toContainText('available only for metered API');
+    await expect(panel.getByLabel('Auto-fix and re-review')).toHaveCount(0);
+    await panel.getByRole('button', { name: 'Review changes' }).click();
+
+    // Reviewer runs in its own session; its report is collected when the turn ends.
+    await expect(panel).toContainText('Code review completed');
+    await expect(panel).toContainText('Unbounded agent event queue');
+    await expect(panel).toContainText('Changes requested');
+    await expect(page.getByRole('tab', { name: /Review/ })).toContainText('2');
+
+    await panel.getByRole('button', { name: /Unused configuration constant/ }).click();
+    await panel.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    await expect(panel).not.toContainText('Unused configuration constant');
+
+    // Fixes go back to the implementation session only on click.
+    await panel.getByRole('button', { name: 'Fix findings' }).click();
+    await expect(page.locator('.user-bubble').last()).toContainText('Unbounded agent event queue');
+    await expect(page.locator('.user-bubble').last()).not.toContainText('Unused configuration constant');
+    await expect(page.locator('.review-banner')).toContainText('1 high');
+
+    tracker.assertClean();
+  });
+
+  test('runs the bounded auto-fix loop only for a metered API provider', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+
+    await page.locator('.provider-trigger').click();
+    await page
+      .getByRole('listbox', { name: 'AI providers' })
+      .locator('.provider-option', { hasText: 'OpenRouter' })
+      .click();
+    const composer = page.getByPlaceholder('Ask anything about this project...');
+    await composer.fill('add a bounded queue');
+    await page.getByRole('button', { name: '↑' }).click();
+    await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
+
+    await page.getByRole('tab', { name: 'Review' }).click();
+    const panel = page.getByRole('region', { name: 'Code review' });
+    await panel.getByLabel('Auto-fix and re-review').check();
+    await panel.getByLabel('Maximum fix rounds').selectOption('1');
+    await panel.getByRole('button', { name: 'Review changes' }).click();
+
+    // Review 1 → automatic fix → review 2 → cap reached (mock always finds issues).
+    await expect(panel).toContainText('review 2 of 2', { timeout: 10_000 });
+    await expect(panel).toContainText('Stopped after 1 fix round', { timeout: 10_000 });
+    await expect(page.locator('.session-row').filter({ hasText: 'Review 2:' })).toHaveCount(1);
+
+    tracker.assertClean();
+  });
 });
