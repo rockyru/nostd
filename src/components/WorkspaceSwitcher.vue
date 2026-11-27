@@ -5,6 +5,7 @@ import { useAgentsStore } from '../stores/agents';
 import type { AgentSessionState, WorkspaceGroup, WorkspaceGroupRepo } from '../ipc/types';
 import { repoForPath } from '../utils/repoScope';
 import { dependencyOrder, wouldCreateCycle } from '../utils/repoDependencies';
+import WorkspacePortability from './WorkspacePortability.vue';
 
 const emit = defineEmits<{ (e: 'switched'): void }>();
 
@@ -171,6 +172,11 @@ async function submitCreate(): Promise<void> {
     await store.addRepositoryDialog();
     emit('switched');
   }
+}
+
+function onPortableCreated(): void {
+  close();
+  emit('switched');
 }
 
 function startRename(g: WorkspaceGroup): void {
@@ -406,6 +412,7 @@ onBeforeUnmount(() => {
       <button v-else type="button" class="ws-action" data-testid="create-workspace" @click="startCreate">
         + Create workspace
       </button>
+      <WorkspacePortability @created="onPortableCreated" />
       <button type="button" class="ws-action" @click="managing = !managing">
         {{ managing ? 'Done managing' : '⚙ Manage workspaces' }}
       </button>
@@ -462,7 +469,8 @@ onBeforeUnmount(() => {
   box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
 }
 
-.ws-section-title {
+.ws-section-title,
+.ws-panel :deep(.ws-section-title) {
   padding: 6px 8px 4px;
   font-size: 10.5px;
   font-weight: 600;
@@ -471,7 +479,8 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
-.ws-section-title.subtle {
+.ws-section-title.subtle,
+.ws-panel :deep(.ws-section-title.subtle) {
   text-transform: none;
   letter-spacing: 0;
 }
@@ -542,7 +551,8 @@ onBeforeUnmount(() => {
   background: var(--border-subtle);
 }
 
-.ws-action {
+.ws-action,
+.ws-panel :deep(.ws-action) {
   display: block;
   width: 100%;
   border: none;
@@ -555,15 +565,18 @@ onBeforeUnmount(() => {
   border-radius: 6px;
 }
 
-.ws-action.subtle {
+.ws-action.subtle,
+.ws-panel :deep(.ws-action.subtle) {
   color: var(--text-secondary);
 }
 
-.ws-action:hover {
+.ws-action:hover,
+.ws-panel :deep(.ws-action:hover) {
   background: var(--bg-hover, rgb(127 127 127 / 10%));
 }
 
-.ws-link {
+.ws-link,
+.ws-panel :deep(.ws-link) {
   border: none;
   background: transparent;
   color: var(--accent);
@@ -572,11 +585,13 @@ onBeforeUnmount(() => {
   padding: 2px 4px;
 }
 
-.ws-link.danger {
+.ws-link.danger,
+.ws-panel :deep(.ws-link.danger) {
   color: var(--danger, #e5484d);
 }
 
-.ws-link:disabled {
+.ws-link:disabled,
+.ws-panel :deep(.ws-link:disabled) {
   opacity: 0.5;
   cursor: default;
 }
@@ -587,7 +602,8 @@ onBeforeUnmount(() => {
   padding: 4px 8px;
 }
 
-.ws-input {
+.ws-input,
+.ws-panel :deep(.ws-input) {
   flex: 1;
   min-width: 0;
   margin: 4px 8px;

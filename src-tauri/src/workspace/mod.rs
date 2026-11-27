@@ -1,4 +1,5 @@
 pub mod dependency_graph;
+pub mod portable;
 pub mod project_config;
 pub mod search;
 pub mod watcher;

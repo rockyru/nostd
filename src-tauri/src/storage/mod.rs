@@ -20,6 +20,8 @@ pub use release::{
     release_step_unlocked, ReleasePlan, ReleaseStep, ReleaseStepInput, ReleaseStepKind,
     ReleaseStepStatus,
 };
+mod templates;
+pub use templates::{StructureEntry, WorkspaceTemplate};
 
 const DEFAULT_SETTINGS_KEY: &str = "workbench";
 const MAX_REPO_SLUG_PART_LEN: usize = 100;
@@ -2219,6 +2221,35 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
         .map_err(map_sqlite_err)?;
     }
 
+    let has_v12: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 12",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v12.is_none() {
+        // Workspace templates (W12): structure only (names, roles, default
+        // branches, dependencies as JSON), never paths or credentials.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workspace_templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                structure TEXT NOT NULL,
+                created_ms INTEGER NOT NULL
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (12, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
     tx.commit().map_err(map_sqlite_err)?;
     Ok(())
 }
@@ -2226,7 +2257,7 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
 const MAX_ROLE_LEN: usize = 40;
 const MAX_BRANCH_LEN: usize = 200;
 
-fn validate_repo_role(role: Option<&str>) -> Result<Option<String>, AppError> {
+pub(crate) fn validate_repo_role(role: Option<&str>) -> Result<Option<String>, AppError> {
     let Some(role) = role.map(str::trim).filter(|r| !r.is_empty()) else {
         return Ok(None);
     };
@@ -2239,7 +2270,7 @@ fn validate_repo_role(role: Option<&str>) -> Result<Option<String>, AppError> {
 }
 
 /// Accepts a conservative subset of git branch names.
-fn validate_default_branch(branch: Option<&str>) -> Result<Option<String>, AppError> {
+pub(crate) fn validate_default_branch(branch: Option<&str>) -> Result<Option<String>, AppError> {
     let Some(b) = branch.map(str::trim).filter(|b| !b.is_empty()) else {
         return Ok(None);
     };

@@ -744,6 +744,8 @@ W10 slice (implemented): the Ops overview gains a workspace section aggregating,
 
 W11 slice (implemented): a coordinated release plan on the Ops overview. Per selected repository the action is either dispatching one of its existing GitHub Actions workflows (ref + environment) or a manual checklist item; steps are layered by the dependency order and a layer stays locked until every earlier step succeeded or was skipped (enforced in Rust). Every dispatch needs a per-step confirmation naming repository, action and target (production also needs explicit approval); the backend resolves the GitHub repository from the registered root, never from the caller, and records the deployment in the audit history. Step status is read back from the workflow run on demand; manual steps are marked done/failed with an optional link. Plans and step state persist in SQLite (migration v11, free text redacted, no secrets) and are removed with their workspace.
 
+W12 slice (implemented): "Export workspace.json" writes `.nostd/workspace.json` into a folder the user picks (paths relative to it, repositories outside it refused by name, portable slug ids instead of local ids, secret-looking values refused). "Import workspace.json" parses strictly (size limit, unknown fields, version, cycles), resolves and canonicalizes each path against the folder holding `.nostd/`, rejects traversal and symlink escapes, and shows each repository as found/missing before creating anything; the backend re-reads the file on confirm. "Save as template" stores the structure only (no paths) in SQLite (migration v12); "New from template" asks the user to locate each repository folder.
+
 ### Roadmap
 
 | Phase | Ticket | Scope | Priority |

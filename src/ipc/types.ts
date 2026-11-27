@@ -110,6 +110,55 @@ export interface WorkspaceGroup {
   repos: WorkspaceGroupRepo[];
 }
 
+/** Result of writing `.nostd/workspace.json` (W12). */
+export interface WorkspaceExportResult {
+  path: string;
+  repositories: number;
+}
+
+export type ResolvedRepoStatus = 'found' | 'missing' | 'not-a-folder';
+
+/** One repository of an imported workspace file, resolved locally. */
+export interface ResolvedRepo {
+  id: string;
+  name: string;
+  /** Relative path as written in the file. */
+  path: string;
+  role: string | null;
+  defaultBranch: string | null;
+  dependsOn: string[];
+  status: ResolvedRepoStatus;
+  resolvedPath: string | null;
+}
+
+export interface WorkspaceImportPreview {
+  name: string;
+  basePath: string;
+  orchestration: { strategy: string; scope: string };
+  repositories: ResolvedRepo[];
+}
+
+/** Repository structure saved in a template: no paths. */
+export interface TemplateRepo {
+  id: string;
+  name: string;
+  role: string | null;
+  defaultBranch: string | null;
+  dependsOn: string[];
+}
+
+export interface WorkspaceTemplate {
+  id: string;
+  name: string;
+  repositories: TemplateRepo[];
+  createdMs: number;
+}
+
+export interface TemplateLocation {
+  id: string;
+  path: string;
+}
+
 export interface PersistedTab {
   relativePath: string;
   tabOrder: number;

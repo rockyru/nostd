@@ -58,8 +58,8 @@ use crate::storage::{
     AgentConversationInput, AgentConversationSummary, AppSettings, DeploymentActionInput,
     DeploymentRecord, InfraAuditInput, InfraAuditRecord, Orchestration, OrchestrationRepoStatus,
     PersistedTab, ReleasePlan, ReleaseStepInput, ReleaseStepStatus, RepositoryBinding,
-    ServerProfile, ServerProfileInput, StorageService, WorkspaceGroup, WorkspaceGroupRepoUpdate,
-    WorkspaceRecord, WorkspaceSessionState,
+    ServerProfile, ServerProfileInput, StorageService, StructureEntry, WorkspaceGroup,
+    WorkspaceGroupRepoUpdate, WorkspaceRecord, WorkspaceSessionState, WorkspaceTemplate,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::dependency_graph::DependencyOrder;
@@ -278,6 +278,164 @@ pub fn workspace_group_dependency_order(
     group_id: String,
 ) -> Result<DependencyOrder, AppError> {
     state.storage.workspace_group_dependency_order(&group_id)
+}
+
+/// Result of writing `.nostd/workspace.json`.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceExportResult {
+    pub path: String,
+    pub repositories: usize,
+}
+
+/// What an import would create, shown to the user before anything is written.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceImportPreview {
+    pub name: String,
+    pub base_path: String,
+    pub orchestration: crate::workspace::portable::PortableOrchestration,
+    pub repositories: Vec<crate::workspace::portable::ResolvedRepo>,
+}
+
+/// A folder the user located for one repository of a template.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TemplateLocation {
+    pub id: String,
+    pub path: String,
+}
+
+fn canonical_dir(path: &str) -> Result<PathBuf, AppError> {
+    let canonical = std::fs::canonicalize(PathBuf::from(path))
+        .map_err(|_| AppError::InvalidPath(format!("{path} does not exist")))?;
+    if !canonical.is_dir() {
+        return Err(AppError::InvalidPath(format!("{path} is not a folder")));
+    }
+    Ok(canonical)
+}
+
+fn path_str(p: &std::path::Path) -> Result<String, AppError> {
+    p.to_str()
+        .map(String::from)
+        .ok_or_else(|| AppError::InvalidPath("Path is not valid UTF-8".into()))
+}
+
+/// Writes `<parent_dir>/.nostd/workspace.json` for a workspace. Paths are
+/// relative to `parent_dir`; repositories outside it are refused by name.
+#[tauri::command]
+pub fn workspace_export(
+    state: State<'_, AppState>,
+    group_id: String,
+    parent_dir: String,
+) -> Result<WorkspaceExportResult, AppError> {
+    let parent = canonical_dir(&parent_dir)?;
+    let group = state.storage.get_workspace_group(&group_id)?;
+    let file = crate::workspace::portable::build_workspace_file(&group, &parent)?;
+    let written = crate::workspace::portable::write_workspace_file(&parent, &file)?;
+    Ok(WorkspaceExportResult {
+        path: path_str(&written)?,
+        repositories: file.repositories.len(),
+    })
+}
+
+/// Parses a workspace file and resolves each repository folder, writing nothing.
+#[tauri::command]
+pub fn workspace_import_preview(file_path: String) -> Result<WorkspaceImportPreview, AppError> {
+    let (file, base) = crate::workspace::portable::read_workspace_file(&file_path)?;
+    let repositories = crate::workspace::portable::resolve_repos(&file, &base)?;
+    Ok(WorkspaceImportPreview {
+        name: file.name,
+        base_path: path_str(&base)?,
+        orchestration: file.orchestration,
+        repositories,
+    })
+}
+
+/// Creates the workspace after the user confirmed the preview. The file is
+/// read and resolved again here; paths from the caller are never trusted.
+/// Missing folders are skipped together with dependencies on them.
+#[tauri::command]
+pub fn workspace_import_apply(
+    state: State<'_, AppState>,
+    file_path: String,
+    name: Option<String>,
+) -> Result<WorkspaceGroup, AppError> {
+    let (file, base) = crate::workspace::portable::read_workspace_file(&file_path)?;
+    let resolved = crate::workspace::portable::resolve_repos(&file, &base)?;
+    let entries: Vec<StructureEntry> = resolved
+        .into_iter()
+        .map(|r| StructureEntry {
+            key: r.id,
+            name: r.name,
+            canonical_path: r.resolved_path,
+            role: r.role,
+            default_branch: r.default_branch,
+            depends_on: r.depends_on,
+        })
+        .collect();
+    let name = name.filter(|n| !n.trim().is_empty()).unwrap_or(file.name);
+    state
+        .storage
+        .create_workspace_from_structure(&name, &entries)
+}
+
+/// Saves a workspace's structure (no paths) as a local template.
+#[tauri::command]
+pub fn workspace_template_save(
+    state: State<'_, AppState>,
+    group_id: String,
+    name: String,
+) -> Result<WorkspaceTemplate, AppError> {
+    let group = state.storage.get_workspace_group(&group_id)?;
+    let repos = crate::workspace::portable::build_template_repos(&group)?;
+    state.storage.save_workspace_template(&name, &repos)
+}
+
+#[tauri::command]
+pub fn workspace_template_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<WorkspaceTemplate>, AppError> {
+    state.storage.list_workspace_templates()
+}
+
+#[tauri::command]
+pub fn workspace_template_delete(
+    state: State<'_, AppState>,
+    template_id: String,
+) -> Result<(), AppError> {
+    state.storage.delete_workspace_template(&template_id)
+}
+
+/// Creates a workspace from a template with the folders the user located.
+/// Each folder is canonicalized and must be a directory; unlocated
+/// repositories are skipped.
+#[tauri::command]
+pub fn workspace_template_instantiate(
+    state: State<'_, AppState>,
+    template_id: String,
+    name: String,
+    locations: Vec<TemplateLocation>,
+) -> Result<WorkspaceGroup, AppError> {
+    let template = state.storage.get_workspace_template(&template_id)?;
+    let mut entries = Vec::new();
+    for r in template.repositories {
+        let canonical_path = match locations.iter().find(|l| l.id == r.id) {
+            Some(l) => Some(path_str(&canonical_dir(&l.path)?)?),
+            None => None,
+        };
+        entries.push(StructureEntry {
+            key: r.id,
+            name: r.name,
+            canonical_path,
+            role: r.role,
+            default_branch: r.default_branch,
+            depends_on: r.depends_on,
+        });
+    }
+    state
+        .storage
+        .create_workspace_from_structure(&name, &entries)
 }
 
 /// Records a cross-repository task (W8): one entry per selected repository of
