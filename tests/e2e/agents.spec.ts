@@ -192,4 +192,42 @@ test.describe('agents workspace and provider picker', () => {
 
     tracker.assertClean();
   });
+  test('uses the reviewer picked for the strategy and keeps the loop off for a subscription reviewer', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+
+    await page.locator('.provider-trigger').click();
+    await page
+      .getByRole('listbox', { name: 'AI providers' })
+      .locator('.provider-option', { hasText: 'OpenRouter' })
+      .click();
+    const composer = page.getByPlaceholder('Ask anything about this project...');
+    await composer.fill('add a bounded queue');
+    await page.getByRole('button', { name: '↑' }).click();
+    await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
+
+    await page.getByRole('tab', { name: 'Review' }).click();
+    const panel = page.getByRole('region', { name: 'Code review' });
+    await expect(panel.getByLabel('Auto-fix and re-review')).toHaveCount(1);
+    // A subscription reviewer would run unattended in the loop: not offered.
+    await panel.getByLabel('Reviewer provider').selectOption('claude-terminal');
+    await panel.getByLabel('Reviewer model').fill('opus');
+    await panel.getByLabel('Reviewer model').blur();
+    await expect(panel.getByLabel('Auto-fix and re-review')).toHaveCount(0);
+    await expect(panel).toContainText("The reviewer uses your plan's quota");
+    await panel.getByRole('button', { name: 'Review changes' }).click();
+    await expect(panel).toContainText('Code review completed');
+
+    const sent = await page.evaluate(
+      () => (window as unknown as { __nostdSentPrompts: { provider: string; model: string | null; prompt: string }[] }).__nostdSentPrompts,
+    );
+    const reviewPrompt = sent.find((p) => p.prompt.includes('READ-ONLY REVIEW'));
+    expect(reviewPrompt).toMatchObject({ provider: 'claude-terminal', model: 'opus' });
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('nostd.review.reviewers') ?? '{}'));
+    expect(Object.values(saved)).toEqual([{ provider: 'claude-terminal', model: 'opus' }]);
+
+    tracker.assertClean();
+  });
 });

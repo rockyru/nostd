@@ -194,6 +194,8 @@ export const useAgentsStore = defineStore('agents', () => {
   const codexEffort = ref<string>('default');
   /** Selected model id per HTTP/Ollama provider. */
   const httpModelsByProvider = ref<Partial<Record<AgentProviderId, string>>>({});
+  /** Model pinned to one session (e.g. a reviewer), overriding the global pick. */
+  const sessionModelOverrides = ref<Record<string, string>>({});
   const preferredProvider = ref<AgentProviderId>('claude-terminal');
   const approvalMode = ref<AgentApprovalMode>('ask');
   const profilesByProvider = ref<Partial<Record<AgentProviderId, AgentAccountProfile[]>>>({});
@@ -791,13 +793,14 @@ export const useAgentsStore = defineStore('agents', () => {
           clearError();
           const sessProvider = sessions.value.find((s) => s.id === sid)?.provider;
           const pickedModel =
-            sessProvider === 'codex'
+            sessionModelOverrides.value[sid] ??
+            (sessProvider === 'codex'
               ? codexModel.value
               : sessProvider === 'claude-terminal'
                 ? claudeModel.value
                 : sessProvider && isHttpChatProvider(sessProvider)
                   ? (httpModelsByProvider.value[sessProvider] ?? 'default')
-                  : 'default';
+                  : 'default');
           const pickedEffort = sessProvider === 'codex' ? codexEffort.value : claudeEffort.value;
           const res = await agentSendPrompt(
             sid,
@@ -930,6 +933,13 @@ export const useAgentsStore = defineStore('agents', () => {
     preferredProvider.value = provider;
     if (activeSession.value?.provider === provider) return;
     startNewChat();
+  }
+
+  function setSessionModelOverride(sessionId: string, modelId: string | null): void {
+    const next = { ...sessionModelOverrides.value };
+    if (modelId) next[sessionId] = modelId;
+    else delete next[sessionId];
+    sessionModelOverrides.value = next;
   }
 
   async function setSessionModel(sessionId: string, modelId: string): Promise<void> {
@@ -1089,6 +1099,8 @@ export const useAgentsStore = defineStore('agents', () => {
     stopPrompt,
     removeQueuedPrompt,
     claudeModel,
+    sessionModelOverrides,
+    setSessionModelOverride,
     claudeEffort,
     codexModel,
     codexEffort,

@@ -1,5 +1,6 @@
 import type {
   AgentBillingMode,
+  AgentProviderId,
   AgentWorkflowConfig,
   ReviewDepth,
   ReviewFinding,
@@ -144,4 +145,38 @@ export function buildApprovalCommitMessage(chain: readonly ApprovalRunLike[]): s
   if (fixed > 0) lines.push(`Findings addressed in earlier rounds: ${fixed}.`);
   if (dismissed > 0) lines.push(`Findings dismissed by the approver: ${dismissed}.`);
   return `${title}\n\n${lines.join('\n')}`;
+}
+
+/** Which provider/model reviews; 'same' reuses the reviewed session's provider. */
+export interface ReviewerChoice {
+  provider: AgentProviderId | 'same';
+  /** Model id, or 'default' for the provider's own default. */
+  model: string;
+}
+
+export const SAME_REVIEWER: ReviewerChoice = { provider: 'same', model: 'default' };
+
+/** Reviewer for a strategy, falling back to the reviewed session's provider. */
+export function resolveReviewer(
+  byStrategy: Partial<Record<string, ReviewerChoice>>,
+  strategyKey: string,
+  sourceProvider: AgentProviderId,
+): { provider: AgentProviderId; model: string | null } {
+  const choice = byStrategy[strategyKey] ?? SAME_REVIEWER;
+  const provider = choice.provider === 'same' ? sourceProvider : choice.provider;
+  const model = choice.model.trim();
+  // A model only makes sense for the provider it was picked for.
+  return { provider, model: choice.provider !== 'same' && model && model !== 'default' ? model : null };
+}
+
+export const BILLING_NOTES: Record<AgentBillingMode, string> = {
+  subscription: "uses your plan's quota",
+  'api-metered': 'is billed to your API key',
+  local: 'runs on your local model',
+  unknown: 'has unknown billing',
+};
+
+/** Strategy key used to store reviewer choices (disabled workflow = manual). */
+export function reviewStrategyKey(workflow: AgentWorkflowConfig): string {
+  return workflow.enabled ? workflow.profile : 'manual';
 }

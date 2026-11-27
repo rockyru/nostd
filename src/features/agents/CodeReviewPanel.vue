@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { ReviewDepth, ReviewDiffScope, ReviewFinding } from '../../ipc/types';
+import type { AgentProviderId, ReviewDepth, ReviewDiffScope, ReviewFinding } from '../../ipc/types';
 import type { ReviewRun } from '../../stores/review';
 import {
   REVIEW_DEPTH_LABELS,
   SEVERITY_ORDER,
   severityCounts,
+  type ReviewerChoice,
 } from '../../utils/codeReview';
 
 const props = defineProps<{
@@ -13,7 +14,12 @@ const props = defineProps<{
   openFindings: ReviewFinding[];
   defaultDepth: ReviewDepth;
   strategyLabel: string;
+  /** Resolved reviewer, e.g. "Claude · opus". */
   providerLabel: string;
+  reviewerChoice: ReviewerChoice;
+  reviewerOptions: { id: AgentProviderId; label: string }[];
+  /** "uses your plan's quota" etc. for the resolved reviewer. */
+  reviewerBillingNote: string;
   canStart: boolean;
   starting: boolean;
   error: string | null;
@@ -41,7 +47,24 @@ const emit = defineEmits<{
   setAutoFix: [enabled: boolean, rounds: number];
   stopLoop: [chainId: string];
   approve: [message: string];
+  setReviewer: [choice: ReviewerChoice];
 }>();
+
+const reviewerModel = ref(props.reviewerChoice.model === 'default' ? '' : props.reviewerChoice.model);
+watch(
+  () => props.reviewerChoice,
+  (c) => (reviewerModel.value = c.model === 'default' ? '' : c.model),
+);
+function setReviewerProvider(provider: string): void {
+  emit('setReviewer', {
+    provider: provider as ReviewerChoice['provider'],
+    model: provider === 'same' ? 'default' : reviewerModel.value || 'default',
+  });
+}
+function commitReviewerModel(): void {
+  if (props.reviewerChoice.provider === 'same') return;
+  emit('setReviewer', { provider: props.reviewerChoice.provider, model: reviewerModel.value || 'default' });
+}
 
 const commitMessage = ref(props.defaultCommitMessage);
 watch(
@@ -102,10 +125,31 @@ function start(): void {
       <p class="rv-text">
         Starts a separate, read-only {{ providerLabel }} session that reviews this session's changes
         against your original request, project instructions and test results.
-        <template v-if="autoFixEligible">It is billed to your API key.</template>
-        <template v-else>It uses your plan's quota and only runs when you click.</template>
+        The reviewer {{ reviewerBillingNote }}<template v-if="!autoFixEligible"> and only runs when you click</template>.
       </p>
       <div class="rv-fields">
+        <label class="rv-field">
+          <span>Reviewer</span>
+          <select
+            :value="reviewerChoice.provider"
+            aria-label="Reviewer provider"
+            @change="setReviewerProvider(($event.target as HTMLSelectElement).value)"
+          >
+            <option value="same">Same as this session</option>
+            <option v-for="o in reviewerOptions" :key="o.id" :value="o.id">{{ o.label }}</option>
+          </select>
+        </label>
+        <label v-if="reviewerChoice.provider !== 'same'" class="rv-field">
+          <span>Model</span>
+          <input
+            v-model="reviewerModel"
+            type="text"
+            placeholder="Provider default"
+            aria-label="Reviewer model"
+            spellcheck="false"
+            @change="commitReviewerModel"
+          />
+        </label>
         <label class="rv-field">
           <span>Changes</span>
           <select v-model="scope" aria-label="Changes to review">
@@ -122,7 +166,7 @@ function start(): void {
           </select>
         </label>
       </div>
-      <p class="rv-muted">Default depth follows the {{ strategyLabel }} strategy.</p>
+      <p class="rv-muted">Reviewer and default depth are saved for the {{ strategyLabel }} strategy.</p>
       <div v-if="autoFixEligible" class="rv-auto">
         <label class="rv-check">
           <input
@@ -383,6 +427,16 @@ function start(): void {
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
+}
+
+.rv-field input[type='text'] {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  background: transparent;
+  color: inherit;
 }
 
 .rv-field textarea {

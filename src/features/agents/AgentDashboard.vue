@@ -39,8 +39,12 @@ import CodeReviewPanel from './CodeReviewPanel.vue';
 import { useReviewStore } from '../../stores/review';
 import {
   formatSeveritySummary,
+  BILLING_NOTES,
   isAutoFixEligible,
   lastTurnAssistantText,
+  resolveReviewer,
+  reviewStrategyKey,
+  type ReviewerChoice,
   originalRequirements,
   reviewDepthForWorkflow,
   validationSummary,
@@ -2026,6 +2030,34 @@ const reviewRun = computed(() => review.latestFor(agents.activeSessionId));
 const reviewOpenFindings = computed(() => review.openFindings(reviewRun.value));
 const reviewDefaultDepth = computed<ReviewDepth>(() => reviewDepthForWorkflow(workflowConfig.value));
 const viewingReviewSession = computed(() => review.isReviewSession(agents.activeSessionId));
+const reviewKey = computed(() => reviewStrategyKey(workflowConfig.value));
+const reviewerChoice = computed<ReviewerChoice>(
+  () => review.reviewers[reviewKey.value] ?? { provider: 'same', model: 'default' },
+);
+const reviewerOptions = computed(() =>
+  agents.providers
+    .filter((p) => p.enabled)
+    .map((p) => ({ id: p.provider, label: providerShortLabel(p.provider) })),
+);
+const resolvedReviewer = computed(() =>
+  agents.activeSession
+    ? resolveReviewer(review.reviewers, reviewKey.value, agents.activeSession.provider)
+    : null,
+);
+const reviewerBilling = computed(
+  () =>
+    agents.providers.find((p) => p.provider === resolvedReviewer.value?.provider)?.billingMode ??
+    'unknown',
+);
+const reviewerLabel = computed(() => {
+  const r = resolvedReviewer.value;
+  if (!r) return orchestrationSnapshot.value.orchestratorTitle;
+  return `${providerShortLabel(r.provider)}${r.model ? ` · ${r.model}` : ''}`;
+});
+const reviewAutoFixEligible = computed(
+  () =>
+    isAutoFixEligible(agents.activeSession?.billingMode) && isAutoFixEligible(reviewerBilling.value),
+);
 const canStartReview = computed(
   () => !!agents.activeSession && !viewingReviewSession.value && !agents.loading,
 );
@@ -2045,7 +2077,7 @@ async function onStartReview(scope: ReviewDiffScope, depth: ReviewDepth): Promis
   const items = chatTimeline.value;
   const run = await review.startReview({
     sourceSessionId: session.id,
-    provider: session.provider,
+    strategyKey: reviewKey.value,
     depth,
     scope,
     requirements: originalRequirements(items),
@@ -3403,12 +3435,16 @@ const orchestrationRunning = computed(
             :open-findings="reviewOpenFindings"
             :default-depth="reviewDefaultDepth"
             :strategy-label="orchestrationSnapshot.strategyLabel"
-            :provider-label="orchestrationSnapshot.orchestratorTitle"
+            :provider-label="reviewerLabel"
+            :reviewer-choice="reviewerChoice"
+            :reviewer-options="reviewerOptions"
+            :reviewer-billing-note="BILLING_NOTES[reviewerBilling]"
             :can-start="canStartReview"
             :starting="review.starting"
             :error="review.error"
             :reviewer-busy="agents.loading && viewingReviewSession"
-            :auto-fix-eligible="isAutoFixEligible(agents.activeSession?.billingMode)"
+            :auto-fix-eligible="reviewAutoFixEligible"
+            @set-reviewer="(c) => review.setReviewer(reviewKey, c)"
             :auto-fix-enabled="review.autoFixApi"
             :auto-fix-rounds="review.autoFixRounds"
             :max-auto-fix-rounds="review.maxAutoFixRounds"
