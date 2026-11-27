@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { requestConfirm } from '../../utils/confirm';
+import { changeChip } from '../../utils/gitStatus';
 
 const store = useWorkspaceStore();
 const newBranchName = ref('');
@@ -34,11 +35,15 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
       <span>SOURCE CONTROL</span>
       <button
         type="button"
-        class="mini-btn"
+        class="icon-btn"
+        title="Refresh"
+        aria-label="Refresh"
         :disabled="!store.workspace || store.gitLoading"
         @click="store.refreshGit()"
       >
-        ↻
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4" />
+        </svg>
       </button>
     </div>
 
@@ -51,15 +56,29 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
       <section class="section">
         <div class="branch-bar">
           <span class="branch-name">{{ store.gitSummary?.branch ?? 'detached HEAD' }}</span>
-          <span v-if="store.gitSummary?.headSha" class="sha">{{ store.gitSummary.headSha }}</span>
-          <span v-if="store.gitSummary?.dirty" class="badge warn">dirty</span>
-          <span v-else class="badge ok">clean</span>
         </div>
-        <div
-          v-if="store.gitSummary && (store.gitSummary.ahead > 0 || store.gitSummary.behind > 0)"
-          class="sync-meta"
-        >
-          ↑{{ store.gitSummary.ahead }} ↓{{ store.gitSummary.behind }}
+        <div class="chip-row">
+          <span v-if="store.gitSummary?.dirty" class="chip warn">
+            <i aria-hidden="true" />Dirty · {{ store.gitSummary.entries.length }}
+          </span>
+          <span v-else class="chip ok"><i aria-hidden="true" />Clean</span>
+          <span v-if="store.gitSummary?.headSha" class="chip mono" title="HEAD">
+            {{ store.gitSummary.headSha }}
+          </span>
+          <span
+            v-if="store.gitSummary && store.gitSummary.ahead > 0"
+            class="chip mono"
+            :title="`${store.gitSummary.ahead} commit(s) ahead of upstream`"
+          >
+            ↑{{ store.gitSummary.ahead }}
+          </span>
+          <span
+            v-if="store.gitSummary && store.gitSummary.behind > 0"
+            class="chip mono"
+            :title="`${store.gitSummary.behind} commit(s) behind upstream`"
+          >
+            ↓{{ store.gitSummary.behind }}
+          </span>
         </div>
       </section>
 
@@ -71,7 +90,13 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
           :key="entry.relativePath"
           class="change-row"
         >
-          <span class="status-code">{{ entry.indexStatus }}{{ entry.worktreeStatus }}</span>
+          <span
+            class="status-chip"
+            :class="changeChip(entry).kind"
+            :title="changeChip(entry).title"
+          >
+            {{ changeChip(entry).letter }}
+          </span>
           <span class="file-path" :title="entry.relativePath">{{ entry.relativePath }}</span>
           <div class="diff-actions">
             <button
@@ -104,7 +129,9 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
           class="branch-item"
           :class="{ current: branch.isCurrent }"
         >
-          <span>{{ branch.isCurrent ? '●' : '○' }} {{ branch.name }}</span>
+          <i class="branch-dot" aria-hidden="true" />
+          <span class="branch-label">{{ branch.name }}</span>
+          <span v-if="branch.isCurrent" class="chip accent">Current</span>
           <span class="sha">{{ branch.headSha }}</span>
         </div>
       </section>
@@ -130,9 +157,9 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
         <div v-for="wt in store.gitWorktreeList" :key="wt.path" class="wt-card">
           <div class="wt-head">
             <span class="wt-branch">{{ wt.branch ?? '(detached)' }}</span>
-            <span v-if="wt.isMain" class="badge">main</span>
-            <span class="badge" :class="wt.isDirty ? 'warn' : 'ok'">
-              {{ wt.isDirty ? 'dirty' : 'clean' }}
+            <span v-if="wt.isMain" class="chip">Main</span>
+            <span class="chip" :class="wt.isDirty ? 'warn' : 'ok'">
+              <i aria-hidden="true" />{{ wt.isDirty ? 'Dirty' : 'Clean' }}
             </span>
           </div>
           <div class="wt-path" :title="wt.path">{{ wt.path }}</div>
@@ -218,29 +245,84 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
   color: var(--text-muted);
 }
 
-.sync-meta {
-  margin-top: 4px;
+.chip-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+/* Filled, borderless chips; colour comes from a tinted fill + matching text. */
+.chip {
+  --chip: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--chip) 14%, transparent);
+  color: var(--chip);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex: none;
+}
+
+.chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.chip.ok {
+  --chip: var(--status-completed);
+}
+
+.chip.warn {
+  --chip: var(--status-awaiting);
+}
+
+.chip.accent {
+  --chip: var(--status-running);
+}
+
+.chip.mono {
   font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.badge {
   font-size: 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 3px;
-  padding: 0 5px;
-  color: var(--text-secondary);
+  font-weight: 400;
 }
 
-.badge.ok {
-  color: var(--ok);
-  border-color: var(--ok);
+.status-chip {
+  --chip: var(--status-awaiting);
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--chip) 16%, transparent);
+  color: var(--chip);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  flex: none;
 }
 
-.badge.warn {
-  color: var(--warn);
-  border-color: var(--warn);
+.status-chip.added,
+.status-chip.untracked {
+  --chip: var(--status-completed);
+}
+
+.status-chip.deleted,
+.status-chip.conflict {
+  --chip: var(--status-failed);
+}
+
+.status-chip.renamed {
+  --chip: var(--status-running);
 }
 
 .change-row {
@@ -249,12 +331,6 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
   gap: 5px;
   padding: 3px 0;
   font-size: 11px;
-}
-
-.status-code {
-  font-family: var(--font-mono);
-  color: var(--warn);
-  flex-shrink: 0;
 }
 
 .file-path {
@@ -273,15 +349,36 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
 
 .branch-item {
   display: flex;
-  justify-content: space-between;
-  padding: 2px 0;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.branch-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bg-hover);
+  flex: none;
+}
+
+.branch-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .branch-item.current {
   color: var(--text-primary);
   font-weight: 600;
+}
+
+.branch-item.current .branch-dot {
+  background: var(--status-running);
 }
 
 .wt-form {
@@ -309,17 +406,19 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
 }
 
 .action-btn {
-  padding: 4px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  background: var(--bg-elevated);
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent-muted);
+  color: var(--status-running);
+  font: inherit;
   font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
 }
 
 .action-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .action-btn:disabled {
@@ -366,22 +465,54 @@ async function onRemoveWorktree(wtPath: string): Promise<void> {
 }
 
 .mini-btn {
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  border-radius: 3px;
-  padding: 1px 6px;
-  font-size: 10px;
+  height: 18px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
   cursor: pointer;
 }
 
 .mini-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--text-secondary) 22%, transparent);
+  color: var(--text-primary);
+}
+
+.mini-btn.danger {
+  background: color-mix(in srgb, var(--status-failed) 12%, transparent);
+  color: var(--status-failed);
 }
 
 .mini-btn.danger:hover:not(:disabled) {
-  border-color: var(--danger);
-  color: var(--danger);
+  background: color-mix(in srgb, var(--status-failed) 22%, transparent);
+  color: var(--status-failed);
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .empty,
