@@ -33,6 +33,48 @@ export interface DependencyOrder {
   layers: string[][];
 }
 
+/** Coordinated release step (W11): dispatch an existing workflow, or a manual checklist item. */
+export type ReleaseStepKind = 'dispatch-workflow' | 'manual';
+export type ReleaseStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
+
+export interface ReleaseStepInput {
+  repoId: string;
+  kind: ReleaseStepKind;
+  workflowId?: string | null;
+  workflowName?: string | null;
+  gitRef?: string | null;
+  environment?: string | null;
+  label?: string | null;
+}
+
+export interface ReleaseStep {
+  repoId: string;
+  /** Dependency layer; locked until every earlier step succeeded or was skipped. */
+  layer: number;
+  kind: ReleaseStepKind;
+  workflowId: string | null;
+  workflowName: string | null;
+  gitRef: string | null;
+  environment: string | null;
+  /** Redacted checklist text (manual steps). */
+  label: string | null;
+  status: ReleaseStepStatus;
+  runId: number | null;
+  runUrl: string | null;
+  note: string | null;
+  startedMs: number | null;
+  updatedMs: number;
+}
+
+export interface ReleasePlan {
+  id: string;
+  groupId: string;
+  name: string;
+  steps: ReleaseStep[];
+  createdMs: number;
+  updatedMs: number;
+}
+
 /** Persisted per-repository progress of a workspace task (W8). */
 export type OrchestrationRepoStatus = 'pending' | 'running' | 'done' | 'failed';
 

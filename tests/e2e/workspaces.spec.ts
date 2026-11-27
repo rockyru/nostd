@@ -402,4 +402,88 @@ test.describe('multi-repository workspaces', () => {
 
     expect(tracker.errors).toEqual([]);
   });
+  test('sequences a release plan by dependency layer and runs nothing without confirmation', async ({
+    page,
+  }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    const trigger = page.getByTestId('workspace-switcher');
+    const panel = page.getByTestId('workspace-panel');
+    for (const folder of ['/tmp/rel-app', '/tmp/rel-api']) {
+      await page.evaluate((f) => {
+        (window as unknown as { __nextPickedFolder: string }).__nextPickedFolder = f;
+      }, folder);
+      await trigger.click();
+      await panel.getByTestId('add-repository').click();
+    }
+    await trigger.click();
+    await panel.getByRole('button', { name: 'Manage workspaces' }).click();
+    const row = (name: string) =>
+      panel.getByTestId('repository-row').filter({ has: page.locator('.ws-row-name', { hasText: name }) });
+    await row('rel-app').getByTestId('edit-dependencies').click();
+    const editor = panel.getByTestId('dependency-editor');
+    await editor.getByLabel('rel-api').check();
+    await editor.getByTestId('save-dependencies').click();
+    await expect(editor).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('tab', { name: 'Ops' }).click();
+    const rel = page.getByTestId('workspace-release');
+    await rel.getByTestId('release-new').click();
+    await rel.getByTestId('release-name').fill('v2.1');
+    const draft = (name: string) => rel.locator(`[data-testid="release-draft"][data-repo="${name}"]`);
+    await draft('demo-repo').getByRole('checkbox').uncheck();
+    await draft('rel-app').getByTestId('release-label').fill('Publish app store build');
+    await draft('rel-api').getByTestId('release-kind').selectOption('dispatch-workflow');
+    await expect(draft('rel-api').getByTestId('release-workflow')).toHaveValue('501');
+    await draft('rel-api').getByTestId('release-env').fill('staging');
+    await rel.getByTestId('release-create').click();
+
+    const step = (name: string) => rel.locator(`[data-testid="release-step"][data-repo="${name}"]`);
+    await expect(rel.getByTestId('release-step')).toHaveCount(2);
+    // Dependency order: rel-api first, rel-app locked behind it.
+    await expect(rel.getByTestId('release-step').first()).toHaveAttribute('data-repo', 'rel-api');
+    await expect(rel.getByTestId('release-locked')).toHaveCount(1);
+    await expect(step('rel-app').getByTestId('release-mark-done')).toHaveCount(0);
+
+    const calls = () =>
+      page.evaluate(() => {
+        const w = window as unknown as { __releaseRunCalls?: string[]; __dispatchCalls?: string[] };
+        return { run: w.__releaseRunCalls ?? [], dispatch: w.__dispatchCalls ?? [] };
+      });
+
+    // Run opens a confirmation naming repository, action and target; cancel invokes nothing.
+    await step('rel-api').getByTestId('release-run').click();
+    const confirm = rel.getByTestId('release-confirm');
+    await expect(confirm.getByTestId('release-confirm-text')).toHaveText(
+      'Dispatch "Deploy" in rel-api (acme/rel-api) on ref main to environment staging?',
+    );
+    expect(await calls()).toEqual({ run: [], dispatch: [] });
+    await confirm.getByTestId('release-confirm-cancel').click();
+    await expect(confirm).toHaveCount(0);
+    expect(await calls()).toEqual({ run: [], dispatch: [] });
+
+    // Confirmed: exactly one dispatch.
+    await step('rel-api').getByTestId('release-run').click();
+    await confirm.getByTestId('release-confirm-ok').click();
+    await expect(step('rel-api')).toHaveAttribute('data-status', 'running');
+    expect(await calls()).toEqual({ run: ['w-/tmp/rel-api'], dispatch: ['501@main'] });
+    await expect(step('rel-app').getByTestId('release-mark-done')).toHaveCount(0);
+
+    // Status is read back from the workflow run.
+    await step('rel-api').getByTestId('release-check').click();
+    await expect(step('rel-api')).toHaveAttribute('data-status', 'succeeded');
+    await expect(rel.getByTestId('release-locked')).toHaveCount(0);
+
+    // Unlocked manual step: marked done with confirmation; still no extra dispatch.
+    await step('rel-app').getByTestId('release-mark-done').click();
+    await confirm.getByTestId('release-mark-link').fill('https://example.com/build/1');
+    await confirm.getByTestId('release-confirm-ok').click();
+    await expect(step('rel-app')).toHaveAttribute('data-status', 'succeeded');
+    expect((await calls()).dispatch).toEqual(['501@main']);
+
+    expect(tracker.errors).toEqual([]);
+  });
 });

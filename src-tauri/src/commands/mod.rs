@@ -57,8 +57,9 @@ use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
     AgentConversationInput, AgentConversationSummary, AppSettings, DeploymentActionInput,
     DeploymentRecord, InfraAuditInput, InfraAuditRecord, Orchestration, OrchestrationRepoStatus,
-    PersistedTab, RepositoryBinding, ServerProfile, ServerProfileInput, StorageService,
-    WorkspaceGroup, WorkspaceGroupRepoUpdate, WorkspaceRecord, WorkspaceSessionState,
+    PersistedTab, ReleasePlan, ReleaseStepInput, ReleaseStepStatus, RepositoryBinding,
+    ServerProfile, ServerProfileInput, StorageService, WorkspaceGroup, WorkspaceGroupRepoUpdate,
+    WorkspaceRecord, WorkspaceSessionState,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::dependency_graph::DependencyOrder;
@@ -485,6 +486,158 @@ pub async fn repo_github_slug(
         slug,
         source,
     })
+}
+
+/// Resolves a workspace repository's GitHub `owner/repo` (saved binding wins,
+/// else `origin`), validating the root first.
+async fn resolve_repo_slug(
+    state: &AppState,
+    workspace_id: &str,
+) -> Result<Option<String>, AppError> {
+    let root = grouped_repo_root(state, workspace_id)?;
+    let binding = state.storage.get_repository_binding(workspace_id)?;
+    let detected = if binding.is_some() {
+        None
+    } else {
+        run_github_blocking(move || git::detect_github_repo_slug(&root)).await?
+    };
+    Ok(pick_repo_slug(binding, detected)
+        .0
+        .map(|s| format!("{}/{}", s.owner, s.repo)))
+}
+
+/// Creates a release plan (W11) for repositories of a workspace, layered in
+/// dependency order. Nothing is dispatched here.
+#[tauri::command]
+pub fn workspace_release_create(
+    state: State<'_, AppState>,
+    group_id: String,
+    name: String,
+    steps: Vec<ReleaseStepInput>,
+) -> Result<ReleasePlan, AppError> {
+    state.storage.create_release_plan(&group_id, &name, &steps)
+}
+
+#[tauri::command]
+pub fn workspace_release_list(
+    state: State<'_, AppState>,
+    group_id: String,
+) -> Result<Vec<ReleasePlan>, AppError> {
+    state.storage.list_release_plans(&group_id)
+}
+
+/// Runs one dispatch step after the user confirmed it: the step must be
+/// unlocked (earlier layers succeeded or skipped) and pending/failed. The
+/// GitHub repository is resolved from the step's registered repository (never
+/// taken from the caller) and the existing workflow dispatch is used; the
+/// deployment is recorded in the existing audit history.
+#[tauri::command]
+pub async fn workspace_release_run_step(
+    state: State<'_, AppState>,
+    plan_id: String,
+    repo_id: String,
+    confirmed: bool,
+    approved_production: bool,
+) -> Result<ReleasePlan, AppError> {
+    if !confirmed {
+        return Err(AppError::InvalidInput(
+            "Each release step needs an explicit confirmation".into(),
+        ));
+    }
+    let plan = state.storage.get_release_plan(&plan_id)?;
+    let step = plan
+        .steps
+        .iter()
+        .find(|s| s.repo_id == repo_id)
+        .cloned()
+        .ok_or_else(|| AppError::NotFound(format!("Repository {repo_id} in release plan")))?;
+    let group = state.storage.get_workspace_group(&plan.group_id)?;
+    if !group.repos.iter().any(|r| r.workspace_id == repo_id) {
+        return Err(AppError::InvalidInput(
+            "Repository is no longer part of this workspace".into(),
+        ));
+    }
+    let environment = step.environment.clone().unwrap_or_default();
+    if environment.eq_ignore_ascii_case("production") && !approved_production {
+        return Err(AppError::GitHubError {
+            status: Some(403),
+            message:
+                "Explicit production approval is required before dispatching a production deployment"
+                    .into(),
+        });
+    }
+    let slug = resolve_repo_slug(&state, &repo_id)
+        .await?
+        .ok_or_else(|| AppError::InvalidInput("Repository has no GitHub remote".into()))?;
+    let step = state.storage.claim_release_step(&plan_id, &repo_id)?;
+    let workflow_id = step.workflow_id.clone().unwrap_or_default();
+    let git_ref = step.git_ref.clone().unwrap_or_default();
+
+    let tracker = Arc::clone(&state.github_tracker);
+    let (slug_c, wf_c, ref_c) = (slug.clone(), workflow_id.clone(), git_ref.clone());
+    let dispatched = run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        client.dispatch_workflow(&slug_c, &wf_c, &ref_c, None, None)
+    })
+    .await;
+    if let Err(err) = dispatched {
+        let msg = err.to_string();
+        state.storage.update_release_step(
+            &plan_id,
+            &repo_id,
+            ReleaseStepStatus::Failed,
+            None,
+            None,
+            Some(&msg),
+        )?;
+        return Err(err);
+    }
+    // Best-effort audit entry, as the Ops dispatch does.
+    let _ = state.storage.record_deployment_action(
+        &repo_id,
+        &DeploymentActionInput {
+            repo_slug: slug,
+            environment,
+            git_ref,
+            workflow_id: Some(workflow_id),
+            action: "deploy".into(),
+            status: "dispatched".into(),
+            approved_by_user: approved_production,
+            server_id: None,
+            notes: Some(format!("Release plan: {}", plan.name)),
+        },
+    );
+    state.storage.get_release_plan(&plan_id)
+}
+
+/// Records a step's outcome (from the read-back run status, a manual
+/// done/failed with link, a confirmed skip, or a retry reset).
+#[tauri::command]
+pub fn workspace_release_update_step(
+    state: State<'_, AppState>,
+    plan_id: String,
+    repo_id: String,
+    status: ReleaseStepStatus,
+    run_id: Option<u64>,
+    run_url: Option<String>,
+    note: Option<String>,
+) -> Result<ReleasePlan, AppError> {
+    state.storage.update_release_step(
+        &plan_id,
+        &repo_id,
+        status,
+        run_id,
+        run_url.as_deref(),
+        note.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn workspace_release_delete(
+    state: State<'_, AppState>,
+    plan_id: String,
+) -> Result<(), AppError> {
+    state.storage.delete_release_plan(&plan_id)
 }
 
 /// Root of a workspace repository, or the focused folder when `None`.

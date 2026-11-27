@@ -76,6 +76,9 @@ import type {
   WorkspaceGroupRepoUpdate,
   DependencyOrder,
   Orchestration,
+  ReleasePlan,
+  ReleaseStepInput,
+  ReleaseStepStatus,
   OrchestrationRepoStatus,
   WorkspaceRecord,
   WorkspaceSessionState,
@@ -227,6 +230,52 @@ export async function releaseOrchestrationLayer(
 
 export async function deleteOrchestration(orchestrationId: string): Promise<void> {
   await invoke('workspace_orchestration_delete', { orchestrationId });
+}
+
+export async function createReleasePlan(
+  groupId: string,
+  name: string,
+  steps: ReleaseStepInput[],
+): Promise<ReleasePlan> {
+  return invoke<ReleasePlan>('workspace_release_create', { groupId, name, steps });
+}
+
+export async function listReleasePlans(groupId: string): Promise<ReleasePlan[]> {
+  return invoke<ReleasePlan[]>('workspace_release_list', { groupId });
+}
+
+/** Dispatches one confirmed, unlocked release step (the backend re-checks the gate). */
+export async function runReleaseStep(
+  planId: string,
+  repoId: string,
+  approvedProduction: boolean,
+): Promise<ReleasePlan> {
+  return invoke<ReleasePlan>('workspace_release_run_step', {
+    planId,
+    repoId,
+    confirmed: true,
+    approvedProduction,
+  });
+}
+
+export async function updateReleaseStep(
+  planId: string,
+  repoId: string,
+  status: ReleaseStepStatus,
+  extra: { runId?: number | null; runUrl?: string | null; note?: string | null } = {},
+): Promise<ReleasePlan> {
+  return invoke<ReleasePlan>('workspace_release_update_step', {
+    planId,
+    repoId,
+    status,
+    runId: extra.runId ?? null,
+    runUrl: extra.runUrl ?? null,
+    note: extra.note ?? null,
+  });
+}
+
+export async function deleteReleasePlan(planId: string): Promise<void> {
+  await invoke('workspace_release_delete', { planId });
 }
 
 export async function activateWorkspaceGroup(

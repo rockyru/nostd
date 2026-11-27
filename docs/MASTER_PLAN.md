@@ -742,6 +742,8 @@ W9 slice (implemented): a workspace task's "Review changes" shows each repositor
 
 W10 slice (implemented): the Ops overview gains a workspace section aggregating, per repository of the active workspace, the GitHub repository (saved binding for that folder, else its `origin` remote via the typed, root-validated `repo_github_slug`), open PRs, open issues, failing workflows, recent workflow runs and the server profiles bound to that folder. It reuses the read-only `gh` transport (no new secret storage), degrades per row for repositories without a GitHub remote or without auth, and only loads on workspace change or an explicit Refresh with at most two repositories in flight.
 
+W11 slice (implemented): a coordinated release plan on the Ops overview. Per selected repository the action is either dispatching one of its existing GitHub Actions workflows (ref + environment) or a manual checklist item; steps are layered by the dependency order and a layer stays locked until every earlier step succeeded or was skipped (enforced in Rust). Every dispatch needs a per-step confirmation naming repository, action and target (production also needs explicit approval); the backend resolves the GitHub repository from the registered root, never from the caller, and records the deployment in the audit history. Step status is read back from the workflow run on demand; manual steps are marked done/failed with an optional link. Plans and step state persist in SQLite (migration v11, free text redacted, no secrets) and are removed with their workspace.
+
 ### Roadmap
 
 | Phase | Ticket | Scope | Priority |

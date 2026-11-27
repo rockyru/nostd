@@ -200,6 +200,18 @@ export async function installTauriMock(
       };
       // Workspace tasks (W8), persisted in memory for the page.
       let orchSeq = 0;
+      let releaseSeq = 0;
+      type MockReleaseStep = Record<string, unknown> & { repoId: string; layer: number; kind: string; status: string };
+      const releasePlans: Array<{ id: string; groupId: string; name: string; steps: MockReleaseStep[]; createdMs: number; updatedMs: number }> = [];
+      const releaseWin = window as unknown as {
+        __releaseRunCalls?: string[];
+        __dispatchCalls?: string[];
+        __releaseRuns?: Array<Record<string, unknown>>;
+      };
+      const releaseUnlocked = (steps: MockReleaseStep[], repoId: string) => {
+        const st = steps.find((x) => x.repoId === repoId)!;
+        return steps.filter((x) => x.layer < st.layer).every((x) => x.status === 'succeeded' || x.status === 'skipped');
+      };
       const orchestrations: Array<{
         id: string;
         groupId: string;
@@ -355,6 +367,93 @@ export async function installTauriMock(
             };
             orchestrations.unshift(o);
             return structuredClone(o);
+          }
+          case 'workspace_release_create': {
+            const g = workspaceGroups.find((x) => x.id === args.groupId)!;
+            const inputs = args.steps as Array<Record<string, unknown> & { repoId: string; kind: string }>;
+            const placed = new Set<string>();
+            const steps: MockReleaseStep[] = [];
+            let layer = 0;
+            while (placed.size < g.repos.length) {
+              const ready = g.repos.filter(
+                (r) => !placed.has(r.workspaceId) && r.dependsOn.every((d) => placed.has(d)),
+              );
+              ready.forEach((r) => placed.add(r.workspaceId));
+              const sel = inputs.filter((i) => ready.some((r) => r.workspaceId === i.repoId));
+              sel.forEach((i) =>
+                steps.push({
+                  repoId: i.repoId,
+                  layer,
+                  kind: i.kind,
+                  workflowId: i.workflowId ?? null,
+                  workflowName: i.workflowName ?? null,
+                  gitRef: i.gitRef ?? null,
+                  environment: i.environment ?? null,
+                  label: i.label ?? null,
+                  status: 'pending',
+                  runId: null,
+                  runUrl: null,
+                  note: null,
+                  startedMs: null,
+                  updatedMs: 0,
+                }),
+              );
+              if (sel.length) layer += 1;
+            }
+            if (!steps.length) throw new Error('[INVALID_INPUT] Pick at least one repository');
+            const p = { id: `rel-${++releaseSeq}`, groupId: g.id, name: String(args.name).trim(), steps, createdMs: releaseSeq, updatedMs: releaseSeq };
+            releasePlans.unshift(p);
+            return structuredClone(p);
+          }
+          case 'workspace_release_list':
+            return structuredClone(releasePlans.filter((p) => p.groupId === args.groupId));
+          case 'workspace_release_run_step': {
+            releaseWin.__releaseRunCalls = [...(releaseWin.__releaseRunCalls ?? []), String(args.repoId)];
+            if (args.confirmed !== true) throw new Error('[INVALID_INPUT] confirmation required');
+            const p = releasePlans.find((x) => x.id === args.planId)!;
+            const st = p.steps.find((x) => x.repoId === args.repoId)!;
+            if (st.kind !== 'dispatch-workflow' || !releaseUnlocked(p.steps, st.repoId)) {
+              throw new Error('[INVALID_INPUT] Earlier release steps have not succeeded or been skipped');
+            }
+            releaseWin.__dispatchCalls = [...(releaseWin.__dispatchCalls ?? []), `${st.workflowId}@${st.gitRef}`];
+            st.status = 'running';
+            st.startedMs = Date.now();
+            releaseWin.__releaseRuns = [
+              ...(releaseWin.__releaseRuns ?? []),
+              {
+                id: 7700 + releaseSeq,
+                name: st.workflowName,
+                displayTitle: null,
+                status: 'completed',
+                conclusion: 'success',
+                event: 'workflow_dispatch',
+                headBranch: st.gitRef,
+                headSha: 'f00ba12',
+                runNumber: 1,
+                htmlUrl: `https://github.com/acme/x/actions/runs/${7700 + releaseSeq}`,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ];
+            return structuredClone(p);
+          }
+          case 'workspace_release_update_step': {
+            const p = releasePlans.find((x) => x.id === args.planId)!;
+            const st = p.steps.find((x) => x.repoId === args.repoId)!;
+            const next = String(args.status);
+            if ((next === 'succeeded' || next === 'failed') && st.status !== 'running' && !releaseUnlocked(p.steps, st.repoId)) {
+              throw new Error('[INVALID_INPUT] locked');
+            }
+            st.status = next;
+            if (args.runId != null) st.runId = args.runId;
+            if (args.runUrl) st.runUrl = args.runUrl;
+            if (args.note) st.note = args.note;
+            return structuredClone(p);
+          }
+          case 'workspace_release_delete': {
+            const i = releasePlans.findIndex((x) => x.id === args.planId);
+            if (i !== -1) releasePlans.splice(i, 1);
+            return null;
           }
           case 'workspace_orchestration_list':
             return structuredClone(orchestrations.filter((o) => o.groupId === args.groupId));
@@ -848,6 +947,7 @@ export async function installTauriMock(
                   createdAt: new Date().toISOString(),
                   updatedAt: new Date().toISOString(),
                 },
+                ...(releaseWin.__releaseRuns ?? []),
                 ...(withFailedRun
                   ? [
                       {
@@ -929,6 +1029,25 @@ export async function installTauriMock(
             return `${String(args.userQuestion ?? '')}\n\n${atts.map((a) => a.sanitizedContent).join('\n')}`;
           }
           case 'github_list_workflows':
+            if (String(args.slug).startsWith('acme/')) {
+              return {
+                data: [{ id: 501, name: 'Deploy', path: '.github/workflows/deploy.yml', state: 'active' }],
+                etag: null,
+                nextPage: null,
+                rateLimit: { limit: 5000, remaining: 4986, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
+                notModified: false,
+              };
+            }
+            return {
+              data: [],
+              etag: null,
+              nextPage: null,
+              rateLimit: { limit: 5000, remaining: 4986, resetEpoch: Math.floor(Date.now() / 1000) + 3600 },
+              notModified: false,
+            };
+          case 'github_dispatch_workflow':
+            releaseWin.__dispatchCalls = [...(releaseWin.__dispatchCalls ?? []), `ops:${String(args.workflowId)}`];
+            throw new Error('[GITHUB_ERROR] not mocked');
           case 'github_list_environments':
           case 'github_list_deployments':
             return {
