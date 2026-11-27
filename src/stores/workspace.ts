@@ -68,6 +68,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   showTerminal: true,
   sidebarPanel: 'explorer',
   lastWorkspacePath: null,
+  terminalTheme: 'match',
 };
 
 export const useWorkspaceStore = defineStore('workspace', () => {

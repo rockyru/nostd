@@ -5,6 +5,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import type { AgentProviderId, ThemeMode } from '../../ipc/types';
+import { xtermTheme } from './terminalThemes';
 import {
   formatIpcError,
   onPtyData,
@@ -97,21 +98,6 @@ const activeTab = computed(
   () => tabs.value.find((t) => t.id === activeTabId.value) ?? null,
 );
 
-function xtermTheme(mode: ThemeMode) {
-  if (mode === 'light') {
-    return {
-      background: '#FAFAFA',
-      foreground: '#0A0A0A',
-      cursor: '#65A30D',
-      selectionBackground: 'rgba(183, 243, 77, 0.3)',
-    };
-  }
-  return {
-    background: '#101010',
-    foreground: '#EDEDED',
-    cursor: '#B5FA48',
-  };
-}
 
 function emitSummaryState(): void {
   const runningCount = tabs.value.filter((t) => t.sessionId !== null).length;

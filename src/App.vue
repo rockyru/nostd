@@ -12,6 +12,7 @@ import SettingsPanel from './features/settings/SettingsPanel.vue';
 import LocalPreviewPane from './features/preview/LocalPreviewPane.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
+import { resolveTerminalTheme } from './features/terminal/terminalThemes';
 import FilePreview from './components/FilePreview.vue';
 import CommandPalette, { type PaletteCommand } from './components/CommandPalette.vue';
 import ConfirmDialog from './components/ConfirmDialog.vue';
@@ -1156,7 +1157,7 @@ onBeforeUnmount(() => {
         <TerminalPanel
           :workspace-path="store.workspace?.canonicalPath ?? null"
           :visible="store.settings.showTerminal"
-          :theme="store.settings.theme"
+          :theme="resolveTerminalTheme(store.settings.terminalTheme, store.settings.theme)"
           :font-size="store.settings.terminalFontSize"
           :ssh-launch-request="serversStore.pendingSshTerminal"
           :provider-launch-request="agentsStore.pendingProviderTerminal"
@@ -1417,15 +1418,15 @@ onBeforeUnmount(() => {
 }
 
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
+  background: var(--brand-accent);
+  border-color: var(--brand-accent);
+  color: var(--on-brand);
   font-weight: 600;
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--brand-accent);
+  border-color: var(--brand-accent);
   opacity: 0.9;
 }
 
@@ -1642,8 +1643,8 @@ onBeforeUnmount(() => {
 }
 
 .tab-action.primary {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--brand-accent);
+  color: var(--on-brand);
   font-weight: 600;
 }
 

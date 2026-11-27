@@ -122,6 +122,14 @@ pub struct AppSettings {
     pub show_terminal: bool,
     pub sidebar_panel: String,
     pub last_workspace_path: Option<String>,
+    /// Terminal colours: "match" (follow `theme`), "dark" or "light".
+    /// Defaulted so settings saved before this field still load.
+    #[serde(default = "default_terminal_theme")]
+    pub terminal_theme: String,
+}
+
+fn default_terminal_theme() -> String {
+    "match".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -193,6 +201,7 @@ impl Default for AppSettings {
             show_terminal: true,
             sidebar_panel: "explorer".to_string(),
             last_workspace_path: None,
+            terminal_theme: default_terminal_theme(),
         }
     }
 }
@@ -219,8 +228,14 @@ impl AppSettings {
             .filter(|s| !s.is_empty() && !s.contains('\0'))
             .map(ToString::to_string);
 
+        let terminal_theme = match self.terminal_theme.as_str() {
+            "dark" | "light" | "match" => self.terminal_theme.clone(),
+            _ => default_terminal_theme(),
+        };
+
         Self {
             theme,
+            terminal_theme,
             editor_font_size: self.editor_font_size.clamp(10, 24),
             terminal_font_size: self.terminal_font_size.clamp(10, 24),
             show_terminal: self.show_terminal,
@@ -1976,6 +1991,14 @@ mod tests {
     }
 
     #[test]
+    fn settings_saved_before_terminal_theme_still_load() {
+        let old = r#"{"theme":"light","editorFontSize":13,"terminalFontSize":12,"showTerminal":true,"sidebarPanel":"explorer","lastWorkspacePath":null}"#;
+        let parsed: AppSettings = serde_json::from_str(old).expect("old settings parse");
+        assert_eq!(parsed.terminal_theme, "match");
+        assert_eq!(parsed.theme, "light");
+    }
+
+    #[test]
     fn settings_round_trip_and_clamp_values() {
         let svc = StorageService::open_in_memory().expect("in-memory db");
         assert_eq!(svc.get_settings().expect("default"), AppSettings::default());
@@ -1988,8 +2011,10 @@ mod tests {
                 show_terminal: false,
                 sidebar_panel: "unknown-panel".into(),
                 last_workspace_path: Some("  /tmp/my-repo  ".into()),
+                terminal_theme: "sepia".into(),
             })
             .expect("update settings");
+        assert_eq!(saved.terminal_theme, "match");
 
         assert_eq!(saved.theme, "light");
         assert_eq!(saved.editor_font_size, 24);

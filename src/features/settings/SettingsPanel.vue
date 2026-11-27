@@ -20,6 +20,13 @@ function onTerminalFontInput(ev: Event): void {
   }
 }
 
+function onTerminalThemeChange(ev: Event): void {
+  const value = (ev.target as HTMLSelectElement).value;
+  if (value === 'match' || value === 'dark' || value === 'light') {
+    void store.updateSettings({ terminalTheme: value });
+  }
+}
+
 function onShowTerminalChange(ev: Event): void {
   const checked = (ev.target as HTMLInputElement).checked;
   void store.updateSettings({ showTerminal: checked });
@@ -60,6 +67,15 @@ function onShowTerminalChange(ev: Event): void {
             :value="store.settings.terminalFontSize"
             @change="onTerminalFontInput"
           />
+        </label>
+
+        <label class="field">
+          <span>Terminal Theme</span>
+          <select :value="store.settings.terminalTheme" @change="onTerminalThemeChange">
+            <option value="match">Match app theme</option>
+            <option value="dark">Always dark</option>
+            <option value="light">Always light</option>
+          </select>
         </label>
 
         <label class="checkbox-row">
@@ -161,7 +177,8 @@ function onShowTerminalChange(ev: Event): void {
   color: var(--text-secondary);
 }
 
-.field input {
+.field input,
+.field select {
   padding: 4px 7px;
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
