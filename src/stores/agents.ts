@@ -188,6 +188,9 @@ export const useAgentsStore = defineStore('agents', () => {
   const claudeModel = ref<string>('default');
   const claudeEffort = ref<string>('default');
   const antigravityModel = ref<string>('default');
+  /** Codex model id ('default' = Codex's own default) and reasoning effort. */
+  const codexModel = ref<string>('default');
+  const codexEffort = ref<string>('default');
   const preferredProvider = ref<AgentProviderId>('claude-terminal');
   const approvalMode = ref<AgentApprovalMode>('ask');
   const profilesByProvider = ref<Partial<Record<AgentProviderId, AgentAccountProfile[]>>>({});
@@ -774,11 +777,14 @@ export const useAgentsStore = defineStore('agents', () => {
 
         try {
           clearError();
+          const isCodex = sessions.value.find((s) => s.id === sid)?.provider === 'codex';
+          const pickedModel = isCodex ? codexModel.value : claudeModel.value;
+          const pickedEffort = isCodex ? codexEffort.value : claudeEffort.value;
           const res = await agentSendPrompt(
             sid,
             nextText,
-            claudeModel.value !== 'default' ? claudeModel.value : null,
-            claudeEffort.value !== 'default' ? claudeEffort.value : null,
+            pickedModel !== 'default' ? pickedModel : null,
+            pickedEffort !== 'default' ? pickedEffort : null,
             nextAttachments,
           );
           if ((res.result as { stopReason?: unknown } | null)?.stopReason === 'cancelled') {
@@ -1065,6 +1071,8 @@ export const useAgentsStore = defineStore('agents', () => {
     removeQueuedPrompt,
     claudeModel,
     claudeEffort,
+    codexModel,
+    codexEffort,
     antigravityModel,
     preferredProvider,
     selectChatProvider,

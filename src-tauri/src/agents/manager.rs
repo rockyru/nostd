@@ -747,6 +747,7 @@ impl AgentManager {
 
         if opened.is_ok() {
             client.refresh_rate_limits();
+            client.refresh_models();
         }
         let (state, remote_session_id, last_error) = match opened {
             Ok(tid) => (SessionState::Ready, Some(tid), None),
@@ -878,6 +879,8 @@ impl AgentManager {
                 &remote_id,
                 text,
                 attachments,
+                model,
+                effort,
                 approval_mode,
                 ACP_PROMPT_TIMEOUT,
             ),

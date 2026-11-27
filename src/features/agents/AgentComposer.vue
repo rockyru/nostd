@@ -44,6 +44,8 @@ const props = defineProps<{
   sessionState?: AgentSessionState | null;
   hasPendingApproval?: boolean;
   statusLabel?: string;
+  /** Reasoning efforts the picked Codex model supports (empty = hide selector). */
+  codexEffortOptions?: string[];
 }>();
 
 const emit = defineEmits<{
@@ -800,7 +802,9 @@ defineExpose({ setDraftAndFocus });
                       activeChatProvider?.provider === item.provider &&
                       (item.provider === 'claude-terminal'
                         ? agents.claudeModel === item.model
-                        : agents.antigravityModel === item.model),
+                        : item.provider === 'codex'
+                          ? agents.codexModel === item.model
+                          : agents.antigravityModel === item.model),
                   }"
                   @click="selectAiOption(item)"
                 >
@@ -829,6 +833,20 @@ defineExpose({ setDraftAndFocus });
             <option value="high">High</option>
             <option value="xhigh">XHigh</option>
             <option value="max">Max</option>
+          </select>
+          <select
+            v-else-if="
+              activeChatProvider?.provider === 'codex' && (codexEffortOptions?.length ?? 0) > 0
+            "
+            v-model="agents.codexEffort"
+            class="composer-select"
+            title="Codex reasoning effort"
+            aria-label="Codex reasoning effort"
+          >
+            <option value="default">Effort: Default</option>
+            <option v-for="e in codexEffortOptions" :key="e" :value="e">
+              {{ e.charAt(0).toUpperCase() + e.slice(1) }}
+            </option>
           </select>
           <span v-else-if="aiOptionItems.length === 0" class="mono-muted">
             No provider
