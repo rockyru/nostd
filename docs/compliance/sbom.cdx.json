@@ -5695,11 +5695,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/@xterm/addon-fit@0.10.0",
+      "bom-ref": "pkg:npm/@xterm/addon-fit@0.11.0",
       "name": "@xterm/addon-fit",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "scope": "required",
-      "purl": "pkg:npm/@xterm/addon-fit@0.10.0",
+      "purl": "pkg:npm/@xterm/addon-fit@0.11.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -5708,11 +5708,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/@xterm/xterm@5.5.0",
+      "bom-ref": "pkg:npm/@xterm/xterm@6.0.0",
       "name": "@xterm/xterm",
-      "version": "5.5.0",
+      "version": "6.0.0",
       "scope": "required",
-      "purl": "pkg:npm/@xterm/xterm@5.5.0",
+      "purl": "pkg:npm/@xterm/xterm@6.0.0",
       "licenses": [
         {
           "expression": "MIT"
