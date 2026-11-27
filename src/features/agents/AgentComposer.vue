@@ -22,6 +22,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type {
   AgentApprovalMode,
   AgentSessionState,
+  AgentWorkflowConfig,
   PromptAttachment,
   ProviderDescriptor,
 } from '../../ipc/types';
@@ -46,6 +47,8 @@ const props = defineProps<{
   statusLabel?: string;
   /** Reasoning efforts the picked Codex model supports (empty = hide selector). */
   codexEffortOptions?: string[];
+  workflowConfig?: AgentWorkflowConfig;
+  compactSuggestionPct?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -57,6 +60,7 @@ const emit = defineEmits<{
   (e: 'choose-ai', item: AiOptionItem): void;
   (e: 'open-terminal'): void;
   (e: 'interrupt'): void;
+  (e: 'compact-session'): void;
 }>();
 
 const agents = useAgentsStore();
@@ -386,6 +390,31 @@ const isStopping = computed(
   () => Boolean(agents.activeSessionId && agents.stoppingSessionIds.includes(agents.activeSessionId)),
 );
 
+const dismissedCompactSessionId = ref<string | null>(null);
+watch(
+  () => agents.activeSessionId,
+  () => {
+    dismissedCompactSessionId.value = null;
+  },
+);
+
+const adaptiveEffortActive = computed(() =>
+  Boolean(props.workflowConfig?.enabled && props.workflowConfig?.adaptiveEffort),
+);
+
+const showCompactSuggestion = computed(
+  () =>
+    props.compactSuggestionPct != null &&
+    agents.activeSessionId !== dismissedCompactSessionId.value,
+);
+
+const compactActionLabel = computed(() => {
+  const provider = props.activeChatProvider?.provider;
+  return provider === 'claude-terminal' || provider === 'antigravity'
+    ? 'Compact (/compact)'
+    : 'New clean chat';
+});
+
 function onComposerEscape(): void {
   if (showSlashMenu.value) {
     showSlashMenu.value = false;
@@ -484,6 +513,30 @@ defineExpose({ setDraftAndFocus });
       <span v-if="queuedPrompts.length > 0" class="composer-status-queue">
         {{ queuedPrompts.length }} {{ queuedPrompts.length === 1 ? 'message' : 'messages' }} queued
       </span>
+    </div>
+
+    <div v-if="showCompactSuggestion" class="compact-suggest-bar" role="status">
+      <span class="compact-suggest-text">
+        Context at {{ compactSuggestionPct }}% — compact to save tokens
+      </span>
+      <div class="compact-suggest-actions">
+        <button
+          type="button"
+          class="compact-suggest-btn"
+          @click="emit('compact-session')"
+        >
+          {{ compactActionLabel }}
+        </button>
+        <button
+          type="button"
+          class="queued-remove"
+          title="Dismiss compact suggestion"
+          aria-label="Dismiss compact suggestion"
+          @click="dismissedCompactSessionId = agents.activeSessionId"
+        >
+          ×
+        </button>
+      </div>
     </div>
 
     <form
@@ -728,7 +781,31 @@ defineExpose({ setDraftAndFocus });
                   </button>
                 </div>
               </div>
-              <form class="account-add-form" @submit.prevent="onAddAccount">
+              <div v-if="showCompactSuggestion" class="compact-suggest-bar" role="status">
+      <span class="compact-suggest-text">
+        Context at {{ compactSuggestionPct }}% — compact to save tokens
+      </span>
+      <div class="compact-suggest-actions">
+        <button
+          type="button"
+          class="compact-suggest-btn"
+          @click="emit('compact-session')"
+        >
+          {{ compactActionLabel }}
+        </button>
+        <button
+          type="button"
+          class="queued-remove"
+          title="Dismiss compact suggestion"
+          aria-label="Dismiss compact suggestion"
+          @click="dismissedCompactSessionId = agents.activeSessionId"
+        >
+          ×
+        </button>
+      </div>
+    </div>
+
+    <form class="account-add-form" @submit.prevent="onAddAccount">
                 <input
                   v-model="newAccountLabel"
                   type="text"
@@ -827,10 +904,16 @@ defineExpose({ setDraftAndFocus });
             v-if="activeChatProvider?.provider === 'claude-terminal'"
             v-model="agents.claudeEffort"
             class="composer-select"
-            title="Claude Code reasoning effort (--effort)"
+            :title="
+              adaptiveEffortActive
+                ? 'Adaptive reasoning effort (Auto scales low/medium/high by prompt complexity)'
+                : 'Claude Code reasoning effort (--effort)'
+            "
             aria-label="Claude Code effort"
           >
-            <option value="default">Effort: Default</option>
+            <option value="default">
+              {{ adaptiveEffortActive ? 'Effort: Auto' : 'Effort: Default' }}
+            </option>
             <option value="low">Low</option>
             <option value="medium">Medium</option>
             <option value="high">High</option>
@@ -843,10 +926,16 @@ defineExpose({ setDraftAndFocus });
             "
             v-model="agents.codexEffort"
             class="composer-select"
-            title="Codex reasoning effort"
+            :title="
+              adaptiveEffortActive
+                ? 'Adaptive reasoning effort (Auto scales low/medium/high by prompt complexity)'
+                : 'Codex reasoning effort'
+            "
             aria-label="Codex reasoning effort"
           >
-            <option value="default">Effort: Default</option>
+            <option value="default">
+              {{ adaptiveEffortActive ? 'Effort: Auto' : 'Effort: Default' }}
+            </option>
             <option v-for="e in codexEffortOptions" :key="e" :value="e">
               {{ e.charAt(0).toUpperCase() + e.slice(1) }}
             </option>
@@ -951,6 +1040,44 @@ defineExpose({ setDraftAndFocus });
 .composer-status-queue {
   color: var(--text-muted);
   font-size: 11px;
+}
+
+.compact-suggest-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  font-size: 11px;
+}
+
+.compact-suggest-text {
+  color: var(--text-secondary);
+}
+
+.compact-suggest-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.compact-suggest-btn {
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.compact-suggest-btn:hover {
+  border-color: var(--accent);
 }
 
 .composer-hints {

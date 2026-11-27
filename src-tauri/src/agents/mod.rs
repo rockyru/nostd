@@ -10,3 +10,4 @@ pub mod protocol;
 pub mod providers;
 pub mod redaction;
 pub mod secrets;
+pub mod workflow;

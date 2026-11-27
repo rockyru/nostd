@@ -44,6 +44,10 @@ import type {
   WorkspaceRecord,
 } from '../ipc/types';
 import { detectLanguage } from '../features/editor/monacoWorkers';
+import {
+  DEFAULT_AGENT_WORKFLOW_CONFIG,
+  normalizeAgentWorkflowConfig,
+} from '../utils/agentWorkflow';
 
 export interface EditorTab {
   relativePath: string;
@@ -69,6 +73,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   sidebarPanel: 'explorer',
   lastWorkspacePath: null,
   terminalTheme: 'match',
+  agentWorkflow: { ...DEFAULT_AGENT_WORKFLOW_CONFIG },
 };
 
 export const useWorkspaceStore = defineStore('workspace', () => {
@@ -165,7 +170,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     await refreshExternalEditors();
     try {
       const loaded = await getAppSettings();
-      settings.value = loaded;
+      settings.value = {
+        ...loaded,
+        agentWorkflow: normalizeAgentWorkflowConfig(loaded.agentWorkflow),
+      };
       applyTheme(loaded.theme);
     } catch {
       applyTheme(settings.value.theme);
@@ -187,13 +195,19 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const next: AppSettings = {
       ...settings.value,
       ...patch,
+      agentWorkflow: normalizeAgentWorkflowConfig(
+        patch.agentWorkflow ?? settings.value.agentWorkflow,
+      ),
     };
     settings.value = next;
     applyTheme(next.theme);
     try {
       const saved = await updateAppSettings(next);
-      settings.value = saved;
-      applyTheme(saved.theme);
+      settings.value = {
+        ...saved,
+        agentWorkflow: normalizeAgentWorkflowConfig(saved.agentWorkflow ?? next.agentWorkflow),
+      };
+      applyTheme(settings.value.theme);
     } catch (err) {
       setError(err);
     }

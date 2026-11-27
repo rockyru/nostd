@@ -50,6 +50,7 @@ import type {
   PendingPermissionItem,
   PermissionDecision,
   PersistedTab,
+  ProjectConfigSummary,
   ProposedFixPlan,
   ProviderDescriptor,
   ProviderKeyStatus,
@@ -734,6 +735,14 @@ export async function githubCancelWorkflowRun(
 
 export async function githubAnalyzeWorkflows(): Promise<import('./types').WorkflowAnalysis[]> {
   return invoke<import('./types').WorkflowAnalysis[]>('github_analyze_workflows');
+}
+
+export async function projectConfigLoad(): Promise<ProjectConfigSummary | null> {
+  return invoke<ProjectConfigSummary | null>('project_config_load');
+}
+
+export async function projectConfigExport(repository?: string | null): Promise<string> {
+  return invoke<string>('project_config_export', { repository: repository ?? null });
 }
 
 export async function cicdListDeploymentHistory(limit = 50): Promise<DeploymentRecord[]> {

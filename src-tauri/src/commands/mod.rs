@@ -235,7 +235,11 @@ pub async fn update_app_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, AppError> {
-    state.storage.update_settings(&settings)
+    let saved = state.storage.update_settings(&settings)?;
+    state
+        .agents
+        .set_workflow_config(saved.agent_workflow.clone());
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1390,11 +1394,13 @@ pub fn project_config_export(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("workspace");
+    let workflow = state.storage.get_settings().map(|s| s.agent_workflow).ok();
     Ok(
-        crate::workspace::project_config::export_sanitized_project_config(
+        crate::workspace::project_config::export_sanitized_project_config_with_workflow(
             name,
             repository.as_deref(),
             &[],
+            workflow.as_ref(),
         ),
     )
 }

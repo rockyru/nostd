@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::agents::workflow::AgentWorkflowConfig;
 use crate::error::AppError;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub struct ProjectConfigSummary {
     pub repository: Option<String>,
     pub environments: Vec<ProjectEnvConfig>,
     pub untrusted_warnings: Vec<String>,
+    #[serde(default)]
+    pub agent_workflow: Option<AgentWorkflowConfig>,
 }
 
 /// Parses a repository-supplied `nostd.yaml` with strict safety validation.
@@ -32,6 +35,7 @@ pub fn parse_project_config_yaml(content: &str) -> Result<ProjectConfigSummary, 
     let mut repository: Option<String> = None;
     let mut environments: Vec<ProjectEnvConfig> = Vec::new();
     let mut untrusted_warnings: Vec<String> = Vec::new();
+    let mut agent_workflow: Option<AgentWorkflowConfig> = None;
 
     let mut section = "";
     let mut current_env: Option<usize> = None;
@@ -64,6 +68,11 @@ pub fn parse_project_config_yaml(content: &str) -> Result<ProjectConfigSummary, 
                 section = "project";
             } else if trimmed == "environments:" {
                 section = "environments";
+            } else if trimmed == "agent_workflow:" {
+                section = "agent_workflow";
+                if agent_workflow.is_none() {
+                    agent_workflow = Some(AgentWorkflowConfig::default());
+                }
             } else {
                 section = "";
             }
@@ -110,6 +119,38 @@ pub fn parse_project_config_yaml(content: &str) -> Result<ProjectConfigSummary, 
                     }
                 }
             }
+        } else if section == "agent_workflow" && indent == 2 {
+            let wf = agent_workflow.get_or_insert_with(AgentWorkflowConfig::default);
+            if let Some(v) = trimmed.strip_prefix("enabled:") {
+                wf.enabled = strip_quotes(v).eq_ignore_ascii_case("true");
+            } else if let Some(v) = trimmed.strip_prefix("profile:") {
+                wf.profile = strip_quotes(v);
+            } else if let Some(v) = trimmed.strip_prefix("antigravity_prefer_orchestrator:") {
+                wf.antigravity_prefer_orchestrator = strip_quotes(v).eq_ignore_ascii_case("true");
+            } else if let Some(v) = trimmed.strip_prefix("antigravity_model_hint:") {
+                wf.antigravity_model_hint = strip_quotes(v);
+            } else if let Some(v) = trimmed.strip_prefix("claude_subagent_hints:") {
+                wf.claude_subagent_hints = strip_quotes(v).eq_ignore_ascii_case("true");
+            } else if let Some(v) = trimmed.strip_prefix("claude_fallback_model:") {
+                let val = strip_quotes(v);
+                wf.claude_fallback_model = if val.is_empty() || val.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(val)
+                };
+            } else if let Some(v) = trimmed.strip_prefix("adaptive_effort:") {
+                wf.adaptive_effort = strip_quotes(v).eq_ignore_ascii_case("true");
+            } else if let Some(v) = trimmed.strip_prefix("http_max_history_messages:") {
+                if let Ok(n) = strip_quotes(v).parse::<u16>() {
+                    wf.http_max_history_messages = n;
+                }
+            } else if let Some(v) = trimmed.strip_prefix("http_concise_system_prompt:") {
+                wf.http_concise_system_prompt = strip_quotes(v).eq_ignore_ascii_case("true");
+            } else if let Some(v) = trimmed.strip_prefix("compact_suggest_pct:") {
+                if let Ok(n) = strip_quotes(v).parse::<u8>() {
+                    wf.compact_suggest_pct = n;
+                }
+            }
         }
     }
 
@@ -145,6 +186,7 @@ pub fn parse_project_config_yaml(content: &str) -> Result<ProjectConfigSummary, 
         repository,
         environments,
         untrusted_warnings,
+        agent_workflow: agent_workflow.map(|cfg| cfg.sanitized()),
     })
 }
 
@@ -152,6 +194,15 @@ pub fn export_sanitized_project_config(
     project_name: &str,
     repository: Option<&str>,
     environments: &[ProjectEnvConfig],
+) -> String {
+    export_sanitized_project_config_with_workflow(project_name, repository, environments, None)
+}
+
+pub fn export_sanitized_project_config_with_workflow(
+    project_name: &str,
+    repository: Option<&str>,
+    environments: &[ProjectEnvConfig],
+    workflow: Option<&AgentWorkflowConfig>,
 ) -> String {
     let mut out = String::new();
     out.push_str("schema_version: 1\n");
@@ -189,6 +240,40 @@ pub fn export_sanitized_project_config(
             }
         }
     }
+    if let Some(wf) = workflow {
+        let safe = wf.sanitized();
+        out.push_str("agent_workflow:\n");
+        out.push_str(&format!("  enabled: {}\n", safe.enabled));
+        out.push_str(&format!("  profile: \"{}\"\n", safe.profile));
+        out.push_str(&format!(
+            "  antigravity_prefer_orchestrator: {}\n",
+            safe.antigravity_prefer_orchestrator
+        ));
+        out.push_str(&format!(
+            "  antigravity_model_hint: \"{}\"\n",
+            safe.antigravity_model_hint.replace('"', "")
+        ));
+        out.push_str(&format!(
+            "  claude_subagent_hints: {}\n",
+            safe.claude_subagent_hints
+        ));
+        if let Some(fb) = &safe.claude_fallback_model {
+            out.push_str(&format!("  claude_fallback_model: \"{fb}\"\n"));
+        }
+        out.push_str(&format!("  adaptive_effort: {}\n", safe.adaptive_effort));
+        out.push_str(&format!(
+            "  http_max_history_messages: {}\n",
+            safe.http_max_history_messages
+        ));
+        out.push_str(&format!(
+            "  http_concise_system_prompt: {}\n",
+            safe.http_concise_system_prompt
+        ));
+        out.push_str(&format!(
+            "  compact_suggest_pct: {}\n",
+            safe.compact_suggest_pct
+        ));
+    }
     out
 }
 
@@ -222,12 +307,17 @@ environments:
         assert_eq!(parsed.repository.as_deref(), Some("rockyru/nostd"));
         assert_eq!(parsed.environments.len(), 2);
         assert!(parsed.untrusted_warnings.len() >= 2);
+        assert!(parsed.agent_workflow.is_none());
     }
 
     #[test]
     fn rejects_raw_credentials_in_project_yaml() {
         let yaml = "schema_version: 1\nproject:\n  name: Bad\n  token: ghp_secret\n";
         assert!(parse_project_config_yaml(yaml).is_err());
+
+        let yaml_in_workflow =
+            "schema_version: 1\nproject:\n  name: Bad\nagent_workflow:\n  api_key: sk-forbidden\n";
+        assert!(parse_project_config_yaml(yaml_in_workflow).is_err());
     }
 
     #[test]
@@ -248,5 +338,28 @@ environments:
         let reparsed = parse_project_config_yaml(&exported).expect("roundtrip ok");
         assert_eq!(reparsed.project_name, "nostd");
         assert_eq!(reparsed.environments.len(), 1);
+    }
+
+    #[test]
+    fn exports_and_parses_agent_workflow_section_roundtrip() {
+        let wf = AgentWorkflowConfig {
+            profile: "max-savings".into(),
+            claude_fallback_model: Some("haiku".into()),
+            http_max_history_messages: 12,
+            compact_suggest_pct: 60,
+            ..AgentWorkflowConfig::default()
+        };
+        let exported = export_sanitized_project_config_with_workflow(
+            "nostd",
+            Some("rockyru/nostd"),
+            &[],
+            Some(&wf),
+        );
+        let reparsed = parse_project_config_yaml(&exported).expect("workflow roundtrip");
+        let parsed_wf = reparsed.agent_workflow.expect("agent_workflow present");
+        assert_eq!(parsed_wf.profile, "max-savings");
+        assert_eq!(parsed_wf.claude_fallback_model.as_deref(), Some("haiku"));
+        assert_eq!(parsed_wf.http_max_history_messages, 12);
+        assert_eq!(parsed_wf.compact_suggest_pct, 60);
     }
 }

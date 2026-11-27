@@ -57,6 +57,18 @@ export async function installTauriMock(
         sidebarPanel: 'explorer',
         lastWorkspacePath: autoOpen ? workspacePath : null,
         terminalTheme: 'match',
+        agentWorkflow: {
+          enabled: true,
+          profile: 'balanced',
+          antigravityPreferOrchestrator: true,
+          antigravityModelHint: 'orchestrator',
+          claudeSubagentHints: true,
+          claudeFallbackModel: null,
+          adaptiveEffort: true,
+          httpMaxHistoryMessages: 20,
+          httpConciseSystemPrompt: true,
+          compactSuggestPct: 75,
+        },
       };
 
       const files: Record<string, string> = {
@@ -199,10 +211,27 @@ export async function installTauriMock(
               { id: 'zed', name: 'Zed', appPath: '/Applications/Zed.app', available: false },
             ];
           case 'get_app_settings':
-            return { ...settings };
-          case 'update_app_settings':
-            Object.assign(settings, args.settings ?? {});
-            return { ...settings };
+            return { ...settings, agentWorkflow: { ...settings.agentWorkflow } };
+          case 'update_app_settings': {
+            const incoming = (args.settings ?? {}) as Record<string, unknown>;
+            const nextWf =
+              incoming.agentWorkflow && typeof incoming.agentWorkflow === 'object'
+                ? { ...settings.agentWorkflow, ...(incoming.agentWorkflow as Record<string, unknown>) }
+                : { ...settings.agentWorkflow };
+            Object.assign(settings, incoming, { agentWorkflow: nextWf });
+            return { ...settings, agentWorkflow: { ...settings.agentWorkflow } };
+          }
+          case 'project_config_load':
+            return {
+              schemaVersion: 1,
+              projectName: 'demo-repo',
+              repository: 'rockyru/nostd',
+              environments: [],
+              untrustedWarnings: [],
+              agentWorkflow: null,
+            };
+          case 'project_config_export':
+            return 'schema_version: 1\nproject:\n  name: "demo-repo"\nenvironments:\n  development:\n    type: local\n';
           case 'list_recent_workspaces':
             return autoOpen
               ? [

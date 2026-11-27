@@ -38,7 +38,10 @@ pub fn run() {
 
             let pty = Arc::new(PtyManager::new());
             let github_tracker = Arc::new(GitHubRequestTracker::new());
-            let agents = Arc::new(AgentManager::new());
+            let initial_settings = storage.get_settings().unwrap_or_default();
+            let agents = Arc::new(AgentManager::with_workflow_config(
+                initial_settings.agent_workflow,
+            ));
             let lsp = Arc::new(LspManager::new());
             let state = AppState {
                 workspace: WorkspaceService::new(),

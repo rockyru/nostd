@@ -75,6 +75,10 @@ import {
   formatCompactNotice,
   isCompactCommand,
 } from '../../utils/compactNotice';
+import {
+  findPreferredAntigravityModel,
+  normalizeAgentWorkflowConfig,
+} from '../../utils/agentWorkflow';
 
 const props = defineProps<{
   compact?: boolean;
@@ -1253,13 +1257,14 @@ async function onSendPrompt(text: string, binaryAttachments: PromptAttachment[] 
 }
 
 const DEFAULT_AGY_MODELS: Array<{ modelId: string; name: string }> = [
+  { modelId: 'gemini-pro-orchestrator-carbon', name: 'Orchestrator (Carbon)' },
+  { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
   { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
   { modelId: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
   { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
   { modelId: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
   { modelId: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen (XHigh)' },
   { modelId: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)' },
-  { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
   { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
   { modelId: 'claude-sonnet-5-5-high', name: 'Claude Sonnet 5.5 (High)' },
   { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
@@ -1280,6 +1285,11 @@ const acpAvailableModels = computed(() => {
   }
   return DEFAULT_AGY_MODELS;
 });
+
+const workflowConfig = computed(() => normalizeAgentWorkflowConfig(workspace.settings.agentWorkflow));
+const workflowActiveOrchestrator = computed(() =>
+  findPreferredAntigravityModel(acpAvailableModels.value, workflowConfig.value),
+);
 
 const httpAvailableModels = computed<Array<{ id: string; name: string }>>(() => {
   const active = activeChatProvider.value?.provider;
@@ -1339,13 +1349,25 @@ const aiOptionItems = computed<AiOptionItem[]>(() => {
     ];
   }
   if (active === 'antigravity') {
-    return acpAvailableModels.value.map((m) => ({
-      id: `antigravity:${m.modelId}`,
-      provider: 'antigravity',
-      model: m.modelId,
-      label: m.name,
-      group: 'Antigravity',
-    }));
+    const autoLabel = workflowActiveOrchestrator.value
+      ? `Antigravity · Auto (${workflowActiveOrchestrator.value.name})`
+      : 'Antigravity · Auto';
+    return [
+      {
+        id: 'antigravity:default',
+        provider: 'antigravity',
+        model: 'default',
+        label: autoLabel,
+        group: 'Antigravity',
+      },
+      ...acpAvailableModels.value.map((m) => ({
+        id: `antigravity:${m.modelId}`,
+        provider: 'antigravity' as const,
+        model: m.modelId,
+        label: m.name,
+        group: 'Antigravity',
+      })),
+    ];
   }
   if (active && isHttpChatProvider(active)) {
     const group = providerShortLabel(active);
@@ -1394,6 +1416,11 @@ const currentAiOptionLabel = computed(() => {
     return `Codex · ${picked?.displayName ?? agents.codexModel}`;
   }
   if (active === 'antigravity') {
+    if (agents.antigravityModel === 'default') {
+      return workflowActiveOrchestrator.value
+        ? `Auto (${workflowActiveOrchestrator.value.name})`
+        : 'Antigravity (ACP)';
+    }
     const picked = acpAvailableModels.value.find((m) => m.modelId === agents.antigravityModel);
     return picked ? picked.name : 'Antigravity (ACP)';
   }
@@ -1424,8 +1451,10 @@ async function chooseAiOption(item: AiOptionItem): Promise<void> {
     }
   } else if (item.provider === 'antigravity') {
     agents.antigravityModel = item.model;
-    if (agents.activeSession && agents.activeSession.provider === 'antigravity') {
-      await agents.setSessionModel(agents.activeSession.id, item.model);
+    const targetModel =
+      item.model === 'default' ? workflowActiveOrchestrator.value?.modelId : item.model;
+    if (targetModel && agents.activeSession && agents.activeSession.provider === 'antigravity') {
+      await agents.setSessionModel(agents.activeSession.id, targetModel);
     }
   } else if (isHttpChatProvider(item.provider)) {
     agents.httpModelsByProvider = {
@@ -1827,6 +1856,41 @@ async function openChangeDiffInSplit(
     agents.splitEditor = true;
   }
   await workspace.openGitDiff(relativePath, staged && !unstaged);
+}
+
+const activeContextPct = computed<number | null>(() => {
+  const provider = activeChatProvider.value?.provider;
+  if (provider === 'claude-terminal' && claudeUsage.value?.hasKnownWindow) {
+    return claudeUsage.value.contextPct;
+  }
+  if (
+    provider === 'codex' &&
+    codexUsageInfo.value?.contextPct !== null &&
+    codexUsageInfo.value?.contextPct !== undefined
+  ) {
+    return codexUsageInfo.value.contextPct;
+  }
+  if (provider === 'antigravity' && acpUsage.value) {
+    return acpUsage.value.contextPct;
+  }
+  return null;
+});
+
+const compactSuggestionPct = computed<number | null>(() => {
+  if (!workflowConfig.value.enabled) return null;
+  if (agents.loading || !agents.activeSession || !canSendPrompt.value) return null;
+  const pct = activeContextPct.value;
+  if (pct === null || pct < workflowConfig.value.compactSuggestPct) return null;
+  return Math.round(pct);
+});
+
+function onTriggerCompactSuggestion(): void {
+  const provider = activeChatProvider.value?.provider;
+  if (provider === 'claude-terminal' || provider === 'antigravity') {
+    void onSendPrompt('/compact');
+    return;
+  }
+  startNewChatForActiveProvider();
 }
 </script>
 
@@ -2597,6 +2661,8 @@ async function openChangeDiffInSplit(
             :ai-option-items="aiOptionItems"
             :current-ai-option-label="currentAiOptionLabel"
             :codex-effort-options="codexEffortOptions"
+            :workflow-config="workflowConfig"
+            :compact-suggestion-pct="compactSuggestionPct"
             :slash-command-pool="slashCommandPool"
             :session-state="agents.activeSession?.state ?? null"
             :has-pending-approval="sessionPermissions.length > 0"
@@ -2609,6 +2675,7 @@ async function openChangeDiffInSplit(
             @choose-ai="chooseAiOption"
             @open-terminal="openTerminalInspector"
             @interrupt="onInterruptActiveSession"
+            @compact-session="onTriggerCompactSuggestion"
           />
         </div>
       </div>

@@ -129,6 +129,41 @@ export interface AppSettings {
   sidebarPanel: SidebarPanelId;
   lastWorkspacePath: string | null;
   terminalTheme: TerminalThemeSetting;
+  agentWorkflow?: AgentWorkflowConfig;
+}
+
+export type AgentWorkflowProfile = 'balanced' | 'max-savings' | 'max-capability' | 'custom';
+
+export interface AgentWorkflowConfig {
+  enabled: boolean;
+  profile: AgentWorkflowProfile;
+  antigravityPreferOrchestrator: boolean;
+  antigravityModelHint: string;
+  claudeSubagentHints: boolean;
+  claudeFallbackModel: string | null;
+  adaptiveEffort: boolean;
+  httpMaxHistoryMessages: number;
+  httpConciseSystemPrompt: boolean;
+  compactSuggestPct: number;
+}
+
+export interface ProjectEnvConfig {
+  name: string;
+  kind: string;
+  serverRef: string | null;
+  branch: string | null;
+  workflow: string | null;
+  healthUrl: string | null;
+  approvalRequired: boolean;
+}
+
+export interface ProjectConfigSummary {
+  schemaVersion: number;
+  projectName: string;
+  repository: string | null;
+  environments: ProjectEnvConfig[];
+  untrustedWarnings: string[];
+  agentWorkflow?: AgentWorkflowConfig | null;
 }
 
 export interface DirEntry {

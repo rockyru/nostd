@@ -18,6 +18,7 @@ use crate::agents::acp::{
 };
 use crate::agents::prompt_input::PromptAttachment;
 use crate::agents::protocol::{AgentEvent, ApprovalMode, BoundedStderrBuffer};
+use crate::agents::workflow::ClaudeTurnWorkflowOptions;
 use crate::error::AppError;
 
 const DEFAULT_STDERR_CAP_BYTES: usize = 64 * 1024;
@@ -130,6 +131,25 @@ impl ClaudeCliClient {
         approval_mode: ApprovalMode,
         timeout: Duration,
     ) -> Result<Value, AppError> {
+        let opts = ClaudeTurnWorkflowOptions {
+            effort: effort
+                .map(str::trim)
+                .filter(|e| !e.is_empty() && *e != "default")
+                .map(ToString::to_string),
+            ..Default::default()
+        };
+        self.prompt_with_workflow(text, attachments, model, &opts, approval_mode, timeout)
+    }
+
+    pub fn prompt_with_workflow(
+        &self,
+        text: &str,
+        attachments: &[PromptAttachment],
+        model: Option<&str>,
+        workflow_opts: &ClaudeTurnWorkflowOptions,
+        approval_mode: ApprovalMode,
+        timeout: Duration,
+    ) -> Result<Value, AppError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(AppError::AgentError("Claude session is closed".into()));
         }
@@ -177,36 +197,15 @@ impl ClaudeCliClient {
             )
         };
 
-        let mut args = vec!["-p".to_string()];
-        if stdin_message.is_some() {
-            args.push("--input-format".to_string());
-            args.push("stream-json".to_string());
-        } else {
-            args.push(text.to_string());
-        }
-        args.extend([
-            "--output-format".to_string(),
-            "stream-json".to_string(),
-            "--verbose".to_string(),
-            "--include-partial-messages".to_string(),
-            "--permission-mode".to_string(),
-            perm_flag.to_string(),
-        ]);
-        if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
-            args.push("--model".to_string());
-            args.push(m.to_string());
-        }
-        if let Some(e) = effort.map(str::trim).filter(|e| !e.is_empty()) {
-            args.push("--effort".to_string());
-            args.push(e.to_string());
-        }
-        if is_resume {
-            args.push("--resume".to_string());
-            args.push(self.claude_session_id.clone());
-        } else {
-            args.push("--session-id".to_string());
-            args.push(self.claude_session_id.clone());
-        }
+        let args = build_claude_cli_args(
+            text,
+            stdin_message.is_some(),
+            perm_flag,
+            model,
+            workflow_opts,
+            is_resume,
+            &self.claude_session_id,
+        );
 
         let mut cmd = Command::new(&self.program);
         cmd.args(&args)
@@ -580,6 +579,74 @@ impl ClaudeCliClient {
             let _ = proc_entry.child.wait();
         }
     }
+}
+
+pub(crate) fn build_claude_cli_args(
+    text: &str,
+    uses_stdin: bool,
+    perm_flag: &str,
+    model: Option<&str>,
+    workflow_opts: &ClaudeTurnWorkflowOptions,
+    is_resume: bool,
+    claude_session_id: &str,
+) -> Vec<String> {
+    let mut args = vec!["-p".to_string()];
+    if uses_stdin {
+        args.push("--input-format".to_string());
+        args.push("stream-json".to_string());
+    } else {
+        args.push(text.to_string());
+    }
+    args.extend([
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+        "--verbose".to_string(),
+        "--include-partial-messages".to_string(),
+        "--permission-mode".to_string(),
+        perm_flag.to_string(),
+    ]);
+    if let Some(m) = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && *m != "default")
+    {
+        args.push("--model".to_string());
+        args.push(m.to_string());
+    }
+    if let Some(e) = workflow_opts
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && *e != "default")
+    {
+        args.push("--effort".to_string());
+        args.push(e.to_string());
+    }
+    if let Some(fb) = workflow_opts
+        .fallback_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && *m != "default")
+    {
+        args.push("--fallback-model".to_string());
+        args.push(fb.to_string());
+    }
+    if let Some(sys) = workflow_opts
+        .append_system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--append-system-prompt".to_string());
+        args.push(sys.to_string());
+    }
+    if is_resume {
+        args.push("--resume".to_string());
+        args.push(claude_session_id.to_string());
+    } else {
+        args.push("--session-id".to_string());
+        args.push(claude_session_id.to_string());
+    }
+    args
 }
 
 fn extract_claude_compact_event(val: &Value) -> Option<Value> {
@@ -961,5 +1028,30 @@ mod tests {
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
         assert_eq!(updates[0]["content"]["text"], "Compacted conversation");
+    }
+
+    #[test]
+    fn builds_workflow_flags_without_bare_or_system_override() {
+        let opts = ClaudeTurnWorkflowOptions {
+            effort: Some("low".into()),
+            append_system_prompt: Some("Delegate read search to subagents.".into()),
+            fallback_model: Some("sonnet".into()),
+        };
+        let args = build_claude_cli_args(
+            "Explain main.rs",
+            false,
+            "acceptEdits",
+            Some("opus"),
+            &opts,
+            false,
+            "0f8fad5b-d9cb-469f-a165-70867728950e",
+        );
+        assert!(args.contains(&"--effort".to_string()));
+        assert!(args.contains(&"low".to_string()));
+        assert!(args.contains(&"--fallback-model".to_string()));
+        assert!(args.contains(&"sonnet".to_string()));
+        assert!(args.contains(&"--append-system-prompt".to_string()));
+        assert!(!args.contains(&"--bare".to_string()));
+        assert!(!args.contains(&"--system-prompt".to_string()));
     }
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useWorkspaceStore } from '../../stores/workspace';
 import ThemeSwitch from '../../components/ThemeSwitch.vue';
+import AiWorkflowCard from './AiWorkflowCard.vue';
 import AiProvidersCard from './AiProvidersCard.vue';
 import RuntimeBudgetCard from './RuntimeBudgetCard.vue';
 import ExtensionsCard from './ExtensionsCard.vue';
@@ -114,6 +115,7 @@ function onShowTerminalChange(ev: Event): void {
         </div>
       </section>
 
+      <AiWorkflowCard />
       <AiProvidersCard />
       <RuntimeBudgetCard />
       <ExtensionsCard />

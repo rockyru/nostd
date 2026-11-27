@@ -14,6 +14,7 @@ use crate::agents::redaction::redact_secrets;
 use crate::agents::secrets::{
     load_ollama_config, resolve_api_key, validate_ollama_endpoint, OsKeyringSecretStore,
 };
+use crate::agents::workflow::{AgentWorkflowConfig, CONCISE_HTTP_SYSTEM_PROMPT};
 use crate::error::AppError;
 
 const DEFAULT_STDERR_CAP_BYTES: usize = 64 * 1024;
@@ -457,6 +458,23 @@ impl HttpProviderClient {
         model_override: Option<&str>,
         timeout: Duration,
     ) -> Result<Value, AppError> {
+        self.prompt_with_workflow(
+            text,
+            attachments,
+            model_override,
+            &AgentWorkflowConfig::default(),
+            timeout,
+        )
+    }
+
+    pub fn prompt_with_workflow(
+        &self,
+        text: &str,
+        attachments: &[PromptAttachment],
+        model_override: Option<&str>,
+        workflow: &AgentWorkflowConfig,
+        timeout: Duration,
+    ) -> Result<Value, AppError> {
         self.cancel_flag.store(false, Ordering::SeqCst);
         self.started_turn.store(true, Ordering::SeqCst);
 
@@ -491,6 +509,15 @@ impl HttpProviderClient {
             .clone();
         history.push(user_msg.clone());
 
+        let safe_wf = workflow.sanitized();
+        let windowed_history = if safe_wf.enabled && safe_wf.http_max_history_messages > 0 {
+            window_chat_history(&history, safe_wf.http_max_history_messages)
+        } else {
+            &history[..]
+        };
+        let system_prompt = (safe_wf.enabled && safe_wf.http_concise_system_prompt)
+            .then_some(CONCISE_HTTP_SYSTEM_PROMPT);
+
         let min_coalesce_seq = self.next_seq.load(Ordering::SeqCst);
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
@@ -500,10 +527,14 @@ impl HttpProviderClient {
         let resp = match self.provider {
             Provider::Local => {
                 let url = format!("{}/api/chat", self.endpoint);
+                let mut msgs = build_ollama_messages(windowed_history);
+                if let Some(sys) = system_prompt {
+                    msgs.insert(0, json!({ "role": "system", "content": sys }));
+                }
                 let body = json!({
                     "model": active_model,
                     "stream": true,
-                    "messages": build_ollama_messages(&history),
+                    "messages": msgs,
                 });
                 agent
                     .post(&url)
@@ -518,10 +549,14 @@ impl HttpProviderClient {
                     ))
                 })?;
                 let url = format!("{}/chat/completions", self.endpoint);
+                let mut msgs = build_openai_messages(windowed_history);
+                if let Some(sys) = system_prompt {
+                    msgs.insert(0, json!({ "role": "system", "content": sys }));
+                }
                 let mut body = json!({
                     "model": active_model,
                     "stream": true,
-                    "messages": build_openai_messages(&history),
+                    "messages": msgs,
                 });
                 if self.provider == Provider::OpenAiApi {
                     body["stream_options"] = json!({ "include_usage": true });
@@ -544,12 +579,15 @@ impl HttpProviderClient {
                     )
                 })?;
                 let url = format!("{}/messages", self.endpoint);
-                let body = json!({
+                let mut body = json!({
                     "model": active_model,
                     "max_tokens": 4096,
                     "stream": true,
-                    "messages": build_anthropic_messages(&history),
+                    "messages": build_anthropic_messages(windowed_history),
                 });
+                if let Some(sys) = system_prompt {
+                    body["system"] = json!(sys);
+                }
                 agent
                     .post(&url)
                     .set("Content-Type", "application/json")
@@ -867,6 +905,21 @@ impl HttpProviderClient {
             MAX_EVENTS,
         );
     }
+}
+
+fn window_chat_history(history: &[ChatMessage], max_messages: u16) -> &[ChatMessage] {
+    let limit = max_messages as usize;
+    let mut start = if limit == 0 || history.len() <= limit {
+        0
+    } else {
+        history.len() - limit
+    };
+    // Keep at least the newest user turn and avoid starting on an assistant turn
+    // (required by Anthropic Messages API).
+    while start < history.len().saturating_sub(1) && history[start].role != "user" {
+        start += 1;
+    }
+    &history[start..]
 }
 
 fn parse_ollama_tags(val: &Value) -> Vec<HttpModelInfo> {
@@ -1247,5 +1300,82 @@ mod tests {
         let cancelled = handle.join().unwrap().expect("cancel returns cleanly");
         slow_join.join().unwrap();
         assert_eq!(cancelled["stopReason"], "cancelled");
+    }
+
+    #[test]
+    fn window_chat_history_keeps_user_turn_boundary_and_latest_message() {
+        let msgs: Vec<ChatMessage> = (0..6)
+            .map(|i| ChatMessage {
+                role: if i % 2 == 0 { "user" } else { "assistant" }.to_string(),
+                text: format!("m{i}"),
+                attachments: Vec::new(),
+            })
+            .collect();
+        // Tail 3 starts at index 3 (assistant), so it advances to index 4 (user)
+        let w = window_chat_history(&msgs, 3);
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0].role, "user");
+        assert_eq!(w[0].text, "m4");
+        assert_eq!(w[1].text, "m5");
+
+        // Zero means unlimited
+        assert_eq!(window_chat_history(&msgs, 0).len(), 6);
+    }
+
+    #[test]
+    fn http_workflow_injects_system_prompt_and_truncates_history() {
+        let (ant_url, ant_join) = spawn_mock_http(|req, mut stream| {
+            let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("");
+            let json_body: Value = serde_json::from_str(body_part).expect("valid json body");
+            assert_eq!(json_body["system"], CONCISE_HTTP_SYSTEM_PROMPT);
+            let msgs = json_body["messages"].as_array().unwrap();
+            assert_eq!(msgs.len(), 1);
+            assert_eq!(msgs[0]["role"], "user");
+            assert_eq!(msgs[0]["content"], "latest question");
+
+            let resp_body = concat!(
+                "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
+                "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Ok\"}}\n\n",
+                "data: {\"type\":\"message_stop\"}\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let client = HttpProviderClient::new_for_test(
+            Provider::AnthropicApi,
+            ant_url,
+            Some("ant-test-key".into()),
+            None,
+        );
+        // Seed prior user/assistant history + latest user turn (5 messages total)
+        if let Ok(mut guard) = client.messages.lock() {
+            for (role, txt) in [
+                ("user", "u1"),
+                ("assistant", "a1"),
+                ("user", "u2"),
+                ("assistant", "a2"),
+            ] {
+                guard.push(ChatMessage {
+                    role: role.to_string(),
+                    text: txt.to_string(),
+                    attachments: Vec::new(),
+                });
+            }
+        }
+        let wf = AgentWorkflowConfig {
+            http_max_history_messages: 2,
+            http_concise_system_prompt: true,
+            ..AgentWorkflowConfig::default()
+        };
+        let res = client
+            .prompt_with_workflow("latest question", &[], None, &wf, Duration::from_secs(3))
+            .expect("anthropic windowed ok");
+        ant_join.join().unwrap();
+        assert_eq!(res["stopReason"], "end_turn");
     }
 }

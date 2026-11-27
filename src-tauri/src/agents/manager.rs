@@ -19,6 +19,10 @@ use crate::agents::protocol::{
     SessionState,
 };
 use crate::agents::providers::resolve_provider_binary;
+use crate::agents::workflow::{
+    pick_antigravity_orchestrator_model, resolve_claude_turn_options, resolve_codex_turn_effort,
+    AgentWorkflowConfig,
+};
 use crate::error::AppError;
 
 const ACP_INIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -278,11 +282,32 @@ where
 #[derive(Default)]
 pub struct AgentManager {
     sessions: Mutex<HashMap<String, Arc<ManagedAcpSession>>>,
+    workflow_config: Mutex<AgentWorkflowConfig>,
 }
 
 impl AgentManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_workflow_config(cfg: AgentWorkflowConfig) -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            workflow_config: Mutex::new(cfg.sanitized()),
+        }
+    }
+
+    pub fn workflow_config(&self) -> AgentWorkflowConfig {
+        self.workflow_config
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_workflow_config(&self, cfg: AgentWorkflowConfig) {
+        if let Ok(mut g) = self.workflow_config.lock() {
+            *g = cfg.sanitized();
+        }
     }
 
     pub fn start_acp_session<FPerm, FState>(
@@ -703,7 +728,32 @@ impl AgentManager {
         };
 
         let (state, remote_session_id, last_error) = match opened {
-            Ok(sid) => (SessionState::Ready, Some(sid), None),
+            Ok(sid) => {
+                if provider == Provider::Antigravity && prior_remote_id.is_none() {
+                    let wf = self.workflow_config();
+                    if let Some(model_id) =
+                        pick_antigravity_orchestrator_model(&client.events(), &wf)
+                    {
+                        if client.set_model(&sid, &model_id, ACP_INIT_TIMEOUT).is_ok() {
+                            if let Some(mut models_payload) = client
+                                .events()
+                                .iter()
+                                .rev()
+                                .find(|e| e.method == "acp/models")
+                                .and_then(|e| e.payload.as_object().cloned())
+                            {
+                                models_payload
+                                    .insert("currentModelId".into(), serde_json::json!(model_id));
+                                client.push_local_event(
+                                    "acp/models",
+                                    serde_json::Value::Object(models_payload),
+                                );
+                            }
+                        }
+                    }
+                }
+                (SessionState::Ready, Some(sid), None)
+            }
             Err(err) => {
                 let msg = err.to_string();
                 let lower = msg.to_ascii_lowercase();
@@ -944,29 +994,43 @@ impl AgentManager {
             (backend, remote_id, inner.approval_mode)
         };
 
+        let wf = self.workflow_config();
         let prompt_res = match &backend {
             SessionBackend::Acp(client) => {
                 client.prompt_with_attachments(&remote_id, text, attachments, ACP_PROMPT_TIMEOUT)
             }
-            SessionBackend::ClaudeCli(client) => client.prompt(
-                text,
-                attachments,
-                model,
-                effort,
-                approval_mode,
-                ACP_PROMPT_TIMEOUT,
-            ),
-            SessionBackend::Codex(client) => client.prompt(
-                &remote_id,
-                text,
-                attachments,
-                model,
-                effort,
-                approval_mode,
-                ACP_PROMPT_TIMEOUT,
-            ),
+            SessionBackend::ClaudeCli(client) => {
+                let opts = resolve_claude_turn_options(text, attachments.len(), model, effort, &wf);
+                client.prompt_with_workflow(
+                    text,
+                    attachments,
+                    model,
+                    &opts,
+                    approval_mode,
+                    ACP_PROMPT_TIMEOUT,
+                )
+            }
+            SessionBackend::Codex(client) => {
+                let eff = resolve_codex_turn_effort(
+                    text,
+                    attachments.len(),
+                    effort,
+                    model,
+                    &client.events(),
+                    &wf,
+                );
+                client.prompt(
+                    &remote_id,
+                    text,
+                    attachments,
+                    model,
+                    eff.as_deref(),
+                    approval_mode,
+                    ACP_PROMPT_TIMEOUT,
+                )
+            }
             SessionBackend::Http(client) => {
-                client.prompt(text, attachments, model, ACP_PROMPT_TIMEOUT)
+                client.prompt_with_workflow(text, attachments, model, &wf, ACP_PROMPT_TIMEOUT)
             }
         };
         let mut inner = session
@@ -1506,6 +1570,62 @@ mod tests {
         let res = handle.join().expect("join").expect("auto unblocked prompt");
         assert_eq!(res.result["permissionOutcome"], "approved");
 
+        manager.shutdown_all();
+    }
+
+    #[test]
+    fn workflow_config_applies_adaptive_effort_to_codex_turns() {
+        let repo = repo_root();
+        let manager = Arc::new(AgentManager::new());
+        assert!(manager.workflow_config().enabled);
+
+        let codex_args = vec![
+            repo.join("fixtures/fake-agents/fake_codex_app_server.mjs")
+                .to_string_lossy()
+                .to_string(),
+            "--mode".to_string(),
+            "normal".to_string(),
+        ];
+        let codex = manager
+            .start_codex_inner(
+                &resolve_node(),
+                &codex_args,
+                &repo,
+                &[],
+                None,
+                |_| {},
+                |_| {},
+            )
+            .expect("codex session");
+        manager
+            .set_approval_mode(&codex.id, ApprovalMode::Auto)
+            .expect("auto approve");
+
+        let res = manager
+            .send_prompt(&codex.id, "What does main.rs do?")
+            .expect("simple prompt ok");
+        assert_eq!(res.state, SessionState::Ready);
+
+        let detail = manager.get_session_detail(&codex.id).expect("detail");
+        let text: String = detail
+            .events
+            .iter()
+            .filter_map(|e| e.payload.get("update"))
+            .filter(|u| {
+                u.get("sessionUpdate").and_then(|v| v.as_str()) == Some("agent_message_chunk")
+            })
+            .filter_map(|u| u.get("content")?.get("text")?.as_str())
+            .collect();
+        assert!(
+            text.contains("effort=low"),
+            "expected adaptive effort=low in codex reply, got: {text}"
+        );
+
+        manager.set_workflow_config(AgentWorkflowConfig {
+            enabled: false,
+            ..AgentWorkflowConfig::default()
+        });
+        assert!(!manager.workflow_config().enabled);
         manager.shutdown_all();
     }
 }

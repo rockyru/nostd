@@ -33,6 +33,13 @@ test.describe('ops workspace and settings panel', () => {
     await expect(page.locator('.panel-header', { hasText: 'SETTINGS' })).toBeVisible();
     await expect(page.getByText('APPEARANCE')).toBeVisible();
 
+    const aiWorkflow = page.getByRole('region', { name: 'AI Workflow' });
+    await expect(aiWorkflow).toBeVisible();
+    await expect(aiWorkflow.locator('.badge')).toHaveText('Active');
+    await aiWorkflow.getByLabel('Workflow preset').selectOption('max-savings');
+    await expect(aiWorkflow.getByLabel('Max HTTP history messages')).toHaveValue('12');
+    await expect(aiWorkflow.getByLabel('Suggest compact threshold percent')).toHaveValue('60');
+
     const aiProviders = page.getByRole('region', { name: 'AI Providers' });
     await expect(aiProviders).toBeVisible();
     await expect(aiProviders).toContainText('Reachable · 1 model');

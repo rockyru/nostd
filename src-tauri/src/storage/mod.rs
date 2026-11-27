@@ -126,6 +126,9 @@ pub struct AppSettings {
     /// Defaulted so settings saved before this field still load.
     #[serde(default = "default_terminal_theme")]
     pub terminal_theme: String,
+    /// Per-provider workflow & token optimization defaults.
+    #[serde(default)]
+    pub agent_workflow: crate::agents::workflow::AgentWorkflowConfig,
 }
 
 fn default_terminal_theme() -> String {
@@ -202,6 +205,7 @@ impl Default for AppSettings {
             sidebar_panel: "explorer".to_string(),
             last_workspace_path: None,
             terminal_theme: default_terminal_theme(),
+            agent_workflow: Default::default(),
         }
     }
 }
@@ -241,6 +245,7 @@ impl AppSettings {
             show_terminal: self.show_terminal,
             sidebar_panel,
             last_workspace_path,
+            agent_workflow: self.agent_workflow.sanitized(),
         }
     }
 }
@@ -1996,6 +2001,8 @@ mod tests {
         let parsed: AppSettings = serde_json::from_str(old).expect("old settings parse");
         assert_eq!(parsed.terminal_theme, "match");
         assert_eq!(parsed.theme, "light");
+        assert!(parsed.agent_workflow.enabled);
+        assert_eq!(parsed.agent_workflow.profile, "balanced");
     }
 
     #[test]
@@ -2012,9 +2019,20 @@ mod tests {
                 sidebar_panel: "unknown-panel".into(),
                 last_workspace_path: Some("  /tmp/my-repo  ".into()),
                 terminal_theme: "sepia".into(),
+                agent_workflow: crate::agents::workflow::AgentWorkflowConfig {
+                    profile: "unknown".into(),
+                    compact_suggest_pct: 99,
+                    http_max_history_messages: 400,
+                    claude_fallback_model: Some("--bad-flag".into()),
+                    ..Default::default()
+                },
             })
             .expect("update settings");
         assert_eq!(saved.terminal_theme, "match");
+        assert_eq!(saved.agent_workflow.profile, "balanced");
+        assert_eq!(saved.agent_workflow.compact_suggest_pct, 95);
+        assert_eq!(saved.agent_workflow.http_max_history_messages, 200);
+        assert!(saved.agent_workflow.claude_fallback_model.is_none());
 
         assert_eq!(saved.theme, "light");
         assert_eq!(saved.editor_font_size, 24);
