@@ -57,14 +57,17 @@ pub fn evaluate_budget_status(
 }
 
 pub fn sample_process_metrics(_pid: u32) -> (u64, f64) {
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-    if rc == 0 {
-        #[cfg(target_os = "macos")]
-        let rss_bytes = usage.ru_maxrss.max(0) as u64;
-        #[cfg(not(target_os = "macos"))]
-        let rss_bytes = (usage.ru_maxrss.max(0) as u64).saturating_mul(1024);
-        return (rss_bytes, 0.0);
+    #[cfg(unix)]
+    {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+        if rc == 0 {
+            #[cfg(target_os = "macos")]
+            let rss_bytes = usage.ru_maxrss.max(0) as u64;
+            #[cfg(not(target_os = "macos"))]
+            let rss_bytes = (usage.ru_maxrss.max(0) as u64).saturating_mul(1024);
+            return (rss_bytes, 0.0);
+        }
     }
     (0, 0.0)
 }
@@ -118,6 +121,7 @@ mod tests {
     fn samples_live_process_rss() {
         let snap = collect_runtime_budget(1, 0);
         assert_eq!(snap.pid, std::process::id());
+        #[cfg(unix)]
         assert!(snap.rss_bytes > 0);
     }
 }

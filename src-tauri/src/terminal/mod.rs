@@ -12,12 +12,23 @@ use uuid::Uuid;
 use crate::error::AppError;
 use crate::ssh::client::{build_interactive_ssh_args, SshTarget};
 
+#[cfg(unix)]
 const ALLOWED_SHELLS: &[&str] = &[
     "/bin/zsh",
+    "/usr/bin/zsh",
     "/bin/bash",
+    "/usr/bin/bash",
     "/bin/sh",
     "/opt/homebrew/bin/fish",
     "/usr/local/bin/fish",
+    "/usr/bin/fish",
+];
+
+#[cfg(windows)]
+const ALLOWED_SHELLS: &[&str] = &[
+    r"C:\Program Files\PowerShell\7\pwsh.exe",
+    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    r"C:\Windows\System32\cmd.exe",
 ];
 
 struct PtySession {
@@ -82,7 +93,8 @@ impl PtyManager {
         FExit: Fn(String, Option<u32>) + Send + 'static,
     {
         let args = build_interactive_ssh_args(target)?;
-        let mut cmd = CommandBuilder::new("/usr/bin/ssh");
+        let ssh_bin = crate::platform::resolve_ssh_binary("ssh")?;
+        let mut cmd = CommandBuilder::new(ssh_bin);
         cmd.args(&args);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
@@ -329,10 +341,21 @@ impl PtyManager {
 }
 
 fn resolve_allowlisted_shell() -> String {
+    #[cfg(unix)]
     if let Ok(env_shell) = std::env::var("SHELL") {
         if ALLOWED_SHELLS.contains(&env_shell.as_str()) && std::path::Path::new(&env_shell).exists()
         {
             return env_shell;
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(comspec) = std::env::var("COMSPEC") {
+        if ALLOWED_SHELLS
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&comspec))
+            && std::path::Path::new(&comspec).exists()
+        {
+            return comspec;
         }
     }
     for shell in ALLOWED_SHELLS {
@@ -340,19 +363,21 @@ fn resolve_allowlisted_shell() -> String {
             return (*shell).to_string();
         }
     }
-    "/bin/sh".to_string()
+    #[cfg(windows)]
+    {
+        "cmd.exe".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        "/bin/sh".to_string()
+    }
 }
 
 fn terminate_session(session: &PtySession) {
     session.closed.store(true, Ordering::SeqCst);
 
-    #[cfg(unix)]
     if let Some(pid) = session.pid {
-        let raw_pid = pid as libc::pid_t;
-        unsafe {
-            libc::kill(-raw_pid, libc::SIGTERM);
-            libc::kill(raw_pid, libc::SIGTERM);
-        }
+        crate::platform::terminate_process_group(pid, false);
     }
 
     let deadline = Instant::now() + Duration::from_millis(250);
@@ -373,13 +398,8 @@ fn terminate_session(session: &PtySession) {
         thread::sleep(Duration::from_millis(15));
     }
 
-    #[cfg(unix)]
     if let Some(pid) = session.pid {
-        let raw_pid = pid as libc::pid_t;
-        unsafe {
-            libc::kill(-raw_pid, libc::SIGKILL);
-            libc::kill(raw_pid, libc::SIGKILL);
-        }
+        crate::platform::terminate_process_group(pid, true);
     }
 
     if let Ok(mut guard) = session.child.lock() {
@@ -417,6 +437,7 @@ mod tests {
             )
             .expect("spawn PTY");
 
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let pid = mgr.session_pid(&sid).expect("pid present");
         mgr.resize(&sid, 120, 40).expect("resize PTY");
         mgr.write(&sid, "echo NOSTD_PTY_OK\n").expect("write echo");
@@ -437,27 +458,30 @@ mod tests {
         );
 
         // Start a long sleep and verify interrupt stops it so a subsequent marker runs
-        mgr.write(&sid, "sleep 30; echo AFTER_SLEEP\n")
-            .expect("write sleep");
-        thread::sleep(Duration::from_millis(200));
-        mgr.interrupt(&sid).expect("interrupt PTY");
-        mgr.write(&sid, "echo AFTER_SIGINT\n")
-            .expect("write after sigint");
+        #[cfg(unix)]
+        {
+            mgr.write(&sid, "sleep 30; echo AFTER_SLEEP\n")
+                .expect("write sleep");
+            thread::sleep(Duration::from_millis(200));
+            mgr.interrupt(&sid).expect("interrupt PTY");
+            mgr.write(&sid, "echo AFTER_SIGINT\n")
+                .expect("write after sigint");
 
-        let mut interrupted_output = String::new();
-        let wait_start = Instant::now();
-        while wait_start.elapsed() < Duration::from_secs(5) {
-            if let Ok(chunk) = rx_data.recv_timeout(Duration::from_millis(100)) {
-                interrupted_output.push_str(&chunk);
-                if interrupted_output.contains("AFTER_SIGINT") {
-                    break;
+            let mut interrupted_output = String::new();
+            let wait_start = Instant::now();
+            while wait_start.elapsed() < Duration::from_secs(5) {
+                if let Ok(chunk) = rx_data.recv_timeout(Duration::from_millis(100)) {
+                    interrupted_output.push_str(&chunk);
+                    if interrupted_output.contains("AFTER_SIGINT") {
+                        break;
+                    }
                 }
             }
+            assert!(
+                interrupted_output.contains("AFTER_SIGINT"),
+                "expected AFTER_SIGINT after Ctrl+C, got: {interrupted_output:?}"
+            );
         }
-        assert!(
-            interrupted_output.contains("AFTER_SIGINT"),
-            "expected AFTER_SIGINT after Ctrl+C, got: {interrupted_output:?}"
-        );
 
         mgr.close(&sid).expect("close PTY");
         let _ = rx_exit.recv_timeout(Duration::from_secs(2));
@@ -506,7 +530,9 @@ mod tests {
         assert_ne!(sid1, sid2);
         assert_eq!(mgr.active_session_count(), 2);
 
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let pid1 = mgr.session_pid(&sid1).expect("pid1");
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let pid2 = mgr.session_pid(&sid2).expect("pid2");
 
         mgr.write(&sid1, "echo NOSTD_MULTI_ONE\n").expect("write 1");

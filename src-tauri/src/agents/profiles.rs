@@ -35,9 +35,9 @@ fn default_profile(provider: Provider) -> AgentAccountProfile {
 }
 
 fn profiles_base_dir() -> Result<PathBuf, AppError> {
-    let home = std::env::var("HOME")
-        .map(PathBuf::from)
-        .map_err(|_| AppError::AgentError("HOME environment variable is not set".into()))?;
+    let home = crate::platform::user_home_dir().ok_or_else(|| {
+        AppError::AgentError("Home directory environment variable is not set".into())
+    })?;
     Ok(home.join(".nostd").join("profiles"))
 }
 

@@ -81,7 +81,7 @@ pub fn append_hardened_ssh_transport_args(
 
     args.extend([
         "-F".to_string(),
-        "/dev/null".to_string(),
+        crate::platform::null_config_path().to_string(),
         "-o".to_string(),
         "BatchMode=yes".to_string(),
         "-o".to_string(),
@@ -136,13 +136,14 @@ pub fn build_interactive_ssh_args(target: &SshTarget) -> Result<Vec<String>, App
 
 pub fn run_ssh_command(target: &SshTarget, remote_cmd: &str) -> Result<String, AppError> {
     let args = build_ssh_exec_args(target, remote_cmd)?;
-    let mut child = Command::new("/usr/bin/ssh")
+    let ssh_bin = crate::platform::resolve_ssh_binary("ssh")?;
+    let mut child = Command::new(&ssh_bin)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| AppError::SshError(format!("Failed spawning /usr/bin/ssh: {e}")))?;
+        .map_err(|e| AppError::SshError(format!("Failed spawning {}: {e}", ssh_bin.display())))?;
 
     let mut stdout = child
         .stdout

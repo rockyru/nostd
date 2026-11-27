@@ -1009,17 +1009,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn resolve_node() -> PathBuf {
-        if let Ok(p) = std::env::var("NODE_BIN") {
-            let p = PathBuf::from(p);
-            if p.exists() {
-                return p;
-            }
-        }
-        let nvm = PathBuf::from("/Users/rutherbergonia/.nvm/versions/node/v22.23.4/bin/node");
-        if nvm.exists() {
-            return nvm;
-        }
-        PathBuf::from("node")
+        crate::platform::resolve_node_binary()
     }
 
     fn repo_root() -> PathBuf {

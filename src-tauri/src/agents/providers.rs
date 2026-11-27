@@ -18,33 +18,41 @@ pub struct ProviderDescriptor {
     pub compliance_note: String,
 }
 
-fn candidate_binary_paths(bin_name: &str) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        paths.push(
-            PathBuf::from(home)
-                .join(".local")
-                .join("bin")
-                .join(bin_name),
-        );
-    }
-    paths.push(PathBuf::from("/opt/homebrew/bin").join(bin_name));
-    paths.push(PathBuf::from("/usr/local/bin").join(bin_name));
-    paths.push(PathBuf::from("/usr/bin").join(bin_name));
-    paths
-}
-
 /// Resolves an allowlisted provider CLI binary without shell interpolation.
 pub fn resolve_provider_binary(provider: Provider) -> Option<PathBuf> {
-    let bin_name = match provider {
-        Provider::Antigravity => "agy",
-        Provider::ClaudeTerminal => "claude",
-        Provider::Codex => "codex",
-        Provider::Local => return None,
-    };
-    candidate_binary_paths(bin_name)
-        .into_iter()
-        .find(|p| p.is_file())
+    match provider {
+        Provider::Antigravity => crate::platform::resolve_allowlisted_binary(
+            "agy",
+            &[
+                "/opt/homebrew/bin/agy",
+                "/usr/local/bin/agy",
+                "/usr/bin/agy",
+            ],
+            &[],
+            true,
+        ),
+        Provider::ClaudeTerminal => crate::platform::resolve_allowlisted_binary(
+            "claude",
+            &[
+                "/opt/homebrew/bin/claude",
+                "/usr/local/bin/claude",
+                "/usr/bin/claude",
+            ],
+            &[],
+            true,
+        ),
+        Provider::Codex => crate::platform::resolve_allowlisted_binary(
+            "codex",
+            &[
+                "/opt/homebrew/bin/codex",
+                "/usr/local/bin/codex",
+                "/usr/bin/codex",
+            ],
+            &[],
+            true,
+        ),
+        Provider::Local => None,
+    }
 }
 
 pub fn list_provider_descriptors() -> Vec<ProviderDescriptor> {

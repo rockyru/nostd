@@ -8,7 +8,9 @@ use serde::Serialize;
 use crate::error::AppError;
 use crate::workspace::{normalize_relative, path_to_slash, MAX_FILE_BYTES};
 
-const GIT_BIN: &str = "/usr/bin/git";
+fn git_bin() -> std::path::PathBuf {
+    crate::platform::resolve_git_binary()
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -294,7 +296,7 @@ pub fn git_worktree_create(
     }
 
     validate_branch_name(branch_name)?;
-    let check_ref = Command::new(GIT_BIN)
+    let check_ref = Command::new(git_bin())
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["check-ref-format", "--branch", branch_name])
@@ -462,12 +464,12 @@ pub fn detect_github_repo_slug(root: &Path) -> Result<Option<GitHubRepoSlug>, Ap
     if !is_inside_work_tree(root)? {
         return Ok(None);
     }
-    let out = Command::new(GIT_BIN)
+    let out = Command::new(git_bin())
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["remote", "get-url", "origin"])
         .output()
-        .map_err(|e| AppError::GitError(format!("Failed running {GIT_BIN}: {e}")))?;
+        .map_err(|e| AppError::GitError(format!("Failed running git: {e}")))?;
     if !out.status.success() {
         return Ok(None);
     }
@@ -515,18 +517,18 @@ pub fn parse_github_remote_url(url: &str) -> Option<GitHubRepoSlug> {
 }
 
 fn is_inside_work_tree(root: &Path) -> Result<bool, AppError> {
-    let out = Command::new(GIT_BIN)
+    let out = Command::new(git_bin())
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
-        .map_err(|e| AppError::GitError(format!("Failed running {GIT_BIN}: {e}")))?;
+        .map_err(|e| AppError::GitError(format!("Failed running git: {e}")))?;
 
     Ok(out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true")
 }
 
 fn check_worktree_dirty(wt_path: &Path) -> Result<bool, AppError> {
-    let out = Command::new(GIT_BIN)
+    let out = Command::new(git_bin())
         .current_dir(wt_path)
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["status", "--porcelain=v1"])
@@ -542,7 +544,7 @@ fn check_worktree_dirty(wt_path: &Path) -> Result<bool, AppError> {
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<std::process::Output, AppError> {
-    let out = Command::new(GIT_BIN)
+    let out = Command::new(git_bin())
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
@@ -566,7 +568,7 @@ fn read_git_object_text(
     rev_spec: &str,
     display_path: &str,
 ) -> Result<Option<String>, AppError> {
-    let out = Command::new(GIT_BIN)
+    let out = Command::new(git_bin())
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["show", rev_spec])
@@ -791,7 +793,7 @@ mod tests {
     }
 
     fn git_cmd(dir: &Path, args: &[&str]) {
-        let out = Command::new(GIT_BIN)
+        let out = Command::new(git_bin())
             .current_dir(dir)
             .env("GIT_TERMINAL_PROMPT", "0")
             .args([

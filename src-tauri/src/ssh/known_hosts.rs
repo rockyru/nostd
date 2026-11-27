@@ -176,13 +176,16 @@ pub fn probe_host_key(
     let timeout = timeout_secs.clamp(2, 30).to_string();
     let port_str = port.to_string();
 
-    let scan = Command::new("/usr/bin/ssh-keyscan")
+    let keyscan_bin = crate::platform::resolve_ssh_binary("ssh-keyscan")?;
+    let scan = Command::new(&keyscan_bin)
         .args(["-T", &timeout, "-p", &port_str, host])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|e| AppError::SshError(format!("Failed spawning /usr/bin/ssh-keyscan: {e}")))?;
+        .map_err(|e| {
+            AppError::SshError(format!("Failed spawning {}: {e}", keyscan_bin.display()))
+        })?;
 
     let stdout = String::from_utf8_lossy(&scan.stdout);
     let chosen_line = select_preferred_key_line(&stdout).ok_or_else(|| {
@@ -297,13 +300,16 @@ fn select_preferred_key_line(scan_output: &str) -> Option<String> {
 }
 
 fn fingerprint_key_line(entry_line: &str) -> Result<HostFingerprint, AppError> {
-    let mut child = Command::new("/usr/bin/ssh-keygen")
+    let keygen_bin = crate::platform::resolve_ssh_binary("ssh-keygen")?;
+    let mut child = Command::new(&keygen_bin)
         .args(["-lf", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| AppError::SshError(format!("Failed spawning /usr/bin/ssh-keygen: {e}")))?;
+        .map_err(|e| {
+            AppError::SshError(format!("Failed spawning {}: {e}", keygen_bin.display()))
+        })?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(entry_line.as_bytes())?;

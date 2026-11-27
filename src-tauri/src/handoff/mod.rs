@@ -1,9 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
+#[cfg(target_os = "linux")]
+use crate::platform;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -26,6 +28,83 @@ impl ExternalEditorId {
             Self::Zed => "/Applications/Zed.app",
         }
     }
+
+    fn resolved_path(self) -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let p = PathBuf::from(self.app_bundle_path());
+            p.exists().then_some(p)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match self {
+                Self::VsCode => platform::resolve_allowlisted_binary(
+                    "code",
+                    &["/usr/bin/code", "/usr/local/bin/code", "/snap/bin/code"],
+                    &[],
+                    true,
+                ),
+                Self::Zed => platform::resolve_allowlisted_binary(
+                    "zed",
+                    &["/usr/bin/zed", "/usr/local/bin/zed"],
+                    &[],
+                    true,
+                ),
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            let local_app = std::env::var_os("LOCALAPPDATA")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            match self {
+                Self::VsCode => {
+                    if let Some(base) = local_app {
+                        candidates.push(
+                            base.join("Programs")
+                                .join("Microsoft VS Code")
+                                .join("Code.exe"),
+                        );
+                    }
+                    candidates.push(PathBuf::from(
+                        r"C:\Program Files\Microsoft VS Code\Code.exe",
+                    ));
+                }
+                Self::Zed => {
+                    if let Some(base) = local_app {
+                        candidates.push(base.join("Zed").join("Zed.exe"));
+                        candidates.push(base.join("Programs").join("Zed").join("Zed.exe"));
+                    }
+                }
+            }
+            candidates.into_iter().find(|p| p.is_file())
+        }
+    }
+
+    fn display_candidate_path(self) -> String {
+        if let Some(found) = self.resolved_path() {
+            return found.to_string_lossy().to_string();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.app_bundle_path().to_string()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match self {
+                Self::VsCode => "/usr/bin/code".to_string(),
+                Self::Zed => "/usr/bin/zed".to_string(),
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            match self {
+                Self::VsCode => r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe".to_string(),
+                Self::Zed => r"%LOCALAPPDATA%\Zed\Zed.exe".to_string(),
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,13 +120,15 @@ pub fn detect_external_editors() -> Vec<ExternalEditorInfo> {
     [ExternalEditorId::VsCode, ExternalEditorId::Zed]
         .into_iter()
         .map(|id| {
-            let app_path = id.app_bundle_path().to_string();
-            let available = Path::new(&app_path).exists();
+            let resolved = id.resolved_path();
             ExternalEditorInfo {
                 id,
                 name: id.display_name().to_string(),
-                app_path,
-                available,
+                app_path: resolved
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|| id.display_candidate_path()),
+                available: resolved.is_some(),
             }
         })
         .collect()
@@ -57,18 +138,25 @@ pub fn build_open_args(
     editor: ExternalEditorId,
     target_path: &Path,
 ) -> Result<Vec<String>, AppError> {
-    let app_path = editor.app_bundle_path();
-    if !Path::new(app_path).exists() {
-        return Err(AppError::EditorNotFound(editor.display_name().to_string()));
-    }
+    let app_path = editor
+        .resolved_path()
+        .ok_or_else(|| AppError::EditorNotFound(editor.display_name().to_string()))?;
     if !target_path.exists() {
         return Err(AppError::NotFound(target_path.display().to_string()));
     }
-    Ok(vec![
-        "-a".to_string(),
-        app_path.to_string(),
-        target_path.to_string_lossy().to_string(),
-    ])
+    #[cfg(target_os = "macos")]
+    {
+        Ok(vec![
+            "-a".to_string(),
+            app_path.to_string_lossy().to_string(),
+            target_path.to_string_lossy().to_string(),
+        ])
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app_path;
+        Ok(vec![target_path.to_string_lossy().to_string()])
+    }
 }
 
 pub fn open_in_external_editor(
@@ -76,14 +164,26 @@ pub fn open_in_external_editor(
     target_path: &Path,
 ) -> Result<(), AppError> {
     let args = build_open_args(editor, target_path)?;
+    #[cfg(target_os = "macos")]
     let status = Command::new("/usr/bin/open")
         .args(&args)
         .status()
         .map_err(|e| AppError::Io(format!("Failed to invoke /usr/bin/open: {e}")))?;
 
+    #[cfg(not(target_os = "macos"))]
+    let status = {
+        let app_path = editor
+            .resolved_path()
+            .ok_or_else(|| AppError::EditorNotFound(editor.display_name().to_string()))?;
+        Command::new(&app_path)
+            .args(&args)
+            .status()
+            .map_err(|e| AppError::Io(format!("Failed to invoke {}: {e}", app_path.display())))?
+    };
+
     if !status.success() {
         return Err(AppError::Io(format!(
-            "/usr/bin/open exited with status {status}"
+            "External editor launcher exited with status {status}"
         )));
     }
     Ok(())

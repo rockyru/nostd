@@ -1,14 +1,12 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::workspace::{path_to_slash, MAX_FILE_BYTES};
-
-const ALLOWED_RG_BINARIES: &[&str] = &["/opt/homebrew/bin/rg", "/usr/local/bin/rg", "/usr/bin/rg"];
 
 const IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -89,21 +87,18 @@ pub fn search_workspace(
 
     let limit = max_results.clamp(1, 500);
     if let Some(rg_bin) = find_allowlisted_rg() {
-        return search_with_rg(rg_bin, root, query, case_sensitive, limit);
+        return search_with_rg(&rg_bin, root, query, case_sensitive, limit);
     }
 
     search_fallback(root, query, case_sensitive, limit)
 }
 
-fn find_allowlisted_rg() -> Option<&'static str> {
-    ALLOWED_RG_BINARIES
-        .iter()
-        .copied()
-        .find(|path| Path::new(path).is_file())
+fn find_allowlisted_rg() -> Option<PathBuf> {
+    crate::platform::resolve_rg_binary()
 }
 
 fn search_with_rg(
-    rg_bin: &str,
+    rg_bin: &Path,
     root: &Path,
     query: &str,
     case_sensitive: bool,
@@ -143,7 +138,7 @@ fn search_with_rg(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| AppError::SearchError(format!("Failed spawning {rg_bin}: {e}")))?;
+        .map_err(|e| AppError::SearchError(format!("Failed spawning {}: {e}", rg_bin.display())))?;
 
     let stdout = child
         .stdout

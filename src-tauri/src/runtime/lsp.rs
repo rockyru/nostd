@@ -95,16 +95,38 @@ const KNOWN_LSP_SERVERS: &[(&str, &str, &str, &[&str])] = &[
 pub fn discover_lsp_servers() -> Vec<LspServerStatus> {
     let path_var = env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = env::split_paths(&path_var).collect();
-    if let Some(home) = env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join(".cargo").join("bin"));
+    if let Some(home) = crate::platform::user_home_dir() {
+        dirs.push(home.join(".cargo").join("bin"));
+        dirs.push(home.join(".local").join("bin"));
     }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
+    #[cfg(unix)]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(app_data) = env::var_os("APPDATA").filter(|s| !s.is_empty()) {
+            dirs.push(PathBuf::from(app_data).join("npm"));
+        }
+    }
 
     KNOWN_LSP_SERVERS
         .iter()
         .map(|(id, lang, bin, _)| {
-            let found = dirs.iter().map(|d| d.join(bin)).find(|p| p.is_file());
+            let found = dirs.iter().find_map(|d| {
+                #[cfg(windows)]
+                {
+                    for ext in ["exe", "cmd"] {
+                        let c = d.join(format!("{bin}.{ext}"));
+                        if c.is_file() {
+                            return Some(c);
+                        }
+                    }
+                }
+                let direct = d.join(bin);
+                direct.is_file().then_some(direct)
+            });
             LspServerStatus {
                 id: (*id).to_string(),
                 language: (*lang).to_string(),
@@ -703,7 +725,6 @@ fn terminate_lsp_handle(handle: &LspSessionHandle) {
         &json!({ "jsonrpc": "2.0", "method": "exit" }),
     );
     if let Ok(mut child) = handle.child.lock() {
-        let pid = child.id() as libc::pid_t;
         let deadline = Instant::now() + Duration::from_millis(250);
         loop {
             if let Ok(Some(_)) = child.try_wait() {
@@ -715,15 +736,22 @@ fn terminate_lsp_handle(handle: &LspSessionHandle) {
             thread::sleep(Duration::from_millis(25));
         }
         #[cfg(unix)]
-        unsafe {
-            libc::killpg(pid, libc::SIGTERM);
-        }
-        thread::sleep(Duration::from_millis(100));
-        if let Ok(None) = child.try_wait() {
-            #[cfg(unix)]
+        {
+            let pid = child.id() as libc::pid_t;
             unsafe {
-                libc::killpg(pid, libc::SIGKILL);
+                libc::killpg(pid, libc::SIGTERM);
             }
+            thread::sleep(Duration::from_millis(100));
+            if let Ok(None) = child.try_wait() {
+                unsafe {
+                    libc::killpg(pid, libc::SIGKILL);
+                }
+                let _ = child.wait();
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = child.kill();
             let _ = child.wait();
         }
     }

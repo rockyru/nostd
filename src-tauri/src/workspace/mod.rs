@@ -522,6 +522,7 @@ fn modified_ms(meta: &fs::Metadata) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
 
@@ -565,6 +566,7 @@ mod tests {
         assert_eq!(err_write.code(), "PATH_ESCAPE");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rejects_symlink_escapes_for_read_and_write() {
         let root = tempdir().expect("root");

@@ -275,6 +275,7 @@ impl ClaudeCliClient {
 
         let turn_start = Instant::now();
         let last_activity_ms = Arc::new(AtomicU64::new(0));
+        let saw_stdout = Arc::new(AtomicBool::new(false));
         let min_coalesce_seq = self.next_seq.load(Ordering::SeqCst);
 
         let stderr_buf = Arc::clone(&self.stderr_buffer);
@@ -293,6 +294,7 @@ impl ClaudeCliClient {
         let events_arc = Arc::clone(&self.events);
         let next_seq = Arc::clone(&self.next_seq);
         let last_activity_stdout = Arc::clone(&last_activity_ms);
+        let saw_stdout_reader = Arc::clone(&saw_stdout);
         let stdout_result = Arc::new(Mutex::new(None::<Value>));
         let stdout_result_ref = Arc::clone(&stdout_result);
         let auth_error = Arc::new(Mutex::new(None::<String>));
@@ -305,6 +307,7 @@ impl ClaudeCliClient {
             let mut emitted_visible_output = false;
             let mut compact_error_msg: Option<String> = None;
             for line in reader.lines().map_while(Result::ok) {
+                saw_stdout_reader.store(true, Ordering::SeqCst);
                 last_activity_stdout
                     .store(turn_start.elapsed().as_millis() as u64, Ordering::SeqCst);
                 let trimmed = line.trim();
@@ -489,7 +492,7 @@ impl ClaudeCliClient {
         if self.cancel_requested.swap(false, Ordering::SeqCst) {
             // Claude saves the conversation once it starts answering; resume it
             // next turn when any output arrived, otherwise reuse the fresh id.
-            if last_activity_ms.load(Ordering::SeqCst) > 0 {
+            if saw_stdout.load(Ordering::SeqCst) || last_activity_ms.load(Ordering::SeqCst) > 0 {
                 if let Ok(mut guard) = self.has_started_turn.lock() {
                     *guard = true;
                 }
@@ -795,6 +798,7 @@ fn normalize_claude_event(val: &Value, streamed_msg_ids: &mut HashSet<String>) -
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn cancel_stops_a_running_turn_and_keeps_the_session_resumable() {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -815,7 +819,10 @@ mod tests {
                 Duration::from_secs(60),
             )
         });
-        thread::sleep(Duration::from_millis(400));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while client.events().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
         client.cancel();
         let res = handle
             .join()

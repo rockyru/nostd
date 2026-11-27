@@ -1077,17 +1077,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn resolve_node() -> PathBuf {
-        if let Ok(env_bin) = std::env::var("NODE_BIN") {
-            let p = PathBuf::from(env_bin);
-            if p.exists() {
-                return p;
-            }
-        }
-        let nvm_node = PathBuf::from("/Users/rutherbergonia/.nvm/versions/node/v22.23.4/bin/node");
-        if nvm_node.exists() {
-            return nvm_node;
-        }
-        PathBuf::from("node")
+        crate::platform::resolve_node_binary()
     }
 
     fn fake_agent_script() -> PathBuf {
@@ -1200,6 +1190,7 @@ mod tests {
     #[test]
     fn timeout_triggers_error_and_shutdown_kills_process_cleanly() {
         let client = spawn_fake("timeout", Box::new(|_| PermissionDecision::Deny));
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let pid = client.pid();
         client.initialize(Duration::from_secs(3)).unwrap();
         let sid = client

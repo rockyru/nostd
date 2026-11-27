@@ -5,6 +5,7 @@ pub mod extensions;
 pub mod git;
 pub mod github;
 pub mod handoff;
+pub mod platform;
 pub mod runtime;
 pub mod ssh;
 pub mod storage;

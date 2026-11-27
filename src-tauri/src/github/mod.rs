@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,8 +10,6 @@ use crate::agents::redaction::redact_secrets;
 use crate::error::AppError;
 
 pub const DEFAULT_MAX_JOB_LOG_BYTES: usize = 512 * 1024;
-
-const GH_ALLOWED_PATHS: &[&str] = &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitHubMethod {
@@ -256,17 +253,7 @@ impl GitHubRequestTracker {
 }
 
 fn terminate_pid(pid: u32) {
-    #[cfg(unix)]
-    {
-        // SAFETY: Sending SIGKILL to a child PID owned by this process.
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGKILL);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-    }
+    crate::platform::terminate_process_group(pid, true);
 }
 
 pub trait GitHubTransport {
@@ -334,14 +321,8 @@ impl GhCliReadOnlyTransport {
         }
     }
 
-    fn resolve_gh_binary() -> Result<&'static Path, AppError> {
-        for candidate in GH_ALLOWED_PATHS {
-            let path = Path::new(candidate);
-            if path.is_file() {
-                return Ok(path);
-            }
-        }
-        Err(AppError::GitHubError {
+    fn resolve_gh_binary() -> Result<std::path::PathBuf, AppError> {
+        crate::platform::resolve_gh_binary().ok_or_else(|| AppError::GitHubError {
             status: None,
             message: "GitHub CLI (`gh`) was not found in allowlisted system paths".to_string(),
         })

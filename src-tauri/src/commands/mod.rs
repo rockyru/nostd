@@ -718,17 +718,7 @@ pub async fn github_list_pull_files(
 #[tauri::command]
 pub fn open_github_url(url: String) -> Result<(), AppError> {
     validate_github_web_url(&url)?;
-    std::process::Command::new("/usr/bin/open")
-        .arg(&url)
-        .status()
-        .map_err(|e| AppError::Io(format!("Failed to open browser: {e}")))
-        .and_then(|st| {
-            if st.success() {
-                Ok(())
-            } else {
-                Err(AppError::Io("Browser open command failed".into()))
-            }
-        })
+    crate::platform::open_url_in_browser(&url)
 }
 
 pub fn validate_github_web_url(url: &str) -> Result<(), AppError> {

@@ -284,13 +284,14 @@ pub fn run_sftp_batch(
     args.push("--".to_string());
     args.push(format!("{}@{}", target.username, target.host));
 
-    let mut child = Command::new("/usr/bin/sftp")
+    let sftp_bin = crate::platform::resolve_ssh_binary("sftp")?;
+    let mut child = Command::new(&sftp_bin)
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| AppError::SshError(format!("Failed spawning /usr/bin/sftp: {e}")))?;
+        .map_err(|e| AppError::SshError(format!("Failed spawning {}: {e}", sftp_bin.display())))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(batch_script.as_bytes())?;
