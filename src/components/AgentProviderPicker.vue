@@ -20,7 +20,8 @@ const pickerRef = ref<HTMLElement | null>(null);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 
 const chatProviders = computed(() => agents.providers.filter((p) => isChatProvider(p) && p.enabled));
-const missingProviders = computed(() => installableChatProviders(agents.providers));
+const installRows = computed(() => installableChatProviders(agents.providers));
+const missingCount = computed(() => installRows.value.filter((p) => !p.enabled).length);
 const checking = ref(false);
 const checkNote = ref('');
 const copiedProvider = ref<AgentProviderId | null>(null);
@@ -122,7 +123,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    v-if="chatProviders.length > 0 || missingProviders.length > 0"
+    v-if="installRows.length > 0 || chatProviders.length > 0"
     ref="pickerRef" class="provider-picker-wrap">
     <button
       type="button"
@@ -214,15 +215,17 @@ onBeforeUnmount(() => {
           {{ chatProviders.length === 0 ? 'No AI installed yet' : 'No matching providers' }}
         </div>
       </div>
-      <div v-if="missingProviders.length > 0" class="provider-add">
+      <div v-if="installRows.length > 0" class="provider-add">
         <div class="provider-add-head">Add provider</div>
-        <div v-for="m in missingProviders" :key="m.provider" class="provider-add-row">
+        <div v-for="m in installRows" :key="m.provider" class="provider-add-row">
           <div class="provider-add-title">
             <ProviderIcon :provider="m.provider" :size="14" />
             <span class="provider-option-name">{{ providerShortLabel(m.provider) }}</span>
-            <span class="provider-tag">Not installed</span>
+            <span class="provider-tag" :class="{ installed: m.enabled }">
+              {{ m.enabled ? 'Installed' : 'Not installed' }}
+            </span>
           </div>
-          <div class="provider-add-cmd">
+          <div v-if="!m.enabled" class="provider-add-cmd">
             <code :title="PROVIDER_INSTALL_COMMANDS[m.provider]">{{
               PROVIDER_INSTALL_COMMANDS[m.provider]
             }}</code>
@@ -237,7 +240,10 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="provider-add-foot">
-          <span>{{ checkNote || 'Run it in a terminal, then' }}</span>
+          <span>{{
+            checkNote ||
+            (missingCount > 0 ? 'Run it in a terminal, then' : 'All available AIs are installed')
+          }}</span>
           <button
             type="button"
             class="provider-add-btn"
@@ -446,6 +452,10 @@ onBeforeUnmount(() => {
 
 .provider-add-title .provider-tag {
   margin-left: auto;
+}
+
+.provider-tag.installed {
+  color: var(--accent);
 }
 
 .provider-add-cmd {

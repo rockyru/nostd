@@ -21,14 +21,17 @@ function desc(over: Partial<ProviderDescriptor>): ProviderDescriptor {
 }
 
 describe('installable chat providers', () => {
-  it('lists only missing chat providers that have an installer', () => {
+  it('lists chat providers that have an installer, missing ones first', () => {
     const list = installableChatProviders([
       desc({ provider: 'claude-terminal', enabled: true }),
       desc({ provider: 'antigravity', transport: 'acp-v1' }),
       desc({ provider: 'codex' }),
       desc({ provider: 'local', transport: 'disabled' }),
     ]);
-    expect(list.map((p) => p.provider)).toEqual(['antigravity']);
+    expect(list.map((p) => [p.provider, p.enabled])).toEqual([
+      ['antigravity', false],
+      ['claude-terminal', true],
+    ]);
   });
 
   it('uses official installers that land in ~/.local/bin', () => {

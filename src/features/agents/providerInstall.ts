@@ -16,9 +16,9 @@ export function isChatProvider(p: ProviderDescriptor): boolean {
   return p.provider === 'claude-terminal' || p.transport === 'acp-v1';
 }
 
-/** Chat providers that are not usable yet but have a known installer. */
+/** Chat providers with a known installer, installed or not (missing ones first). */
 export function installableChatProviders(providers: ProviderDescriptor[]): ProviderDescriptor[] {
-  return providers.filter(
-    (p) => isChatProvider(p) && !p.enabled && PROVIDER_INSTALL_COMMANDS[p.provider] !== undefined,
-  );
+  return providers
+    .filter((p) => isChatProvider(p) && PROVIDER_INSTALL_COMMANDS[p.provider] !== undefined)
+    .sort((a, b) => Number(a.enabled) - Number(b.enabled));
 }
