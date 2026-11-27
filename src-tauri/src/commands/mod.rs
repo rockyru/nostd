@@ -903,12 +903,11 @@ pub async fn agent_start_acp_session(
 ) -> Result<AgentSessionSummary, AppError> {
     let root = state.workspace.current_root()?;
     let cwd = if let Some(wd) = workdir {
-        // Only an existing linked worktree of this repository may be used
-        // (e.g. a PR checkout), never an arbitrary directory.
-        let wt = git::registered_linked_worktree(&root, std::path::Path::new(&wd))?.ok_or_else(
-            || AppError::GitError("Agent workdir must be a worktree of this repository".into()),
-        )?;
-        std::path::PathBuf::from(wt.path)
+        // The workspace root (e.g. a reviewer of a non-isolated session) or an
+        // existing linked worktree (e.g. a PR checkout); never an arbitrary directory.
+        git::allowed_agent_dir(&root, std::path::Path::new(&wd))?.ok_or_else(|| {
+            AppError::GitError("Agent workdir must be a worktree of this repository".into())
+        })?
     } else if isolate.unwrap_or(false) {
         // Each isolated session gets its own worktree + branch so concurrent
         // agents never write into the main working tree or each other's.
@@ -1595,7 +1594,7 @@ pub async fn agent_build_review(
         (None, None) => root.clone(),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if dir != root && git::registered_linked_worktree(&root, &dir)?.is_none() {
+        if git::allowed_agent_dir(&root, &dir)?.is_none() {
             return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
         }
         // Repo policy can only add excludes; a malformed nostd.yaml is ignored here.
@@ -1632,7 +1631,7 @@ pub async fn agent_review_commit(
         None => root.clone(),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if dir != root && git::registered_linked_worktree(&root, &dir)?.is_none() {
+        if git::allowed_agent_dir(&root, &dir)?.is_none() {
             return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
         }
         git::git_commit_approved(&dir, scope, &approved_tree, &message)
@@ -1659,7 +1658,7 @@ pub async fn agent_review_publish(
         None => root.clone(),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if dir != root && git::registered_linked_worktree(&root, &dir)?.is_none() {
+        if git::allowed_agent_dir(&root, &dir)?.is_none() {
             return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
         }
         git::publish_approved_commit(&dir, &approved_sha, &base, &title, &body, draft)
