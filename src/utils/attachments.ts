@@ -72,13 +72,13 @@ function readAsBase64(file: Blob): Promise<string> {
   });
 }
 
-async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+async function inflateRaw(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
   const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
 /** Reads a single entry out of a ZIP archive (stored or deflated). */
-async function readZipEntry(buf: Uint8Array, entryName: string): Promise<Uint8Array | null> {
+async function readZipEntry(buf: Uint8Array<ArrayBuffer>, entryName: string): Promise<Uint8Array | null> {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   // Locate End Of Central Directory (signature 0x06054b50) scanning backwards.
   let eocd = -1;
