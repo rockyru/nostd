@@ -298,7 +298,7 @@ describe('agents store', () => {
     expect(store.error).toBeTruthy();
   });
 
-  it('clears active session, conversation history, and closes backend sessions on workspace switch', async () => {
+  it('keeps running sessions, transcripts and the open session on workspace switch', async () => {
     const store = useAgentsStore();
     vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValueOnce({
       id: 'sess-ws-1',
@@ -327,21 +327,20 @@ describe('agents store', () => {
       pendingPermissions: [],
       stderrPreview: '',
     });
-    vi.mocked(ipcClient.agentCloseSession).mockResolvedValueOnce();
-
     await store.startAcpSession('claude-terminal');
     store.userPrompts = [
       { id: 'u-1', sessionId: 'sess-ws-1', text: 'wadap', attachments: [], afterSequence: 0 },
     ];
     expect(store.sessions).toHaveLength(1);
+    const activeBefore = store.activeSessionId;
 
-    await store.resetForWorkspaceChange();
+    store.onWorkspaceFocusChange();
 
-    expect(ipcClient.agentCloseSession).toHaveBeenCalledWith('sess-ws-1');
-    expect(store.sessions).toHaveLength(0);
-    expect(store.activeSessionId).toBeNull();
-    expect(store.activeDetail).toBeNull();
-    expect(store.userPrompts).toHaveLength(0);
+    expect(ipcClient.agentCloseSession).not.toHaveBeenCalled();
+    expect(store.sessions.map((s) => s.id)).toEqual(['sess-ws-1']);
+    expect(store.activeSessionId).toBe(activeBefore);
+    expect(store.userPrompts).toHaveLength(1);
+    expect(store.savedConversations).toHaveLength(0);
   });
 
   it('stops a running reply in place and keeps queued messages waiting', async () => {
