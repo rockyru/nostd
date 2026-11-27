@@ -719,6 +719,9 @@ impl AgentManager {
             }
         });
 
+        if opened.is_ok() {
+            client.refresh_rate_limits();
+        }
         let (state, remote_session_id, last_error) = match opened {
             Ok(tid) => (SessionState::Ready, Some(tid), None),
             Err(err) => {

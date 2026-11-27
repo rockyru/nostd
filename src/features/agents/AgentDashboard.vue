@@ -47,6 +47,7 @@ import {
 } from '../../utils/turnSummary';
 import { resolveSessionStatus } from '../../utils/sessionStatus';
 import { claudeContextTokens } from '../../utils/claudeUsage';
+import { CODEX_RATE_LIMITS_METHOD, CODEX_USAGE_METHOD, codexUsage } from '../../utils/codexUsage';
 import {
   computeTurnTelemetry,
   formatElapsed,
@@ -601,7 +602,13 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
 
   for (const ev of events) {
     flushPromptsUpTo(ev.sequence - 1);
-    if (ev.method === 'claude/usage' || ev.method === 'acp/models' || ev.method === 'acp/usage') {
+    if (
+      ev.method === 'claude/usage' ||
+      ev.method === 'acp/models' ||
+      ev.method === 'acp/usage' ||
+      ev.method === CODEX_USAGE_METHOD ||
+      ev.method === CODEX_RATE_LIMITS_METHOD
+    ) {
       continue;
     }
     if (ev.method === CONTEXT_RESET_METHOD) {
@@ -868,10 +875,22 @@ const sessionWorkdirLabel = computed(() => {
 
 /** Subscription rate-limit windows, coloured by how close they are to the limit. */
 const subscriptionMeters = computed(() => {
-  const u = claudeUsage.value;
-  if (!u) return [];
   const meters: Array<{ key: string; label: string; pct: number; reset: string | null; tone: string }> =
     [];
+  if (activeChatProvider.value?.provider === 'codex') {
+    for (const w of codexUsageInfo.value?.limits ?? []) {
+      meters.push({
+        key: w.key,
+        label: w.label,
+        pct: w.pct,
+        reset: formatResetTime(w.resetsAt),
+        tone: usageTone(w.pct),
+      });
+    }
+    return meters;
+  }
+  const u = claudeUsage.value;
+  if (!u) return [];
   if (u.fiveHourPct !== null) {
     meters.push({
       key: '5h',
@@ -1362,6 +1381,12 @@ const acpUsage = computed(() => {
   };
 });
 
+const codexUsageInfo = computed(() =>
+  activeChatProvider.value?.provider === 'codex'
+    ? codexUsage(eventsInCurrentContext(agents.activeDetail?.events ?? []))
+    : null,
+);
+
 const claudeUsage = computed(() => {
   const events = eventsInCurrentContext(agents.activeDetail?.events ?? []);
   const usageEvents = events.filter((e) => e.method === 'claude/usage');
@@ -1532,6 +1557,22 @@ const inspectorContextSummary = computed<{
         { label: 'Output', value: formatTokens(u.outputTokens) },
         { label: 'Cache read', value: formatTokens(u.cacheReadTokens) },
         { label: 'Cache write', value: formatTokens(u.cacheCreationTokens) },
+      ],
+    };
+  }
+  if (provider === 'codex' && codexUsageInfo.value) {
+    const u = codexUsageInfo.value;
+    return {
+      pct: u.contextPct ?? 0,
+      usedLabel: formatTokens(u.contextTokens),
+      windowLabel: u.contextWindow ? `${formatTokens(u.contextWindow)} tokens` : 'tokens',
+      hasWindow: u.contextWindow !== null,
+      model: currentAiOptionLabel.value === 'Select AI' ? 'Codex default' : currentAiOptionLabel.value,
+      metrics: [
+        { label: 'Input', value: formatTokens(u.inputTokens) },
+        { label: 'Output', value: formatTokens(u.outputTokens) },
+        { label: 'Cache read', value: formatTokens(u.cachedInputTokens) },
+        { label: 'Reasoning', value: formatTokens(u.reasoningTokens) },
       ],
     };
   }
@@ -2450,13 +2491,7 @@ async function openChangeDiffInSplit(
                   <span class="ctx-metric-val">{{ m.value }}</span>
                 </div>
               </div>
-              <template
-                v-if="
-                  activeChatProvider?.provider === 'claude-terminal' &&
-                  claudeUsage &&
-                  (claudeUsage.fiveHourPct !== null || claudeUsage.sevenDayPct !== null)
-                "
-              >
+              <template v-if="subscriptionMeters.length > 0">
                 <div v-for="meter in subscriptionMeters" :key="meter.key" class="usage-meter">
                   <div class="usage-meter-head">
                     <span class="insp-key">{{ meter.label }}</span>

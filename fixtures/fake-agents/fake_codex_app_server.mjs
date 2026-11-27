@@ -46,6 +46,18 @@ async function runTurn(threadId) {
     method: 'item/completed',
     params: { threadId, turnId: turn.id, item: { type: 'agentMessage', id: 'msg-1', text: `Hello! decision=${decision}` } },
   });
+  send({
+    method: 'thread/tokenUsage/updated',
+    params: {
+      threadId,
+      turnId: turn.id,
+      tokenUsage: {
+        last: { totalTokens: 1200, inputTokens: 1000, cachedInputTokens: 0, outputTokens: 200, reasoningOutputTokens: 0 },
+        total: { totalTokens: 1200, inputTokens: 1000, cachedInputTokens: 0, outputTokens: 200, reasoningOutputTokens: 0 },
+        modelContextWindow: 272000,
+      },
+    },
+  });
   send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
 }
 
@@ -74,6 +86,17 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
           mode === 'signed-out'
             ? { account: null, requiresOpenaiAuth: true }
             : { account: { type: 'chatgpt', planType: 'plus' }, requiresOpenaiAuth: true },
+      });
+      break;
+    case 'account/rateLimits/read':
+      send({
+        id: msg.id,
+        result: {
+          rateLimits: {
+            primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1900000000 },
+            secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1900500000 },
+          },
+        },
       });
       break;
     case 'thread/start':

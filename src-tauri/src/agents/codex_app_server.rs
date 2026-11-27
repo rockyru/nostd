@@ -29,6 +29,26 @@ use crate::error::AppError;
 const DEFAULT_STDERR_CAP_BYTES: usize = 64 * 1024;
 const CLIENT_NAME: &str = "nostd";
 
+/// Context-window usage for the thread (`{ tokenUsage }`), for the usage panel.
+pub const CODEX_USAGE_METHOD: &str = "codex/usage";
+/// Plan rate-limit windows (`{ rateLimits }`), for the usage panel.
+pub const CODEX_RATE_LIMITS_METHOD: &str = "codex/rateLimits";
+
+/// Turns Codex usage notifications into nostd usage events.
+fn usage_event(method: &str, params: &Value) -> Option<(&'static str, Value)> {
+    match method {
+        "thread/tokenUsage/updated" => params
+            .get("tokenUsage")
+            .filter(|v| v.is_object())
+            .map(|u| (CODEX_USAGE_METHOD, json!({ "tokenUsage": u }))),
+        "account/rateLimits/updated" => params
+            .get("rateLimits")
+            .filter(|v| v.is_object())
+            .map(|r| (CODEX_RATE_LIMITS_METHOD, json!({ "rateLimits": r }))),
+        _ => None,
+    }
+}
+
 /// Outcome of `account/read`, reduced to what decides whether a session may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodexAuth {
@@ -519,6 +539,14 @@ impl CodexAppServerClient {
                                             let _ = tx.send(TurnResult { status, error });
                                         }
                                     }
+                                    "thread/tokenUsage/updated" | "account/rateLimits/updated" => {
+                                        if let Some((method, payload)) = usage_event(m, &params) {
+                                            push_coalesced_event(
+                                                &events, &event_seq, u64::MAX, method, payload,
+                                                MAX_EVENTS,
+                                            );
+                                        }
+                                    }
                                     _ => {}
                                 }
                                 let min_seq = floor.load(Ordering::SeqCst);
@@ -766,12 +794,28 @@ impl CodexAppServerClient {
                 }
             }
         };
+        // Limits move with every turn; refresh them for the usage panel.
+        self.refresh_rate_limits();
         match result.status.as_str() {
             "completed" => Ok(json!({ "stopReason": "end_turn" })),
             "interrupted" => Ok(json!({ "stopReason": "cancelled" })),
             _ => Err(AppError::AgentError(turn_error_message(
                 result.error.as_ref(),
             ))),
+        }
+    }
+
+    /// Reads the plan's rate-limit windows (no quota used) and records them as
+    /// a `codex/rateLimits` event. Failures are ignored: the panel just stays empty.
+    pub fn refresh_rate_limits(&self) {
+        if let Ok(res) = self.request(
+            "account/rateLimits/read",
+            json!({ "excludeResetCreditDetails": true }),
+            Duration::from_secs(10),
+        ) {
+            if let Some(limits) = res.get("rateLimits").filter(|v| v.is_object()) {
+                self.push_local_event(CODEX_RATE_LIMITS_METHOD, json!({ "rateLimits": limits }));
+            }
         }
     }
 
@@ -1000,6 +1044,24 @@ mod tests {
     }
 
     #[test]
+    fn usage_notifications_become_usage_events() {
+        let (m, p) = usage_event(
+            "thread/tokenUsage/updated",
+            &json!({ "threadId": "t", "turnId": "u", "tokenUsage": { "last": { "totalTokens": 10 }, "total": {}, "modelContextWindow": 100 } }),
+        )
+        .unwrap();
+        assert_eq!(m, CODEX_USAGE_METHOD);
+        assert_eq!(p["tokenUsage"]["modelContextWindow"], 100);
+        let (m, _) = usage_event(
+            "account/rateLimits/updated",
+            &json!({ "rateLimits": { "primary": { "usedPercent": 5 } } }),
+        )
+        .unwrap();
+        assert_eq!(m, CODEX_RATE_LIMITS_METHOD);
+        assert!(usage_event("turn/started", &json!({})).is_none());
+    }
+
+    #[test]
     fn unauthorized_errors_mention_auth() {
         let msg = turn_error_message(Some(
             &json!({ "message": "401", "codexErrorInfo": "unauthorized" }),
@@ -1046,6 +1108,9 @@ mod tests {
                 e.payload.get("update").and_then(|u| s(u, "sessionUpdate")) == Some("tool_call")
             }));
             assert!(client.has_started_turn());
+            assert!(events.iter().any(|e| e.method == CODEX_USAGE_METHOD));
+            assert!(events.iter().any(|e| e.method == CODEX_RATE_LIMITS_METHOD
+                && e.payload["rateLimits"]["primary"]["usedPercent"] == 12));
             client.shutdown();
         }
     }
