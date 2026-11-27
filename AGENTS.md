@@ -27,7 +27,11 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 pnpm tauri dev
 pnpm tauri build --bundles app
+
+pnpm ci:local            # every check in .github/workflows/ci.yml (also: frontend | rust)
 ```
+
+Keep `scripts/ci_local.sh` in sync with `.github/workflows/ci.yml`.
 
 If `cargo`/`rustc` is not on the default non-interactive `PATH`, invoke `/Users/rutherbergonia/.cargo/bin/cargo`.
 

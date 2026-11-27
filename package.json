@@ -11,6 +11,7 @@
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run",
+    "ci:local": "bash scripts/ci_local.sh",
     "tauri": "tauri"
   },
   "dependencies": {
