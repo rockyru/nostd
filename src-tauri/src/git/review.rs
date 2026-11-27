@@ -283,6 +283,132 @@ pub fn git_commit_approved(
     })
 }
 
+/// Pull request opened from an approved review.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewPublishResult {
+    pub branch: String,
+    pub url: String,
+}
+
+const MAX_PR_TITLE_CHARS: usize = 256;
+const MAX_PR_BODY_CHARS: usize = 20_000;
+
+/// Checks a publish request before anything leaves the machine; returns the
+/// current branch.
+fn check_publish(
+    root: &Path,
+    approved_sha: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, AppError> {
+    validate_branch_name(base)?;
+    let title = title.trim();
+    if title.is_empty()
+        || title.chars().count() > MAX_PR_TITLE_CHARS
+        || title.contains(['\n', '\r', '\0'])
+    {
+        return Err(AppError::GitError(
+            "The pull request title must be one line of up to 256 characters.".into(),
+        ));
+    }
+    if body.chars().count() > MAX_PR_BODY_CHARS || body.contains('\0') {
+        return Err(AppError::GitError(
+            "The pull request description is too long.".into(),
+        ));
+    }
+    let branch_out = run_git(root, &["branch", "--show-current"])?;
+    let branch = String::from_utf8_lossy(&branch_out.stdout)
+        .trim()
+        .to_string();
+    if branch.is_empty() {
+        return Err(AppError::GitError(
+            "HEAD is detached; switch to a branch first.".into(),
+        ));
+    }
+    if branch == base {
+        return Err(AppError::GitError(format!(
+            "You are on '{base}'. Create a feature branch before opening a pull request."
+        )));
+    }
+    let head_out = run_git(root, &["rev-parse", "HEAD"])?;
+    let head = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+    if head != approved_sha.trim() {
+        return Err(AppError::GitError(
+            "HEAD is no longer the approved commit. Review the new changes first.".into(),
+        ));
+    }
+    Ok(branch)
+}
+
+/// Pushes the approved commit's branch to `origin` (never forced) and opens a
+/// pull request with the GitHub CLI. Only called from the user's click.
+pub fn publish_approved_commit(
+    root: &Path,
+    approved_sha: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<ReviewPublishResult, AppError> {
+    let branch = check_publish(root, approved_sha, base, title, body)?;
+    run_git(
+        root,
+        &["push", "-u", "origin", &format!("{branch}:{branch}")],
+    )?;
+
+    let gh = crate::platform::resolve_gh_binary().ok_or_else(|| {
+        AppError::GitError("GitHub CLI (`gh`) was not found. The branch was pushed.".into())
+    })?;
+    let mut args = vec![
+        "pr",
+        "create",
+        "--base",
+        base,
+        "--head",
+        &branch,
+        "--title",
+        title.trim(),
+        "--body-file",
+        "-",
+    ];
+    if draft {
+        args.push("--draft");
+    }
+    let mut child = Command::new(gh)
+        .current_dir(root)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| AppError::GitError(format!("Failed to run gh: {e}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        stdin.write_all(body.as_bytes())?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| AppError::GitError(format!("gh failed: {e}")))?;
+    if !out.status.success() {
+        return Err(AppError::GitError(format!(
+            "The branch was pushed, but opening the pull request failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let url = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| l.starts_with("https://"))
+        .unwrap_or_default()
+        .to_string();
+    Ok(ReviewPublishResult { branch, url })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +546,30 @@ mod tests {
         assert!(git_review_diff(repo, ReviewDiffScope::Branch, &[], Some("nope")).is_err());
         assert!(git_review_diff(repo, ReviewDiffScope::Branch, &[], Some("-x")).is_err());
         assert!(review_tree_id(repo, ReviewDiffScope::Branch).is_err());
+    }
+
+    #[test]
+    fn publish_checks_branch_head_and_inputs_before_pushing() {
+        let dir = tempdir().expect("tempdir");
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(repo, &["add", "a.txt"]);
+        git(repo, &["commit", "-q", "-m", "init"]);
+        let head = String::from_utf8_lossy(&run_git(repo, &["rev-parse", "HEAD"]).unwrap().stdout)
+            .trim()
+            .to_string();
+
+        let on_base = check_publish(repo, &head, "main", "Title", "").unwrap_err();
+        assert!(on_base.to_string().contains("feature branch"));
+        git(repo, &["checkout", "-q", "-b", "feat/x"]);
+        assert_eq!(
+            check_publish(repo, &head, "main", "Title", "body").unwrap(),
+            "feat/x"
+        );
+        assert!(check_publish(repo, &"0".repeat(40), "main", "Title", "").is_err());
+        assert!(check_publish(repo, &head, "main", "two\nlines", "").is_err());
+        assert!(check_publish(repo, &head, "main", "  ", "").is_err());
+        assert!(check_publish(repo, &head, "-bad", "Title", "").is_err());
     }
 }

@@ -1641,6 +1641,33 @@ pub async fn agent_review_commit(
     .map_err(|e| AppError::AgentError(format!("Commit task failed: {e}")))?
 }
 
+/// Pushes an approved, committed review and opens a pull request. Only from
+/// the user's "Push & open PR" click; never forced, never automatic.
+#[tauri::command]
+pub async fn agent_review_publish(
+    state: State<'_, AppState>,
+    source_session_id: Option<String>,
+    approved_sha: String,
+    base: String,
+    title: String,
+    body: String,
+    draft: bool,
+) -> Result<git::ReviewPublishResult, AppError> {
+    let root = state.workspace.current_root()?;
+    let dir = match source_session_id.as_deref() {
+        Some(id) => PathBuf::from(state.agents.session_workdir(id)?),
+        None => root.clone(),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if dir != root && git::registered_linked_worktree(&root, &dir)?.is_none() {
+            return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
+        }
+        git::publish_approved_commit(&dir, &approved_sha, &base, &title, &body, draft)
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Publish task failed: {e}")))?
+}
+
 #[tauri::command]
 pub fn agent_parse_review(agent_output: String) -> ReviewReport {
     parse_review_report(&agent_output)

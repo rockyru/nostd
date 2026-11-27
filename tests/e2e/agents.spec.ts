@@ -192,6 +192,18 @@ test.describe('agents workspace and provider picker', () => {
     await expect(panel.getByTestId('review-approved')).toContainText('c0ffee00');
     await expect(panel.getByTestId('review-approved')).toContainText('feat/e2e-demo');
 
+    // Push & open PR is a second, separate click with editable fields.
+    const publish = panel.getByRole('group', { name: 'Open pull request' });
+    await expect(publish.getByLabel('Pull request title')).toHaveValue('Bound the agent event queue');
+    await expect(publish.getByLabel('Pull request description')).toHaveValue(/Dismissed by the approver/);
+    await publish.getByLabel('Base branch').fill('develop');
+    await publish.getByLabel('Open as draft').check();
+    await publish.getByRole('button', { name: 'Push & open PR' }).click();
+    await expect(panel).toContainText('Pull request opened: https://github.com/rockyru/nostd/pull/99');
+    const published = await page.evaluate(() => (window as unknown as { __nostdPublished: Record<string, unknown>[] }).__nostdPublished);
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({ base: 'develop', draft: true, title: 'Bound the agent event queue', approvedSha: 'c0ffee'.padEnd(40, '0') });
+
     // The approval survives a reload.
     await page.reload();
     await page.getByRole('tab', { name: 'Agents' }).click();
