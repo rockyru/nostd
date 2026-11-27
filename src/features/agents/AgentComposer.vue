@@ -609,30 +609,6 @@ defineExpose({ setDraftAndFocus });
               </button>
             </div>
           </div>
-          <button
-            type="button"
-            class="attach-icon-btn"
-            :disabled="!canSendPrompt"
-            title="Attach images or files"
-            aria-label="Attach images or files"
-            @click="triggerAttachFile"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              width="14"
-              height="14"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.9"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path
-                d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
-              />
-            </svg>
-          </button>
           <input
             ref="attachInputRef"
             type="file"
@@ -933,27 +909,8 @@ defineExpose({ setDraftAndFocus });
   color: var(--text-muted);
 }
 
-.attach-icon-btn {
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
 
-.attach-icon-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
 
-.attach-icon-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
 
 .stop-btn {
   width: 28px;
