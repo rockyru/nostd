@@ -21,6 +21,7 @@ import ThemeSwitch from './components/ThemeSwitch.vue';
 import WorkspaceModeSwitcher from './components/WorkspaceModeSwitcher.vue';
 import AgentProviderPicker from './components/AgentProviderPicker.vue';
 import AgentSessionMenu from './components/AgentSessionMenu.vue';
+import ProviderIcon from './components/ProviderIcon.vue';
 import { requestConfirm } from './utils/confirm';
 import { onWorkspaceFsChanged } from './ipc/client';
 import type { SidebarPanelId } from './ipc/types';
@@ -278,6 +279,14 @@ const topbarAgentStatus = computed(() => {
     }),
   );
   const count = (kind: string) => statuses.filter((st) => st.kind === kind).length;
+  // Distinct providers with live sessions (active session first), else the preferred one.
+  const providerIds = [
+    ...new Set(
+      [agentsStore.activeSession, ...live]
+        .filter((sess): sess is NonNullable<typeof sess> => Boolean(sess))
+        .map((sess) => sess.provider),
+    ),
+  ].slice(0, 3);
   const awaiting = count('awaiting');
   const running = count('running');
   const failed = count('failed');
@@ -290,6 +299,7 @@ const topbarAgentStatus = computed(() => {
       label: 'No agents running',
       detail: anyProvider ? 'Start one from Agents' : 'No agent CLI installed',
       tone: 'idle',
+      providers: anyProvider ? [agentsStore.preferredProvider] : [],
     };
   }
   const parts: string[] = [];
@@ -301,6 +311,7 @@ const topbarAgentStatus = computed(() => {
     label: `${live.length} agent${live.length === 1 ? '' : 's'}`,
     detail: parts.length > 0 ? parts.join(' · ') : 'all ready',
     tone: awaiting ? 'awaiting' : failed ? 'failed' : running ? 'running' : completed ? 'completed' : 'ready',
+    providers: providerIds,
   };
 });
 
@@ -729,6 +740,14 @@ onBeforeUnmount(() => {
           @click="switchWorkspaceMode('agents')"
         >
           <span class="agent-status-dot" :class="`is-${topbarAgentStatus.tone}`" aria-hidden="true" />
+          <span v-if="topbarAgentStatus.providers.length" class="topbar-agent-icons" aria-hidden="true">
+            <ProviderIcon
+              v-for="pid in topbarAgentStatus.providers"
+              :key="pid"
+              :provider="pid"
+              :size="14"
+            />
+          </span>
           <span class="topbar-agent-name">{{ topbarAgentStatus.label }}</span>
           <span class="topbar-agent-detail">{{ topbarAgentStatus.detail }}</span>
         </button>
@@ -1274,6 +1293,13 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 185px;
+}
+
+.topbar-agent-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
 }
 
 .topbar-agent-detail {

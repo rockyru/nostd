@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import NostdLogo from '../../components/NostdLogo.vue';
 import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
+import ProviderIcon from '../../components/ProviderIcon.vue';
 import type {
   AgentApprovalMode,
   AgentEvent,
@@ -1572,6 +1573,12 @@ async function openChangeDiffInSplit(
   <div class="agent-dashboard">
     <header v-if="props.compact" class="dash-header">
       <div class="title-block">
+        <ProviderIcon
+          v-if="agents.activeSession?.provider ?? activeChatProvider?.provider"
+          :provider="(agents.activeSession?.provider ?? activeChatProvider?.provider)!"
+          :size="16"
+          class="title-provider-icon"
+        />
         <h2>
           {{
             agents.activeSession
@@ -2834,6 +2841,10 @@ async function openChangeDiffInSplit(
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.title-provider-icon {
+  flex: none;
 }
 
 .title-block h2 {
