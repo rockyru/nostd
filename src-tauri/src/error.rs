@@ -9,6 +9,9 @@ pub enum AppError {
     #[error("Invalid path: {0}")]
     InvalidPath(String),
 
+    #[error("Invalid input: {0}")]
+    InvalidInput(String),
+
     #[error("Path escapes workspace boundary: {0}")]
     PathEscape(String),
 
@@ -82,6 +85,7 @@ impl AppError {
         match self {
             Self::WorkspaceNotOpen => "WORKSPACE_NOT_OPEN",
             Self::InvalidPath(_) => "INVALID_PATH",
+            Self::InvalidInput(_) => "INVALID_INPUT",
             Self::PathEscape(_) => "PATH_ESCAPE",
             Self::FileTooLarge { .. } => "FILE_TOO_LARGE",
             Self::BinaryOrInvalidUtf8(_) => "BINARY_OR_INVALID_UTF8",

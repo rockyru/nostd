@@ -188,6 +188,15 @@ export async function installTauriMock(
 
       const invokedCommands: Array<{ cmd: string; args: unknown }> = [];
 
+      let groupClock = 0;
+      const workspaceGroups: Array<{
+        id: string;
+        name: string;
+        activeRepoId: string | null;
+        lastOpenedMs: number;
+        repos: Array<{ workspaceId: string; name: string; canonicalPath: string; role: null }>;
+      }> = [];
+
       const invoke = async (cmd: string, args: Record<string, unknown> = {}) => {
         invokedCommands.push({ cmd, args });
 
@@ -247,7 +256,59 @@ export async function installTauriMock(
                   },
                 ]
               : [];
+          case 'plugin:dialog|open':
+            return (window as unknown as { __nextPickedFolder?: string | null }).__nextPickedFolder ?? null;
+          case 'workspace_group_list':
+            return [...workspaceGroups].sort((a, b) => b.lastOpenedMs - a.lastOpenedMs);
+          case 'workspace_group_create': {
+            const g = {
+              id: `g-${workspaceGroups.length + 1}`,
+              name: String(args.name ?? '').trim(),
+              activeRepoId: null as string | null,
+              lastOpenedMs: ++groupClock,
+              repos: [] as Array<{ workspaceId: string; name: string; canonicalPath: string; role: null }>,
+            };
+            workspaceGroups.push(g);
+            return g;
+          }
+          case 'workspace_group_add_repo': {
+            const g = workspaceGroups.find((x) => x.id === args.groupId)!;
+            const path = String(args.path);
+            const repoId = path === workspacePath ? workspaceId : `w-${path}`;
+            if (!g.repos.some((r) => r.workspaceId === repoId)) {
+              g.repos.push({ workspaceId: repoId, name: path.split('/').pop() ?? path, canonicalPath: path, role: null });
+            }
+            g.activeRepoId = repoId;
+            g.lastOpenedMs = ++groupClock;
+            return g;
+          }
+          case 'workspace_group_activate': {
+            const g = workspaceGroups.find((x) => x.id === args.groupId)!;
+            if (args.workspaceId) g.activeRepoId = String(args.workspaceId);
+            g.lastOpenedMs = ++groupClock;
+            return g;
+          }
+          case 'workspace_group_rename': {
+            const g = workspaceGroups.find((x) => x.id === args.groupId)!;
+            g.name = String(args.name);
+            return g;
+          }
+          case 'workspace_group_remove_repo': {
+            const g = workspaceGroups.find((x) => x.id === args.groupId)!;
+            g.repos = g.repos.filter((r) => r.workspaceId !== args.workspaceId);
+            if (g.activeRepoId === args.workspaceId) g.activeRepoId = g.repos[0]?.workspaceId ?? null;
+            return g;
+          }
+          case 'workspace_group_delete': {
+            const i = workspaceGroups.findIndex((x) => x.id === args.groupId);
+            if (i >= 0) workspaceGroups.splice(i, 1);
+            return null;
+          }
           case 'open_workspace':
+            if (typeof args.path === 'string' && args.path !== workspacePath) {
+              return { canonicalPath: args.path, name: args.path.split('/').pop() };
+            }
+            return { canonicalPath: workspacePath, name: 'demo-repo' };
           case 'get_workspace':
             return { canonicalPath: workspacePath, name: 'demo-repo' };
           case 'load_workspace_session':

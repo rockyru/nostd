@@ -1,6 +1,13 @@
 import { computed, ref } from 'vue';
 import { acceptHMRUpdate, defineStore } from 'pinia';
 import {
+  activateWorkspaceGroup,
+  addRepoToWorkspaceGroup,
+  createWorkspaceGroup as ipcCreateWorkspaceGroup,
+  deleteWorkspaceGroup as ipcDeleteWorkspaceGroup,
+  listWorkspaceGroups,
+  removeRepoFromWorkspaceGroup,
+  renameWorkspaceGroup as ipcRenameWorkspaceGroup,
   clearDirtyBuffer,
   createDirectory,
   deleteEntry as ipcDeleteEntry,
@@ -40,6 +47,7 @@ import type {
   SearchMatch,
   SidebarPanelId,
   WorkspaceFsEventPayload,
+  WorkspaceGroup,
   WorkspaceInfo,
   WorkspaceRecord,
 } from '../ipc/types';
@@ -80,6 +88,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const workspace = ref<WorkspaceInfo | null>(null);
   const workspaceId = ref<string | null>(null);
   const recentWorkspaces = ref<WorkspaceRecord[]>([]);
+  /** Named workspaces (groups of repositories), most recently used first. */
+  const workspaceGroups = ref<WorkspaceGroup[]>([]);
+  const activeGroupId = ref<string | null>(null);
+  const activeGroup = computed(
+    () => workspaceGroups.value.find((g) => g.id === activeGroupId.value) ?? null,
+  );
   const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
   const mode = ref<AppMode>('editor');
 
@@ -179,15 +193,173 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       applyTheme(settings.value.theme);
     }
     await refreshRecentWorkspaces();
+    await refreshWorkspaceGroups();
 
     const lastPath = settings.value.lastWorkspacePath;
-    if (lastPath) {
+    const lastGroup = workspaceGroups.value[0] ?? null;
+    if (lastGroup) {
+      // Restore the most recently used workspace and its active repository.
+      activeGroupId.value = lastGroup.id;
+      const repo =
+        lastGroup.repos.find((r) => r.workspaceId === lastGroup.activeRepoId) ??
+        lastGroup.repos[0];
+      if (repo) {
+        try {
+          await openWorkspacePath(repo.canonicalPath);
+        } catch {
+          errorBanner.value = null;
+        }
+      }
+    } else if (lastPath) {
+      // First run with workspaces: wrap the last folder in a workspace of its own.
       try {
         await openWorkspacePath(lastPath);
+        if (workspace.value) {
+          const g = await ipcCreateWorkspaceGroup(workspace.value.name);
+          await addRepoToWorkspaceGroup(g.id, workspace.value.canonicalPath);
+          activeGroupId.value = g.id;
+          await refreshWorkspaceGroups();
+        }
       } catch {
         // Ignore stale lastWorkspacePath on startup
         errorBanner.value = null;
       }
+    }
+  }
+
+  async function refreshWorkspaceGroups(): Promise<void> {
+    try {
+      workspaceGroups.value = await listWorkspaceGroups();
+    } catch {
+      // Non-fatal in test/headless contexts
+    }
+  }
+
+  function replaceGroup(g: WorkspaceGroup): void {
+    const i = workspaceGroups.value.findIndex((x) => x.id === g.id);
+    if (i >= 0) workspaceGroups.value.splice(i, 1, g);
+    else workspaceGroups.value.unshift(g);
+  }
+
+  function activeRepoOf(g: WorkspaceGroup) {
+    return g.repos.find((r) => r.workspaceId === g.activeRepoId) ?? g.repos[0] ?? null;
+  }
+
+  /**
+   * Switches the current workspace. Only the editor focus moves: agents,
+   * terminals and dev servers of other workspaces keep running.
+   */
+  async function switchWorkspaceGroup(groupId: string): Promise<void> {
+    try {
+      clearError();
+      const g = await activateWorkspaceGroup(groupId);
+      replaceGroup(g);
+      activeGroupId.value = g.id;
+      const repo = activeRepoOf(g);
+      if (repo && repo.canonicalPath !== workspace.value?.canonicalPath) {
+        await openWorkspacePath(repo.canonicalPath);
+      }
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  /** Focuses another repository of the current workspace (tabs restore per repository). */
+  async function switchRepository(workspaceId: string): Promise<void> {
+    const gid = activeGroupId.value;
+    if (!gid) return;
+    try {
+      clearError();
+      const g = await activateWorkspaceGroup(gid, workspaceId);
+      replaceGroup(g);
+      const repo = g.repos.find((r) => r.workspaceId === workspaceId);
+      if (repo && repo.canonicalPath !== workspace.value?.canonicalPath) {
+        await openWorkspacePath(repo.canonicalPath);
+      }
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  async function createWorkspaceGroup(name: string): Promise<WorkspaceGroup | null> {
+    try {
+      clearError();
+      const g = await ipcCreateWorkspaceGroup(name);
+      replaceGroup(g);
+      activeGroupId.value = g.id;
+      return g;
+    } catch (err) {
+      setError(err);
+      return null;
+    }
+  }
+
+  async function renameWorkspaceGroup(groupId: string, name: string): Promise<void> {
+    try {
+      clearError();
+      replaceGroup(await ipcRenameWorkspaceGroup(groupId, name));
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  /** Removes the grouping only; repository folders, tabs and sessions are kept. */
+  async function deleteWorkspaceGroup(groupId: string): Promise<void> {
+    try {
+      clearError();
+      await ipcDeleteWorkspaceGroup(groupId);
+      workspaceGroups.value = workspaceGroups.value.filter((g) => g.id !== groupId);
+      if (activeGroupId.value === groupId) {
+        activeGroupId.value = workspaceGroups.value[0]?.id ?? null;
+      }
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  /** Adds a folder to the current workspace (creating one if needed) and opens it. */
+  async function addRepositoryPath(path: string): Promise<void> {
+    try {
+      clearError();
+      let gid = activeGroupId.value;
+      if (!gid) {
+        const name = path.replace(/\/+$/, '').split('/').pop() || 'Workspace';
+        const created = await ipcCreateWorkspaceGroup(name);
+        gid = created.id;
+        activeGroupId.value = gid;
+      }
+      const g = await addRepoToWorkspaceGroup(gid, path);
+      replaceGroup(g);
+      const repo = activeRepoOf(g);
+      if (repo) await openWorkspacePath(repo.canonicalPath);
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  async function addRepositoryDialog(): Promise<void> {
+    try {
+      clearError();
+      const selected = await pickWorkspaceFolder();
+      if (selected) await addRepositoryPath(selected);
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  async function removeRepository(workspaceId: string): Promise<void> {
+    const gid = activeGroupId.value;
+    if (!gid) return;
+    try {
+      clearError();
+      const g = await removeRepoFromWorkspaceGroup(gid, workspaceId);
+      replaceGroup(g);
+      const repo = activeRepoOf(g);
+      if (repo && repo.canonicalPath !== workspace.value?.canonicalPath) {
+        await openWorkspacePath(repo.canonicalPath);
+      }
+    } catch (err) {
+      setError(err);
     }
   }
 
@@ -265,7 +437,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       clearError();
       const selected = await pickWorkspaceFolder();
       if (selected) {
-        await openWorkspacePath(selected);
+        // Folders always open as a repository of the current workspace.
+        await addRepositoryPath(selected);
       }
     } catch (err) {
       setError(err);
@@ -824,6 +997,18 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     workspace,
     workspaceId,
     recentWorkspaces,
+    workspaceGroups,
+    activeGroupId,
+    activeGroup,
+    refreshWorkspaceGroups,
+    switchWorkspaceGroup,
+    switchRepository,
+    createWorkspaceGroup,
+    renameWorkspaceGroup,
+    deleteWorkspaceGroup,
+    addRepositoryPath,
+    addRepositoryDialog,
+    removeRepository,
     settings,
     mode,
     setMode,

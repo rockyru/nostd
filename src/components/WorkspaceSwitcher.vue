@@ -1,0 +1,502 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { useWorkspaceStore } from '../stores/workspace';
+import { useAgentsStore } from '../stores/agents';
+import type { AgentSessionState, WorkspaceGroup } from '../ipc/types';
+
+const emit = defineEmits<{ (e: 'switched'): void }>();
+
+const store = useWorkspaceStore();
+const agents = useAgentsStore();
+
+const open = ref(false);
+const managing = ref(false);
+const creating = ref(false);
+const newName = ref('');
+const renamingId = ref<string | null>(null);
+const renameValue = ref('');
+const confirmDeleteId = ref<string | null>(null);
+const rootEl = ref<HTMLElement | null>(null);
+const createInput = ref<HTMLInputElement | null>(null);
+
+const ACTIVE_STATES: AgentSessionState[] = [
+  'starting',
+  'auth-required',
+  'ready',
+  'running',
+  'awaiting-approval',
+];
+
+function underPath(dir: string | undefined, root: string): boolean {
+  if (!dir) return false;
+  return dir === root || dir.startsWith(`${root}/`);
+}
+
+/** Live agent sessions whose working directory belongs to one of the workspace's repositories. */
+function activeAgentCount(g: WorkspaceGroup): number {
+  return agents.sessions.filter(
+    (s) =>
+      ACTIVE_STATES.includes(s.state) &&
+      g.repos.some((r) => underPath(s.workdir, r.canonicalPath)),
+  ).length;
+}
+
+function plural(n: number, word: string, many = `${word}s`): string {
+  return `${n} ${n === 1 ? word : many}`;
+}
+
+const currentPath = computed(() => store.workspace?.canonicalPath ?? null);
+const triggerLabel = computed(() => store.activeGroup?.name ?? 'No workspace');
+
+const changeCount = computed(() => store.gitSummary?.entries.length ?? 0);
+
+/** Recently opened folders that aren't in the current workspace yet. */
+const otherRecent = computed(() => {
+  const inGroup = new Set(store.activeGroup?.repos.map((r) => r.canonicalPath) ?? []);
+  return store.recentWorkspaces.filter((w) => !inGroup.has(w.canonicalPath)).slice(0, 5);
+});
+
+function close(): void {
+  open.value = false;
+  managing.value = false;
+  creating.value = false;
+  renamingId.value = null;
+  confirmDeleteId.value = null;
+}
+
+function toggle(): void {
+  if (open.value) close();
+  else {
+    open.value = true;
+    void store.refreshWorkspaceGroups();
+  }
+}
+
+async function pickGroup(id: string): Promise<void> {
+  if (managing.value) return;
+  close();
+  if (id !== store.activeGroupId) {
+    await store.switchWorkspaceGroup(id);
+    emit('switched');
+  }
+}
+
+async function pickRepo(workspaceId: string, path: string): Promise<void> {
+  close();
+  if (path !== currentPath.value) {
+    await store.switchRepository(workspaceId);
+    emit('switched');
+  }
+}
+
+async function addRecent(path: string): Promise<void> {
+  close();
+  await store.addRepositoryPath(path);
+  emit('switched');
+}
+
+async function addRepo(): Promise<void> {
+  close();
+  await store.addRepositoryDialog();
+  emit('switched');
+}
+
+async function startCreate(): Promise<void> {
+  creating.value = true;
+  newName.value = '';
+  await nextTick();
+  createInput.value?.focus();
+}
+
+async function submitCreate(): Promise<void> {
+  const name = newName.value.trim();
+  if (!name) return;
+  const g = await store.createWorkspaceGroup(name);
+  creating.value = false;
+  if (g) {
+    // A new workspace starts empty: ask for its first repository right away.
+    close();
+    await store.addRepositoryDialog();
+    emit('switched');
+  }
+}
+
+function startRename(g: WorkspaceGroup): void {
+  renamingId.value = g.id;
+  renameValue.value = g.name;
+}
+
+async function submitRename(): Promise<void> {
+  const id = renamingId.value;
+  const name = renameValue.value.trim();
+  if (id && name) await store.renameWorkspaceGroup(id, name);
+  renamingId.value = null;
+}
+
+async function deleteGroup(id: string): Promise<void> {
+  if (confirmDeleteId.value !== id) {
+    confirmDeleteId.value = id;
+    return;
+  }
+  confirmDeleteId.value = null;
+  const wasActive = id === store.activeGroupId;
+  await store.deleteWorkspaceGroup(id);
+  if (wasActive && store.activeGroupId) {
+    await store.switchWorkspaceGroup(store.activeGroupId);
+    emit('switched');
+  }
+}
+
+function onDocPointer(ev: PointerEvent): void {
+  if (open.value && rootEl.value && !rootEl.value.contains(ev.target as Node)) close();
+}
+
+function onKey(ev: KeyboardEvent): void {
+  if (open.value && ev.key === 'Escape') close();
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocPointer);
+  document.addEventListener('keydown', onKey);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocPointer);
+  document.removeEventListener('keydown', onKey);
+});
+</script>
+
+<template>
+  <div ref="rootEl" class="ws-switcher">
+    <button
+      type="button"
+      class="ws-trigger"
+      data-testid="workspace-switcher"
+      :aria-expanded="open"
+      aria-haspopup="true"
+      title="Switch workspace"
+      @click="toggle"
+    >
+      <svg class="ws-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 7h16M4 12h16M6 17h12" />
+      </svg>
+      <span class="ws-name">{{ triggerLabel }}</span>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </button>
+
+    <div v-if="open" class="ws-panel" role="menu" data-testid="workspace-panel">
+      <div class="ws-section-title">Workspaces</div>
+      <div
+        v-for="g in store.workspaceGroups"
+        :key="g.id"
+        class="ws-row"
+        :class="{ active: g.id === store.activeGroupId }"
+        data-testid="workspace-row"
+      >
+        <template v-if="renamingId === g.id">
+          <input
+            v-model="renameValue"
+            class="ws-input"
+            aria-label="Workspace name"
+            maxlength="80"
+            @keydown.enter.prevent="submitRename"
+            @keydown.escape.stop="renamingId = null"
+            @blur="submitRename"
+          />
+        </template>
+        <button v-else type="button" class="ws-row-main" role="menuitem" @click="pickGroup(g.id)">
+          <span class="ws-row-name">{{ g.name }}</span>
+          <span class="ws-row-meta">
+            {{ plural(g.repos.length, 'repository', 'repositories') }} ·
+            {{ plural(activeAgentCount(g), 'active agent') }}
+          </span>
+        </button>
+        <span v-if="!managing && g.id === store.activeGroupId" class="ws-check" aria-label="Current">✓</span>
+        <span v-if="managing && renamingId !== g.id" class="ws-manage">
+          <button type="button" class="ws-link" @click="startRename(g)">Rename</button>
+          <button
+            type="button"
+            class="ws-link danger"
+            :title="'Removes the workspace only; folders, tabs and agents are kept'"
+            @click="deleteGroup(g.id)"
+          >
+            {{ confirmDeleteId === g.id ? 'Confirm delete' : 'Delete' }}
+          </button>
+        </span>
+      </div>
+      <div v-if="store.workspaceGroups.length === 0" class="ws-empty">No workspaces yet.</div>
+
+      <template v-if="store.activeGroup">
+        <div class="ws-divider" />
+        <div class="ws-section-title">Repositories · {{ store.activeGroup.name }}</div>
+        <div
+          v-for="r in store.activeGroup.repos"
+          :key="r.workspaceId"
+          class="ws-row"
+          :class="{ active: r.canonicalPath === currentPath }"
+          data-testid="repository-row"
+        >
+          <button
+            type="button"
+            class="ws-row-main"
+            role="menuitem"
+            :title="r.canonicalPath"
+            @click="pickRepo(r.workspaceId, r.canonicalPath)"
+          >
+            <span class="ws-row-name">{{ r.name }}</span>
+            <span v-if="r.canonicalPath === currentPath && store.gitSummary?.isRepo" class="ws-row-meta">
+              ⑂ {{ store.gitSummary.branch ?? 'detached' }}
+              <span :class="changeCount ? 'ws-changes' : 'ws-clean'">
+                {{ changeCount ? plural(changeCount, 'change') : 'Clean' }}
+              </span>
+            </span>
+          </button>
+          <button
+            v-if="managing"
+            type="button"
+            class="ws-link danger"
+            title="Remove from this workspace (the folder is not touched)"
+            @click="store.removeRepository(r.workspaceId)"
+          >
+            Remove
+          </button>
+        </div>
+        <button type="button" class="ws-action" data-testid="add-repository" @click="addRepo">
+          + Add repository
+        </button>
+        <template v-if="otherRecent.length">
+          <div class="ws-section-title subtle">Add a recent folder</div>
+          <button
+            v-for="w in otherRecent"
+            :key="w.id"
+            type="button"
+            class="ws-action subtle"
+            :title="w.canonicalPath"
+            @click="addRecent(w.canonicalPath)"
+          >
+            + {{ w.name }}
+          </button>
+        </template>
+      </template>
+
+      <div class="ws-divider" />
+      <form v-if="creating" class="ws-create" @submit.prevent="submitCreate">
+        <input
+          ref="createInput"
+          v-model="newName"
+          class="ws-input"
+          placeholder="Workspace name"
+          aria-label="New workspace name"
+          maxlength="80"
+          data-testid="new-workspace-name"
+          @keydown.escape.stop="creating = false"
+        />
+        <button type="submit" class="ws-link" :disabled="!newName.trim()">Create</button>
+      </form>
+      <button v-else type="button" class="ws-action" data-testid="create-workspace" @click="startCreate">
+        + Create workspace
+      </button>
+      <button type="button" class="ws-action" @click="managing = !managing">
+        {{ managing ? 'Done managing' : '⚙ Manage workspaces' }}
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.ws-switcher {
+  position: relative;
+}
+
+.ws-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ws-trigger:hover {
+  border-color: var(--border-strong);
+}
+
+.ws-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.ws-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  width: 340px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-elevated, var(--bg-surface));
+  box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
+}
+
+.ws-section-title {
+  padding: 6px 8px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.ws-section-title.subtle {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.ws-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+  padding-right: 8px;
+}
+
+.ws-row.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.ws-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  padding: 6px 8px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.ws-row-main:hover {
+  background: var(--bg-hover, rgb(127 127 127 / 10%));
+}
+
+.ws-row-name {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.ws-row-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.ws-changes {
+  margin-left: 6px;
+  color: var(--warning, #d6a64a);
+}
+
+.ws-clean {
+  margin-left: 6px;
+}
+
+.ws-check {
+  color: var(--accent);
+}
+
+.ws-manage {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.ws-divider {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border-subtle);
+}
+
+.ws-action {
+  display: block;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  padding: 6px 8px;
+  text-align: left;
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.ws-action.subtle {
+  color: var(--text-secondary);
+}
+
+.ws-action:hover {
+  background: var(--bg-hover, rgb(127 127 127 / 10%));
+}
+
+.ws-link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.ws-link.danger {
+  color: var(--danger, #e5484d);
+}
+
+.ws-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ws-create {
+  display: flex;
+  gap: 6px;
+  padding: 4px 8px;
+}
+
+.ws-input {
+  flex: 1;
+  min-width: 0;
+  margin: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.ws-create .ws-input {
+  margin: 0;
+}
+
+.ws-empty {
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+</style>

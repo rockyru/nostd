@@ -11,6 +11,22 @@ export interface WorkspaceRecord {
   lastOpenedMs: number;
 }
 
+export interface WorkspaceGroupRepo {
+  workspaceId: string;
+  name: string;
+  canonicalPath: string;
+  role: string | null;
+}
+
+/** A named workspace: an ordered group of repositories, one of them active. */
+export interface WorkspaceGroup {
+  id: string;
+  name: string;
+  activeRepoId: string | null;
+  lastOpenedMs: number;
+  repos: WorkspaceGroupRepo[];
+}
+
 export interface PersistedTab {
   relativePath: string;
   tabOrder: number;

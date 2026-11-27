@@ -57,7 +57,8 @@ use crate::ssh::sftp::{self, SftpEntry, SftpTransferResult};
 use crate::storage::{
     AgentConversationInput, AgentConversationSummary, AppSettings, DeploymentActionInput,
     DeploymentRecord, InfraAuditInput, InfraAuditRecord, PersistedTab, RepositoryBinding,
-    ServerProfile, ServerProfileInput, StorageService, WorkspaceRecord, WorkspaceSessionState,
+    ServerProfile, ServerProfileInput, StorageService, WorkspaceGroup, WorkspaceRecord,
+    WorkspaceSessionState,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::search::{self, SearchResponse};
@@ -186,6 +187,85 @@ pub fn remove_recent_workspace(
     workspace_id: String,
 ) -> Result<(), AppError> {
     state.storage.remove_workspace(&workspace_id)
+}
+
+#[tauri::command]
+pub fn workspace_group_list(state: State<'_, AppState>) -> Result<Vec<WorkspaceGroup>, AppError> {
+    state.storage.list_workspace_groups()
+}
+
+#[tauri::command]
+pub fn workspace_group_create(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<WorkspaceGroup, AppError> {
+    state.storage.create_workspace_group(&name)
+}
+
+#[tauri::command]
+pub fn workspace_group_rename(
+    state: State<'_, AppState>,
+    group_id: String,
+    name: String,
+) -> Result<WorkspaceGroup, AppError> {
+    state.storage.rename_workspace_group(&group_id, &name)
+}
+
+#[tauri::command]
+pub fn workspace_group_delete(
+    state: State<'_, AppState>,
+    group_id: String,
+) -> Result<(), AppError> {
+    state.storage.delete_workspace_group(&group_id)
+}
+
+/// Registers a local folder as a repository of the workspace. The path is
+/// canonicalized and must be an existing directory.
+#[tauri::command]
+pub fn workspace_group_add_repo(
+    state: State<'_, AppState>,
+    group_id: String,
+    path: String,
+) -> Result<WorkspaceGroup, AppError> {
+    let canonical = std::fs::canonicalize(PathBuf::from(&path))
+        .map_err(|_| AppError::InvalidPath(format!("{path} does not exist")))?;
+    if !canonical.is_dir() {
+        return Err(AppError::InvalidPath(format!("{path} is not a folder")));
+    }
+    let canonical_str = canonical
+        .to_str()
+        .ok_or_else(|| AppError::InvalidPath("Path is not valid UTF-8".into()))?;
+    let name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(canonical_str);
+    state
+        .storage
+        .add_repo_to_workspace_group(&group_id, canonical_str, name)
+}
+
+#[tauri::command]
+pub fn workspace_group_remove_repo(
+    state: State<'_, AppState>,
+    group_id: String,
+    workspace_id: String,
+) -> Result<WorkspaceGroup, AppError> {
+    state
+        .storage
+        .remove_repo_from_workspace_group(&group_id, &workspace_id)
+}
+
+/// Marks the workspace as current and, optionally, which repository is active.
+/// Never stops agents, terminals or dev servers.
+#[tauri::command]
+pub fn workspace_group_activate(
+    state: State<'_, AppState>,
+    group_id: String,
+    workspace_id: Option<String>,
+) -> Result<WorkspaceGroup, AppError> {
+    state
+        .storage
+        .activate_workspace_group(&group_id, workspace_id.as_deref())
 }
 
 #[tauri::command]

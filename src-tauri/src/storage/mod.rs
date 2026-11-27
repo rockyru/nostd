@@ -88,6 +88,26 @@ pub struct WorkspaceRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkspaceGroupRepo {
+    pub workspace_id: String,
+    pub name: String,
+    pub canonical_path: String,
+    pub role: Option<String>,
+}
+
+/// A named workspace: an ordered group of repositories, one of them active.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGroup {
+    pub id: String,
+    pub name: String,
+    pub active_repo_id: Option<String>,
+    pub last_opened_ms: u64,
+    pub repos: Vec<WorkspaceGroupRepo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct PersistedTab {
     pub relative_path: String,
     pub tab_order: i64,
@@ -593,6 +613,189 @@ impl StorageService {
         )
         .map_err(map_sqlite_err)?;
         Ok(())
+    }
+
+    pub fn list_workspace_groups(&self) -> Result<Vec<WorkspaceGroup>, AppError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, active_repo_id, last_opened_ms FROM workspace_groups
+                 ORDER BY last_opened_ms DESC, name ASC",
+            )
+            .map_err(map_sqlite_err)?;
+        let groups = stmt
+            .query_map([], |row| {
+                Ok(WorkspaceGroup {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    active_repo_id: row.get(2)?,
+                    last_opened_ms: row.get::<_, i64>(3)?.max(0) as u64,
+                    repos: Vec::new(),
+                })
+            })
+            .map_err(map_sqlite_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite_err)?;
+
+        let mut repo_stmt = conn
+            .prepare(
+                "SELECT w.id, w.name, w.canonical_path, r.role
+                 FROM workspace_group_repos r JOIN workspaces w ON w.id = r.workspace_id
+                 WHERE r.group_id = ?1 ORDER BY r.position ASC",
+            )
+            .map_err(map_sqlite_err)?;
+        let mut out = Vec::with_capacity(groups.len());
+        for mut g in groups {
+            g.repos = repo_stmt
+                .query_map(params![g.id], |row| {
+                    Ok(WorkspaceGroupRepo {
+                        workspace_id: row.get(0)?,
+                        name: row.get(1)?,
+                        canonical_path: row.get(2)?,
+                        role: row.get(3)?,
+                    })
+                })
+                .map_err(map_sqlite_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_sqlite_err)?;
+            out.push(g);
+        }
+        Ok(out)
+    }
+
+    fn get_workspace_group(&self, group_id: &str) -> Result<WorkspaceGroup, AppError> {
+        self.list_workspace_groups()?
+            .into_iter()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| AppError::NotFound(format!("Workspace {group_id}")))
+    }
+
+    pub fn create_workspace_group(&self, name: &str) -> Result<WorkspaceGroup, AppError> {
+        let name = validate_group_name(name)?;
+        let id = Uuid::new_v4().to_string();
+        let now = now_ms() as i64;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO workspace_groups (id, name, active_repo_id, last_opened_ms, created_ms)
+             VALUES (?1, ?2, NULL, ?3, ?3)",
+            params![id, name, now],
+        )
+        .map_err(map_sqlite_err)?;
+        drop(conn);
+        self.get_workspace_group(&id)
+    }
+
+    pub fn rename_workspace_group(
+        &self,
+        group_id: &str,
+        name: &str,
+    ) -> Result<WorkspaceGroup, AppError> {
+        let name = validate_group_name(name)?;
+        let conn = self.lock_conn()?;
+        let n = conn
+            .execute(
+                "UPDATE workspace_groups SET name = ?1 WHERE id = ?2",
+                params![name, group_id],
+            )
+            .map_err(map_sqlite_err)?;
+        drop(conn);
+        if n == 0 {
+            return Err(AppError::NotFound(format!("Workspace {group_id}")));
+        }
+        self.get_workspace_group(group_id)
+    }
+
+    /// Deletes the grouping only; repositories and their sessions stay.
+    pub fn delete_workspace_group(&self, group_id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM workspace_groups WHERE id = ?1",
+            params![group_id],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
+    /// Adds a repository (registering its folder if new) and makes it active.
+    pub fn add_repo_to_workspace_group(
+        &self,
+        group_id: &str,
+        canonical_path: &str,
+        name: &str,
+    ) -> Result<WorkspaceGroup, AppError> {
+        self.get_workspace_group(group_id)?;
+        let repo = self.upsert_workspace(canonical_path, name)?;
+        let conn = self.lock_conn()?;
+        let next: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM workspace_group_repos WHERE group_id = ?1",
+                params![group_id],
+                |row| row.get(0),
+            )
+            .map_err(map_sqlite_err)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO workspace_group_repos (group_id, workspace_id, position, role)
+             VALUES (?1, ?2, ?3, NULL)",
+            params![group_id, repo.id, next],
+        )
+        .map_err(map_sqlite_err)?;
+        conn.execute(
+            "UPDATE workspace_groups SET active_repo_id = ?1, last_opened_ms = ?2 WHERE id = ?3",
+            params![repo.id, now_ms() as i64, group_id],
+        )
+        .map_err(map_sqlite_err)?;
+        drop(conn);
+        self.get_workspace_group(group_id)
+    }
+
+    pub fn remove_repo_from_workspace_group(
+        &self,
+        group_id: &str,
+        workspace_id: &str,
+    ) -> Result<WorkspaceGroup, AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM workspace_group_repos WHERE group_id = ?1 AND workspace_id = ?2",
+            params![group_id, workspace_id],
+        )
+        .map_err(map_sqlite_err)?;
+        // Fall back to the first remaining repository.
+        conn.execute(
+            "UPDATE workspace_groups SET active_repo_id = (
+                SELECT workspace_id FROM workspace_group_repos
+                WHERE group_id = ?1 ORDER BY position ASC LIMIT 1)
+             WHERE id = ?1 AND (active_repo_id IS NULL OR active_repo_id = ?2)",
+            params![group_id, workspace_id],
+        )
+        .map_err(map_sqlite_err)?;
+        drop(conn);
+        self.get_workspace_group(group_id)
+    }
+
+    /// Marks a workspace as the most recently used and sets its active repository.
+    pub fn activate_workspace_group(
+        &self,
+        group_id: &str,
+        workspace_id: Option<&str>,
+    ) -> Result<WorkspaceGroup, AppError> {
+        let group = self.get_workspace_group(group_id)?;
+        if let Some(wid) = workspace_id {
+            if !group.repos.iter().any(|r| r.workspace_id == wid) {
+                return Err(AppError::NotFound(format!(
+                    "Repository {wid} in workspace {group_id}"
+                )));
+            }
+        }
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE workspace_groups
+             SET last_opened_ms = ?1, active_repo_id = COALESCE(?2, active_repo_id)
+             WHERE id = ?3",
+            params![now_ms() as i64, workspace_id, group_id],
+        )
+        .map_err(map_sqlite_err)?;
+        drop(conn);
+        self.get_workspace_group(group_id)
     }
 
     pub fn load_workspace_session(
@@ -1671,6 +1874,42 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
         .map_err(map_sqlite_err)?;
     }
 
+    let has_v8: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 8",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if has_v8.is_none() {
+        // Named workspaces group several repositories (each a `workspaces` row).
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workspace_groups (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                active_repo_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+                last_opened_ms INTEGER NOT NULL,
+                created_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS workspace_group_repos (
+                group_id TEXT NOT NULL REFERENCES workspace_groups(id) ON DELETE CASCADE,
+                workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                role TEXT,
+                PRIMARY KEY (group_id, workspace_id)
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
     tx.commit().map_err(map_sqlite_err)?;
     Ok(())
 }
@@ -1712,6 +1951,16 @@ fn normalize_workspace_path(path: &str) -> String {
         }
     }
     out
+}
+
+fn validate_group_name(name: &str) -> Result<String, AppError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 80 || trimmed.contains('\0') {
+        return Err(AppError::InvalidInput(
+            "Workspace name must be 1-80 characters".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn row_to_workspace(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
@@ -1866,6 +2115,61 @@ mod tests {
         let workspaces = reopened.list_workspaces().expect("list workspaces");
         assert_eq!(workspaces.len(), 1);
         assert_eq!(workspaces[0].name, "repo-a");
+    }
+
+    #[test]
+    fn workspace_groups_hold_repos_track_active_and_survive_group_delete() {
+        let svc = StorageService::open_in_memory().expect("in-memory db");
+        assert!(svc.create_workspace_group("   ").is_err());
+        let g = svc
+            .create_workspace_group(" PULSE Engineering ")
+            .expect("create");
+        assert_eq!(g.name, "PULSE Engineering");
+        assert!(g.repos.is_empty() && g.active_repo_id.is_none());
+
+        let g = svc
+            .add_repo_to_workspace_group(&g.id, "/tmp/pulse-api", "pulse-api")
+            .expect("add api");
+        let g = svc
+            .add_repo_to_workspace_group(&g.id, "/tmp/pulse-web/", "pulse-web")
+            .expect("add web");
+        // Re-adding is a no-op for membership.
+        let g = svc
+            .add_repo_to_workspace_group(&g.id, "/tmp/pulse-web", "pulse-web")
+            .expect("re-add web");
+        let names: Vec<_> = g.repos.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["pulse-api", "pulse-web"]);
+        let api = g.repos[0].workspace_id.clone();
+        let web = g.repos[1].workspace_id.clone();
+        assert_eq!(g.active_repo_id.as_deref(), Some(web.as_str()));
+
+        let g = svc
+            .activate_workspace_group(&g.id, Some(&api))
+            .expect("activate");
+        assert_eq!(g.active_repo_id.as_deref(), Some(api.as_str()));
+        assert!(svc.activate_workspace_group(&g.id, Some("nope")).is_err());
+
+        let g = svc
+            .remove_repo_from_workspace_group(&g.id, &api)
+            .expect("remove");
+        assert_eq!(g.active_repo_id.as_deref(), Some(web.as_str()));
+
+        let g = svc.rename_workspace_group(&g.id, "PULSE").expect("rename");
+        assert_eq!(g.name, "PULSE");
+
+        // Removing a folder from recents drops it from groups too.
+        svc.remove_workspace(&web).expect("forget web");
+        let g = svc.list_workspace_groups().expect("list").remove(0);
+        assert!(g.repos.is_empty() && g.active_repo_id.is_none());
+
+        svc.delete_workspace_group(&g.id).expect("delete");
+        assert!(svc.list_workspace_groups().expect("list").is_empty());
+        // The repository record outlives the group.
+        assert!(svc
+            .list_workspaces()
+            .expect("list ws")
+            .iter()
+            .any(|w| w.id == api));
     }
 
     #[test]
