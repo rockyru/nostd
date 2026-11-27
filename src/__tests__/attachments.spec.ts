@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { extractDocxText, readAttachmentFile, wordXmlToText } from '../utils/attachments';
 
 /** Builds a minimal ZIP archive with "stored" (uncompressed) entries. */
-function buildStoredZip(entries: Record<string, string>): Uint8Array {
+function buildStoredZip(entries: Record<string, string>): Uint8Array<ArrayBuffer> {
   const enc = new TextEncoder();
   const locals: Uint8Array[] = [];
   const centrals: Uint8Array[] = [];
