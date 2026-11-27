@@ -1,0 +1,25 @@
+{
+  "date": "2026-11-27T05:02:47.240Z",
+  "installed": true,
+  "binary": "/opt/homebrew/bin/codex",
+  "version": "codex-cli 0.172.0",
+  "initializeOk": true,
+  "initializeResultKeys": [
+    "userAgent",
+    "codexHome",
+    "platformFamily",
+    "platformOs"
+  ],
+  "initializeError": null,
+  "accountReadOk": true,
+  "accountType": "chatgpt",
+  "planType": "plus",
+  "requiresOpenaiAuth": true,
+  "accountError": null,
+  "notifications": [
+    "remoteControl/status/changed",
+    "account/updated"
+  ],
+  "stderr": [],
+  "orphanAfterKill": false
+}
