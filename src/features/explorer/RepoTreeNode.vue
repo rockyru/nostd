@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import type { DirEntry } from '../../ipc/types';
 import { useWorkspaceStore } from '../../stores/workspace';
 import FileTypeIcon from '../../components/FileTypeIcon.vue';
+import TreeCaret from '../../components/TreeCaret.vue';
 
 defineOptions({ name: 'RepoTreeNode' });
 
@@ -28,7 +29,7 @@ function onClick(): void {
       data-testid="repo-tree-node"
       @click="onClick"
     >
-      <span class="chev">{{ entry.isDir ? (expanded ? '▾' : '▸') : '' }}</span>
+      <span class="chev"><TreeCaret v-if="entry.isDir" :open="expanded" /></span>
       <FileTypeIcon :name="entry.name" :is-dir="entry.isDir" :expanded="expanded" />
       <span class="label">{{ entry.name }}</span>
     </button>
@@ -66,9 +67,9 @@ function onClick(): void {
 }
 
 .chev {
-  width: 10px;
+  display: inline-flex;
+  width: 12px;
   flex-shrink: 0;
-  font-size: 10px;
   color: var(--text-muted);
 }
 

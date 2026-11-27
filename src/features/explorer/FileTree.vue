@@ -4,6 +4,7 @@ import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import FileTreeNode from './FileTreeNode.vue';
 import RepoTreeNode from './RepoTreeNode.vue';
+import TreeCaret from '../../components/TreeCaret.vue';
 
 const store = useWorkspaceStore();
 const agents = useAgentsStore();
@@ -155,7 +156,7 @@ async function submitCreate(): Promise<void> {
             data-testid="explorer-repo-root"
             @click="toggleRoot(repo.workspaceId)"
           >
-            <span class="chev">{{ isRootOpen(repo.workspaceId) ? '▾' : '▸' }}</span>
+            <span class="chev"><TreeCaret :open="isRootOpen(repo.workspaceId)" /></span>
             <span class="repo-root-name">{{ repo.name }}</span>
             <span class="repo-root-meta" :title="rootMeta(repo.workspaceId)">{{
               rootMeta(repo.workspaceId)
@@ -353,8 +354,9 @@ async function submitCreate(): Promise<void> {
 }
 
 .repo-root-head .chev {
-  width: 10px;
-  font-size: 10px;
+  display: inline-flex;
+  width: 12px;
+  flex-shrink: 0;
   color: var(--text-muted);
 }
 
