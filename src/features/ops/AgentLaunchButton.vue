@@ -4,7 +4,7 @@ import type { AgentProviderId } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import ProviderIcon from '../../components/ProviderIcon.vue';
 import OpsIcon from './OpsIcon.vue';
-import { isChatProvider } from '../agents/providerInstall';
+import { isChatProvider, providerShortLabel } from '../agents/providerInstall';
 
 const props = defineProps<{
   label: string;
@@ -35,13 +35,6 @@ function onOutside(ev: MouseEvent): void {
 const providers = computed(() =>
   agents.providers.filter((p) => p.enabled && isChatProvider(p)),
 );
-
-function providerLabel(id: AgentProviderId): string {
-  if (id === 'claude-terminal') return 'Claude Code';
-  if (id === 'antigravity') return 'Antigravity';
-  if (id === 'codex') return 'Codex';
-  return id;
-}
 
 function onClick(): void {
   if (providers.value.length === 1) {
@@ -81,7 +74,7 @@ function choose(id: AgentProviderId): void {
         @click="choose(p.provider)"
       >
         <ProviderIcon :provider="p.provider" :size="13" />
-        <span>{{ providerLabel(p.provider) }}</span>
+        <span>{{ providerShortLabel(p.provider) }}</span>
       </button>
     </div>
   </div>

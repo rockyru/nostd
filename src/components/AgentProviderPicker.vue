@@ -7,6 +7,7 @@ import {
   PROVIDER_INSTALL_COMMANDS,
   installableChatProviders,
   isChatProvider,
+  providerShortLabel,
 } from '../features/agents/providerInstall';
 
 const emit = defineEmits<{
@@ -48,13 +49,6 @@ const filteredChatProviders = computed(() => {
       p.billingMode.toLowerCase().includes(q),
   );
 });
-
-function providerShortLabel(provider: AgentProviderId): string {
-  if (provider === 'claude-terminal') return 'Claude Code';
-  if (provider === 'antigravity') return 'Antigravity';
-  if (provider === 'codex') return 'Codex';
-  return provider;
-}
 
 function providerBillingLabel(mode: string): string {
   if (mode === 'subscription') return 'Subs';

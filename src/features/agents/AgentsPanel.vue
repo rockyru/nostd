@@ -4,7 +4,7 @@ import type { AgentSessionSummary, ProviderDescriptor } from '../../ipc/types';
 import { resolveSessionStatus, type SessionStatus } from '../../utils/sessionStatus';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
-import { isChatProvider } from './providerInstall';
+import { isChatProvider, providerShortLabel } from './providerInstall';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
@@ -31,10 +31,7 @@ const workspaceBranchLabel = computed(() => {
 });
 
 function providerLabel(provider: string): string {
-  if (provider === 'claude-terminal') return 'Claude Code';
-  if (provider === 'antigravity') return 'Antigravity';
-  if (provider === 'codex') return 'Codex';
-  return provider;
+  return providerShortLabel(provider);
 }
 
 /** Branch/tree label for a session row; isolated sessions show their worktree. */

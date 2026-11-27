@@ -47,6 +47,9 @@ fn provider_slug(provider: Provider) -> &'static str {
         Provider::ClaudeTerminal => "claude-terminal",
         Provider::Codex => "codex",
         Provider::Local => "local",
+        Provider::OpenRouter => "openrouter",
+        Provider::OpenAiApi => "openai-api",
+        Provider::AnthropicApi => "anthropic-api",
     }
 }
 
@@ -218,7 +221,9 @@ fn profile_env_in(
             ("XDG_CONFIG_HOME".to_string(), dir),
         ],
         Provider::Codex => vec![("CODEX_HOME".to_string(), dir)],
-        Provider::Local => Vec::new(),
+        Provider::Local | Provider::OpenRouter | Provider::OpenAiApi | Provider::AnthropicApi => {
+            Vec::new()
+        }
     };
     Ok(env)
 }

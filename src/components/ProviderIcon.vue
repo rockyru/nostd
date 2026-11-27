@@ -28,7 +28,7 @@ const CODEX_PETALS = [0, 60, 120, 180, 240, 300];
     aria-hidden="true"
     focusable="false"
   >
-    <template v-if="provider === 'claude-terminal'">
+    <template v-if="provider === 'claude-terminal' || provider === 'anthropic-api'">
       <g fill="#D97757">
         <rect
           v-for="ray in CLAUDE_RAYS"
@@ -43,7 +43,7 @@ const CODEX_PETALS = [0, 60, 120, 180, 240, 300];
       </g>
     </template>
 
-    <template v-else-if="provider === 'codex'">
+    <template v-else-if="provider === 'codex' || provider === 'openai-api'">
       <g fill="none" stroke="currentColor" stroke-width="1.6">
         <rect
           v-for="deg in CODEX_PETALS"
@@ -75,6 +75,24 @@ const CODEX_PETALS = [0, 60, 120, 180, 240, 300];
         stroke-linecap="round"
         stroke-linejoin="round"
       />
+    </template>
+
+    <template v-else-if="provider === 'openrouter'">
+      <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="5.5" cy="12" r="2.2" />
+        <circle cx="18.5" cy="6.5" r="2.2" />
+        <circle cx="18.5" cy="17.5" r="2.2" />
+        <path d="M7.6 11.2L16.4 7.3M7.6 12.8L16.4 16.7" />
+      </g>
+    </template>
+
+    <template v-else-if="provider === 'local'">
+      <g fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4.5" y="6.5" width="15" height="11" rx="3" />
+        <path d="M8 6.5V4.2M16 6.5V4.2" />
+        <circle cx="9.5" cy="12" r="1" fill="currentColor" />
+        <circle cx="14.5" cy="12" r="1" fill="currentColor" />
+      </g>
     </template>
 
     <template v-else>

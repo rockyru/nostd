@@ -8,6 +8,7 @@ use crate::agents::diagnostics::{
     build_diagnostic_prompt, parse_proposed_fixes, sanitize_diagnostic_attachment,
     DiagnosticAttachment, ProposedFixPlan,
 };
+use crate::agents::http_provider::{get_ollama_config_status, OllamaConfigStatus};
 use crate::agents::manager::{
     AgentManager, AgentPromptResult, AgentSessionDetail, AgentSessionSummary, RestoreSpec,
 };
@@ -17,6 +18,10 @@ use crate::agents::providers::{
     list_provider_descriptors, resolve_provider_binary, ProviderDescriptor,
 };
 use crate::agents::redaction::{redact_json_strings, redact_secrets};
+use crate::agents::secrets::{
+    delete_provider_api_key, list_provider_key_statuses, save_ollama_endpoint,
+    set_provider_api_key, ProviderKeyStatus,
+};
 use crate::error::AppError;
 use crate::extensions::{discover_extensions, ExtensionRecord};
 use crate::git::{
@@ -818,8 +823,45 @@ pub fn github_cancel_request(
 }
 
 #[tauri::command]
-pub fn agent_list_providers() -> Vec<ProviderDescriptor> {
-    list_provider_descriptors()
+pub async fn agent_list_providers() -> Result<Vec<ProviderDescriptor>, AppError> {
+    tauri::async_runtime::spawn_blocking(list_provider_descriptors)
+        .await
+        .map_err(|e| AppError::AgentError(format!("Provider discovery failed: {e}")))
+}
+
+#[tauri::command]
+pub fn agent_get_provider_key_status() -> Result<Vec<ProviderKeyStatus>, AppError> {
+    list_provider_key_statuses()
+}
+
+#[tauri::command]
+pub fn agent_set_provider_api_key(
+    provider: Provider,
+    api_key: String,
+) -> Result<ProviderKeyStatus, AppError> {
+    set_provider_api_key(provider, &api_key)
+}
+
+#[tauri::command]
+pub fn agent_delete_provider_api_key(provider: Provider) -> Result<ProviderKeyStatus, AppError> {
+    delete_provider_api_key(provider)
+}
+
+#[tauri::command]
+pub async fn agent_get_ollama_config() -> Result<OllamaConfigStatus, AppError> {
+    tauri::async_runtime::spawn_blocking(get_ollama_config_status)
+        .await
+        .map_err(|e| AppError::AgentError(format!("Ollama probe task failed: {e}")))
+}
+
+#[tauri::command]
+pub async fn agent_set_ollama_endpoint(endpoint: String) -> Result<OllamaConfigStatus, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        save_ollama_endpoint(&endpoint)?;
+        Ok(get_ollama_config_status())
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Ollama update task failed: {e}")))?
 }
 
 #[tauri::command]

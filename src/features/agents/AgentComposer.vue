@@ -656,7 +656,10 @@ defineExpose({ setDraftAndFocus });
             <option value="ask">Ask for approval</option>
             <option value="auto">Auto-allow</option>
           </select>
-          <div v-if="activeChatProvider" class="ai-picker-wrap">
+          <div
+            v-if="activeChatProvider && activeChatProvider.billingMode === 'subscription'"
+            class="ai-picker-wrap"
+          >
             <button
               type="button"
               class="composer-select ai-picker-trigger"
@@ -801,7 +804,10 @@ defineExpose({ setDraftAndFocus });
                         ? agents.claudeModel === item.model
                         : item.provider === 'codex'
                           ? agents.codexModel === item.model
-                          : agents.antigravityModel === item.model),
+                          : item.provider === 'antigravity'
+                            ? agents.antigravityModel === item.model
+                            : (agents.httpModelsByProvider[item.provider] ??
+                                filteredAiOptions[0]?.model) === item.model),
                   }"
                   @click="selectAiOption(item)"
                 >

@@ -157,6 +157,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/base64@0.22.1",
+      "name": "base64",
+      "version": "0.22.1",
+      "purl": "pkg:cargo/base64@0.22.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/base64@0.23.1",
       "name": "base64",
       "version": "0.23.1",
@@ -557,6 +569,18 @@
       "name": "core-foundation",
       "version": "0.10.1",
       "purl": "pkg:cargo/core-foundation@0.10.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/core-foundation@0.9.4",
+      "name": "core-foundation",
+      "version": "0.9.4",
+      "purl": "pkg:cargo/core-foundation@0.9.4",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -1189,6 +1213,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/foreign-types@0.3.2",
+      "name": "foreign-types",
+      "version": "0.3.2",
+      "purl": "pkg:cargo/foreign-types@0.3.2",
+      "licenses": [
+        {
+          "expression": "MIT/Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/foreign-types@0.5.0",
       "name": "foreign-types",
       "version": "0.5.0",
@@ -1205,6 +1241,18 @@
       "name": "foreign-types-macros",
       "version": "0.2.4",
       "purl": "pkg:cargo/foreign-types-macros@0.2.4",
+      "licenses": [
+        {
+          "expression": "MIT/Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/foreign-types-shared@0.1.1",
+      "name": "foreign-types-shared",
+      "version": "0.1.1",
+      "purl": "pkg:cargo/foreign-types-shared@0.1.1",
       "licenses": [
         {
           "expression": "MIT/Apache-2.0"
@@ -2233,6 +2281,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/keyring@3.6.3",
+      "name": "keyring",
+      "version": "3.6.3",
+      "purl": "pkg:cargo/keyring@3.6.3",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/kqueue@1.2.1",
       "name": "kqueue",
       "version": "1.2.1",
@@ -2357,6 +2417,18 @@
       "name": "link-section",
       "version": "0.19.4",
       "purl": "pkg:cargo/link-section@0.19.4",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/linux-keyutils@0.2.5",
+      "name": "linux-keyutils",
+      "version": "0.2.5",
+      "purl": "pkg:cargo/linux-keyutils@0.2.5",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -2516,6 +2588,18 @@
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/native-tls@0.2.18",
+      "name": "native-tls",
+      "version": "0.2.18",
+      "purl": "pkg:cargo/native-tls@0.2.18",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
         }
       ]
     },
@@ -2876,6 +2960,54 @@
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/openssl@0.10.82",
+      "name": "openssl",
+      "version": "0.10.82",
+      "purl": "pkg:cargo/openssl@0.10.82",
+      "licenses": [
+        {
+          "expression": "Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/openssl-macros@0.1.1",
+      "name": "openssl-macros",
+      "version": "0.1.1",
+      "purl": "pkg:cargo/openssl-macros@0.1.1",
+      "licenses": [
+        {
+          "expression": "MIT/Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/openssl-probe@0.2.2",
+      "name": "openssl-probe",
+      "version": "0.2.2",
+      "purl": "pkg:cargo/openssl-probe@0.2.2",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/openssl-sys@0.9.118",
+      "name": "openssl-sys",
+      "version": "0.9.118",
+      "purl": "pkg:cargo/openssl-sys@0.9.118",
+      "licenses": [
+        {
+          "expression": "MIT"
         }
       ]
     },
@@ -3517,6 +3649,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/schannel@0.1.30",
+      "name": "schannel",
+      "version": "0.1.30",
+      "purl": "pkg:cargo/schannel@0.1.30",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/schemars@0.8.22",
       "name": "schemars",
       "version": "0.8.22",
@@ -3569,6 +3713,42 @@
       "name": "scopeguard",
       "version": "1.2.0",
       "purl": "pkg:cargo/scopeguard@1.2.0",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/security-framework@2.11.1",
+      "name": "security-framework",
+      "version": "2.11.1",
+      "purl": "pkg:cargo/security-framework@2.11.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/security-framework@3.7.0",
+      "name": "security-framework",
+      "version": "3.7.0",
+      "purl": "pkg:cargo/security-framework@3.7.0",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/security-framework-sys@2.17.0",
+      "name": "security-framework-sys",
+      "version": "2.17.0",
+      "purl": "pkg:cargo/security-framework-sys@2.17.0",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -4717,6 +4897,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/ureq@2.12.1",
+      "name": "ureq",
+      "version": "2.12.1",
+      "purl": "pkg:cargo/ureq@2.12.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/url@2.5.9",
       "name": "url",
       "version": "2.5.9",
@@ -5257,6 +5449,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/windows-sys@0.60.2",
+      "name": "windows-sys",
+      "version": "0.60.2",
+      "purl": "pkg:cargo/windows-sys@0.60.2",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/windows-sys@0.61.2",
       "name": "windows-sys",
       "version": "0.61.2",
@@ -5273,6 +5477,18 @@
       "name": "windows-targets",
       "version": "0.42.2",
       "purl": "pkg:cargo/windows-targets@0.42.2",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/windows-targets@0.53.5",
+      "name": "windows-targets",
+      "version": "0.53.5",
+      "purl": "pkg:cargo/windows-targets@0.53.5",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5317,10 +5533,34 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/windows_aarch64_gnullvm@0.53.1",
+      "name": "windows_aarch64_gnullvm",
+      "version": "0.53.1",
+      "purl": "pkg:cargo/windows_aarch64_gnullvm@0.53.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/windows_aarch64_msvc@0.42.2",
       "name": "windows_aarch64_msvc",
       "version": "0.42.2",
       "purl": "pkg:cargo/windows_aarch64_msvc@0.42.2",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/windows_aarch64_msvc@0.53.1",
+      "name": "windows_aarch64_msvc",
+      "version": "0.53.1",
+      "purl": "pkg:cargo/windows_aarch64_msvc@0.53.1",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5341,10 +5581,46 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/windows_i686_gnu@0.53.1",
+      "name": "windows_i686_gnu",
+      "version": "0.53.1",
+      "purl": "pkg:cargo/windows_i686_gnu@0.53.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/windows_i686_gnullvm@0.53.1",
+      "name": "windows_i686_gnullvm",
+      "version": "0.53.1",
+      "purl": "pkg:cargo/windows_i686_gnullvm@0.53.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/windows_i686_msvc@0.42.2",
       "name": "windows_i686_msvc",
       "version": "0.42.2",
       "purl": "pkg:cargo/windows_i686_msvc@0.42.2",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/windows_i686_msvc@0.53.1",
+      "name": "windows_i686_msvc",
+      "version": "0.53.1",
+      "purl": "pkg:cargo/windows_i686_msvc@0.53.1",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5365,6 +5641,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/windows_x86_64_gnu@0.53.1",
+      "name": "windows_x86_64_gnu",
+      "version": "0.53.1",
+      "purl": "pkg:cargo/windows_x86_64_gnu@0.53.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/windows_x86_64_gnullvm@0.42.2",
       "name": "windows_x86_64_gnullvm",
       "version": "0.42.2",
@@ -5377,10 +5665,34 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/windows_x86_64_gnullvm@0.53.1",
+      "name": "windows_x86_64_gnullvm",
+      "version": "0.53.1",
+      "purl": "pkg:cargo/windows_x86_64_gnullvm@0.53.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/windows_x86_64_msvc@0.42.2",
       "name": "windows_x86_64_msvc",
       "version": "0.42.2",
       "purl": "pkg:cargo/windows_x86_64_msvc@0.42.2",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/windows_x86_64_msvc@0.53.1",
+      "name": "windows_x86_64_msvc",
+      "version": "0.53.1",
+      "purl": "pkg:cargo/windows_x86_64_msvc@0.53.1",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5552,6 +5864,18 @@
       "licenses": [
         {
           "expression": "Unicode-3.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/zeroize@1.9.2",
+      "name": "zeroize",
+      "version": "1.9.2",
+      "purl": "pkg:cargo/zeroize@1.9.2",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
         }
       ]
     },

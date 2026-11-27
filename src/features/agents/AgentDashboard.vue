@@ -3,7 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import NostdLogo from '../../components/NostdLogo.vue';
 import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
 import ProviderIcon from '../../components/ProviderIcon.vue';
-import { isChatProvider } from './providerInstall';
+import {
+  HTTP_PROVIDER_CURATED_MODELS,
+  isChatProvider,
+  isHttpChatProvider,
+  providerShortLabel,
+} from './providerInstall';
 import { resolveTerminalTheme } from '../terminal/terminalThemes';
 import type {
   AgentApprovalMode,
@@ -369,8 +374,7 @@ const openApprovalMenuKey = ref<string | null>(null);
 const approvalAgentDisplayName = computed(() => {
   const provider = agents.activeSession?.provider ?? activeChatProvider.value?.provider;
   if (provider === 'claude-terminal') return 'Claude';
-  if (provider === 'antigravity') return 'Antigravity';
-  if (provider === 'codex') return 'Codex';
+  if (provider) return providerShortLabel(provider);
   return agents.activeSession?.agentName ?? 'Agent';
 });
 
@@ -618,6 +622,8 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
       ev.method === 'claude/usage' ||
       ev.method === 'acp/models' ||
       ev.method === 'acp/usage' ||
+      ev.method === 'http/models' ||
+      ev.method === 'http/usage' ||
       ev.method === CODEX_USAGE_METHOD ||
       ev.method === CODEX_RATE_LIMITS_METHOD ||
       ev.method === CODEX_MODELS_METHOD
@@ -1214,12 +1220,6 @@ function sessionTabLabel(sessionId: string, provider: AgentProviderId, idx: numb
   return `${prefix} #${idx + 1}`;
 }
 
-function providerShortLabel(provider: AgentProviderId): string {
-  if (provider === 'claude-terminal') return 'Claude Code';
-  if (provider === 'antigravity') return 'Antigravity';
-  return provider;
-}
-
 const viewingAttachment = ref<PromptAttachment | null>(null);
 
 /** Question cards followed by any later user message count as answered. */
@@ -1281,6 +1281,25 @@ const acpAvailableModels = computed(() => {
   return DEFAULT_AGY_MODELS;
 });
 
+const httpAvailableModels = computed<Array<{ id: string; name: string }>>(() => {
+  const active = activeChatProvider.value?.provider;
+  if (!active || !isHttpChatProvider(active)) return [];
+  const events = agents.activeDetail?.events ?? [];
+  const modelEv = [...events].reverse().find((e) => e.method === 'http/models');
+  const p = modelEv?.payload as Record<string, unknown> | undefined;
+  if (p && Array.isArray(p.models)) {
+    const parsed = p.models
+      .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+      .map((m) => ({
+        id: String(m.id ?? ''),
+        name: String(m.name ?? m.id ?? ''),
+      }))
+      .filter((m) => m.id);
+    if (parsed.length > 0) return parsed;
+  }
+  return HTTP_PROVIDER_CURATED_MODELS[active] ?? [];
+});
+
 const aiOptionItems = computed<AiOptionItem[]>(() => {
   const active = activeChatProvider.value?.provider;
   if (active === 'claude-terminal') {
@@ -1328,6 +1347,16 @@ const aiOptionItems = computed<AiOptionItem[]>(() => {
       group: 'Antigravity',
     }));
   }
+  if (active && isHttpChatProvider(active)) {
+    const group = providerShortLabel(active);
+    return httpAvailableModels.value.map((m) => ({
+      id: `${active}:${m.id}`,
+      provider: active,
+      model: m.id,
+      label: `${group} · ${m.name}`,
+      group,
+    }));
+  }
   return [];
 });
 
@@ -1353,7 +1382,8 @@ watch(
 const codexEffortOptions = computed(() => codexEffortsFor(codexModels.value, agents.codexModel));
 
 const currentAiOptionLabel = computed(() => {
-  if (activeChatProvider.value?.provider === 'codex') {
+  const active = activeChatProvider.value?.provider;
+  if (active === 'codex') {
     const picked =
       agents.codexModel === 'default'
         ? codexModels.value.find((m) => m.isDefault)
@@ -1363,13 +1393,19 @@ const currentAiOptionLabel = computed(() => {
     }
     return `Codex · ${picked?.displayName ?? agents.codexModel}`;
   }
-  if (activeChatProvider.value?.provider === 'antigravity') {
+  if (active === 'antigravity') {
     const picked = acpAvailableModels.value.find((m) => m.modelId === agents.antigravityModel);
     return picked ? picked.name : 'Antigravity (ACP)';
   }
-  if (activeChatProvider.value?.provider === 'claude-terminal') {
+  if (active === 'claude-terminal') {
     if (agents.claudeModel !== 'default') return `Claude · ${agents.claudeModel}`;
     return claudeUsage.value?.model ? `Claude · ${claudeUsage.value.model}` : 'Claude · Default';
+  }
+  if (active && isHttpChatProvider(active)) {
+    const selectedId = agents.httpModelsByProvider[active] ?? httpAvailableModels.value[0]?.id;
+    const picked = httpAvailableModels.value.find((m) => m.id === selectedId);
+    const label = providerShortLabel(active);
+    return picked ? `${label} · ${picked.name}` : selectedId ? `${label} · ${selectedId}` : label;
   }
   return 'Select AI';
 });
@@ -1389,6 +1425,14 @@ async function chooseAiOption(item: AiOptionItem): Promise<void> {
   } else if (item.provider === 'antigravity') {
     agents.antigravityModel = item.model;
     if (agents.activeSession && agents.activeSession.provider === 'antigravity') {
+      await agents.setSessionModel(agents.activeSession.id, item.model);
+    }
+  } else if (isHttpChatProvider(item.provider)) {
+    agents.httpModelsByProvider = {
+      ...agents.httpModelsByProvider,
+      [item.provider]: item.model,
+    };
+    if (agents.activeSession && agents.activeSession.provider === item.provider) {
       await agents.setSessionModel(agents.activeSession.id, item.model);
     }
   }
@@ -1488,6 +1532,32 @@ const codexUsageInfo = computed(() =>
     ? codexUsage(eventsInCurrentContext(agents.activeDetail?.events ?? []))
     : null,
 );
+
+const httpUsageInfo = computed(() => {
+  const active = activeChatProvider.value?.provider;
+  if (!active || !isHttpChatProvider(active)) return null;
+  const events = eventsInCurrentContext(agents.activeDetail?.events ?? []).filter(
+    (e) => e.method === 'http/usage',
+  );
+  if (events.length === 0) return null;
+  let model = '';
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  for (const ev of events) {
+    const p = (ev.payload ?? {}) as Record<string, unknown>;
+    if (typeof p.model === 'string' && p.model) model = p.model;
+    inputTokens += Number(p.inputTokens ?? 0);
+    outputTokens += Number(p.outputTokens ?? 0);
+    totalTokens += Number(p.totalTokens ?? 0);
+  }
+  return {
+    model,
+    inputTokens,
+    outputTokens,
+    totalTokens: totalTokens || inputTokens + outputTokens,
+  };
+});
 
 const claudeUsage = computed(() => {
   const events = eventsInCurrentContext(agents.activeDetail?.events ?? []);
@@ -1717,6 +1787,20 @@ const inspectorContextSummary = computed<{
       ],
     };
   }
+  if (provider && isHttpChatProvider(provider) && httpUsageInfo.value) {
+    const u = httpUsageInfo.value;
+    return {
+      pct: 0,
+      usedLabel: formatTokens(u.totalTokens),
+      windowLabel: 'tokens',
+      hasWindow: false,
+      model: u.model || currentAiOptionLabel.value,
+      metrics: [
+        { label: 'Input', value: formatTokens(u.inputTokens) },
+        { label: 'Output', value: formatTokens(u.outputTokens) },
+      ],
+    };
+  }
   // Nothing reported yet: a chat that has not sent a prompt uses no context.
   if (provider) {
     return {
@@ -1926,7 +2010,11 @@ async function openChangeDiffInSplit(
             v-if="agents.activeSession?.state === 'auth-required'"
             class="banner warn-banner"
           >
-            Provider authentication required. Sign in with the official CLI (`agy`) and start a new session.
+            {{
+              isHttpChatProvider(agents.activeSession.provider)
+                ? 'Provider authentication failed. Check your API key in Settings -> AI Providers and start a new session.'
+                : 'Provider authentication required. Sign in with the official CLI and start a new session.'
+            }}
           </div>
 
           <div v-if="agents.error" class="banner danger-banner">

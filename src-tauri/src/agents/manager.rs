@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::agents::acp::AcpClient;
 use crate::agents::claude_cli::ClaudeCliClient;
 use crate::agents::codex_app_server::CodexAppServerClient;
+use crate::agents::http_provider::HttpProviderClient;
 use crate::agents::prompt_input::{
     validate_prompt_attachments, validate_prompt_text, PromptAttachment,
 };
@@ -100,6 +101,7 @@ enum SessionBackend {
     Acp(Arc<AcpClient>),
     ClaudeCli(Arc<ClaudeCliClient>),
     Codex(Arc<CodexAppServerClient>),
+    Http(Arc<HttpProviderClient>),
 }
 
 impl SessionBackend {
@@ -108,6 +110,7 @@ impl SessionBackend {
             Self::Acp(c) => (c.events(), c.stderr_snapshot().0),
             Self::ClaudeCli(c) => (c.events(), c.stderr_snapshot().0),
             Self::Codex(c) => (c.events(), c.stderr_snapshot()),
+            Self::Http(c) => (c.events(), c.stderr_snapshot()),
         }
     }
 
@@ -116,6 +119,7 @@ impl SessionBackend {
             Self::Acp(c) => c.push_local_event(method, payload),
             Self::ClaudeCli(c) => c.push_local_event(method, payload),
             Self::Codex(c) => c.push_local_event(method, payload),
+            Self::Http(c) => c.push_local_event(method, payload),
         }
     }
 
@@ -124,6 +128,7 @@ impl SessionBackend {
             Self::Acp(c) => c.shutdown(),
             Self::ClaudeCli(c) => c.shutdown(),
             Self::Codex(c) => c.shutdown(),
+            Self::Http(c) => c.shutdown(),
         }
     }
 }
@@ -397,11 +402,83 @@ impl AgentManager {
                     on_state,
                 )
             }
-            _ => Err(AppError::AgentError(format!(
-                "Prompt session is not supported for {:?}",
-                provider
-            ))),
+            Provider::Local
+            | Provider::OpenRouter
+            | Provider::OpenAiApi
+            | Provider::AnthropicApi => {
+                self.start_http_session_inner(provider, cwd, restore, on_state)
+            }
         }
+    }
+
+    fn start_http_session_inner<FState>(
+        &self,
+        provider: Provider,
+        cwd: &Path,
+        restore: Option<RestoreSpec>,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
+        let (session_id, restore) = match restore {
+            Some(spec) => (spec.session_id.clone(), Some(spec)),
+            None => (Uuid::new_v4().to_string(), None),
+        };
+        let billing_mode = if provider == Provider::Local {
+            BillingMode::Local
+        } else {
+            BillingMode::ApiMetered
+        };
+        let client = HttpProviderClient::new(provider)?;
+        let remote_id = match restore {
+            Some(spec) => {
+                client.seed_events(spec.events);
+                spec.remote_session_id
+            }
+            None => Uuid::new_v4().to_string(),
+        };
+        client.refresh_models()?;
+
+        let agent_name = match provider {
+            Provider::Local => "Ollama",
+            Provider::OpenRouter => "OpenRouter",
+            Provider::OpenAiApi => "OpenAI API",
+            Provider::AnthropicApi => "Anthropic API",
+            _ => "HTTP Provider",
+        }
+        .to_string();
+        let auth_method = if provider == Provider::Local {
+            "local-http"
+        } else {
+            "api-key"
+        }
+        .to_string();
+
+        let session = Arc::new(ManagedAcpSession {
+            id: session_id.clone(),
+            provider,
+            billing_mode,
+            workdir: cwd.to_string_lossy().to_string(),
+            inner: Mutex::new(ManagedSessionInner {
+                backend: Some(SessionBackend::Http(Arc::new(client))),
+                approval_mode: ApprovalMode::Ask,
+                always_allowed_tools: HashSet::new(),
+                state: SessionState::Ready,
+                remote_session_id: Some(remote_id),
+                auth_methods: vec![auth_method],
+                agent_name: Some(agent_name),
+                agent_version: None,
+                last_error: None,
+                pending_permissions: Vec::new(),
+            }),
+        });
+        let summary = session.summary();
+        if let Ok(mut map) = self.sessions.lock() {
+            map.insert(session_id, session);
+        }
+        on_state(summary.clone());
+        Ok(summary)
     }
 
     fn start_claude_cli_session_with_env<FState>(
@@ -794,8 +871,12 @@ impl AgentManager {
             };
             (backend, remote_id)
         };
-        if let SessionBackend::Acp(client) = backend {
-            client.set_model(&remote_id, model_id, ACP_INIT_TIMEOUT)?;
+        match backend {
+            SessionBackend::Acp(client) => {
+                client.set_model(&remote_id, model_id, ACP_INIT_TIMEOUT)?;
+            }
+            SessionBackend::Http(client) => client.set_model(model_id)?,
+            _ => {}
         }
         Ok(())
     }
@@ -884,6 +965,9 @@ impl AgentManager {
                 approval_mode,
                 ACP_PROMPT_TIMEOUT,
             ),
+            SessionBackend::Http(client) => {
+                client.prompt(text, attachments, model, ACP_PROMPT_TIMEOUT)
+            }
         };
         let mut inner = session
             .inner
@@ -957,6 +1041,7 @@ impl AgentManager {
             }
             SessionBackend::ClaudeCli(client) => client.cancel(),
             SessionBackend::Codex(client) => client.cancel(),
+            SessionBackend::Http(client) => client.cancel(),
         }
         Ok(session.summary())
     }
@@ -1027,6 +1112,8 @@ impl AgentManager {
             SessionBackend::Acp(c) => c.events(),
             SessionBackend::Codex(c) if !c.has_started_turn() => return Ok(None),
             SessionBackend::Codex(c) => c.events(),
+            SessionBackend::Http(c) if !c.has_started_turn() => return Ok(None),
+            SessionBackend::Http(c) => c.events(),
         };
         Ok(Some(SessionSnapshot {
             provider: session.provider,

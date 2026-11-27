@@ -356,7 +356,14 @@ export interface GitHubApiResult<T> {
   notModified: boolean;
 }
 
-export type AgentProviderId = 'codex' | 'claude-terminal' | 'antigravity' | 'local';
+export type AgentProviderId =
+  | 'codex'
+  | 'claude-terminal'
+  | 'antigravity'
+  | 'local'
+  | 'openrouter'
+  | 'openai-api'
+  | 'anthropic-api';
 export type AgentBillingMode = 'subscription' | 'api-metered' | 'local' | 'unknown';
 export type AgentSessionState =
   | 'starting'
@@ -380,6 +387,24 @@ export interface ProviderDescriptor {
   binaryPath: string | null;
   disabledReason: string | null;
   complianceNote: string;
+}
+
+export interface ProviderKeyStatus {
+  provider: AgentProviderId;
+  configured: boolean;
+  source: 'keychain' | 'env' | 'none';
+  envVar: string;
+}
+
+export interface HttpModelInfo {
+  id: string;
+  name: string;
+}
+
+export interface OllamaConfigStatus {
+  endpoint: string;
+  reachable: boolean;
+  models: HttpModelInfo[];
 }
 
 export interface PendingPermissionItem {

@@ -46,11 +46,13 @@ import type {
   LspDiagnostic,
   LspServerStatus,
   LspSessionInfo,
+  OllamaConfigStatus,
   PendingPermissionItem,
   PermissionDecision,
   PersistedTab,
   ProposedFixPlan,
   ProviderDescriptor,
+  ProviderKeyStatus,
   PtyDataPayload,
   PtyExitPayload,
   RemoteReconnectCheck,
@@ -489,6 +491,31 @@ export async function ptySpawnProvider(
 
 export async function agentListProviders(): Promise<ProviderDescriptor[]> {
   return invoke<ProviderDescriptor[]>('agent_list_providers');
+}
+
+export async function agentGetProviderKeyStatus(): Promise<ProviderKeyStatus[]> {
+  return invoke<ProviderKeyStatus[]>('agent_get_provider_key_status');
+}
+
+export async function agentSetProviderApiKey(
+  provider: AgentProviderId,
+  apiKey: string,
+): Promise<ProviderKeyStatus> {
+  return invoke<ProviderKeyStatus>('agent_set_provider_api_key', { provider, apiKey });
+}
+
+export async function agentDeleteProviderApiKey(
+  provider: AgentProviderId,
+): Promise<ProviderKeyStatus> {
+  return invoke<ProviderKeyStatus>('agent_delete_provider_api_key', { provider });
+}
+
+export async function agentGetOllamaConfig(): Promise<OllamaConfigStatus> {
+  return invoke<OllamaConfigStatus>('agent_get_ollama_config');
+}
+
+export async function agentSetOllamaEndpoint(endpoint: string): Promise<OllamaConfigStatus> {
+  return invoke<OllamaConfigStatus>('agent_set_ollama_endpoint', { endpoint });
 }
 
 export async function agentListProfiles(

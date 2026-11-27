@@ -1,8 +1,13 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::agents::http_provider::probe_ollama_models;
 use crate::agents::protocol::{BillingMode, Provider};
+use crate::agents::secrets::{
+    load_ollama_config, resolve_api_key, OsKeyringSecretStore, SecretStore,
+};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -51,14 +56,34 @@ pub fn resolve_provider_binary(provider: Provider) -> Option<PathBuf> {
             &[],
             true,
         ),
-        Provider::Local => None,
+        Provider::Local | Provider::OpenRouter | Provider::OpenAiApi | Provider::AnthropicApi => {
+            None
+        }
     }
 }
 
 pub fn list_provider_descriptors() -> Vec<ProviderDescriptor> {
+    let store = OsKeyringSecretStore;
+    let ollama_cfg = load_ollama_config();
+    let ollama_reachable =
+        probe_ollama_models(&ollama_cfg.endpoint, Duration::from_millis(400)).is_ok();
+    list_provider_descriptors_with(&store, &ollama_cfg.endpoint, ollama_reachable)
+}
+
+pub fn list_provider_descriptors_with(
+    store: &dyn SecretStore,
+    ollama_endpoint: &str,
+    ollama_reachable: bool,
+) -> Vec<ProviderDescriptor> {
     let agy_path = resolve_provider_binary(Provider::Antigravity);
     let claude_path = resolve_provider_binary(Provider::ClaudeTerminal);
     let codex_path = resolve_provider_binary(Provider::Codex);
+
+    let openrouter_key = resolve_api_key(store, Provider::OpenRouter).ok().flatten();
+    let openai_key = resolve_api_key(store, Provider::OpenAiApi).ok().flatten();
+    let anthropic_key = resolve_api_key(store, Provider::AnthropicApi)
+        .ok()
+        .flatten();
 
     vec![
         ProviderDescriptor {
@@ -114,14 +139,73 @@ pub fn list_provider_descriptors() -> Vec<ProviderDescriptor> {
         },
         ProviderDescriptor {
             provider: Provider::Local,
-            display_name: "Local / Ollama".to_string(),
-            transport: "disabled".to_string(),
+            display_name: "Ollama (Local)".to_string(),
+            transport: "ollama-http".to_string(),
             billing_mode: BillingMode::Local,
-            installed: false,
-            enabled: false,
-            binary_path: None,
-            disabled_reason: Some("Deferred in Phase 4; explicitly disabled".to_string()),
-            compliance_note: "Local model endpoint integration deferred to a later phase.".to_string(),
+            installed: ollama_reachable,
+            enabled: ollama_reachable,
+            binary_path: Some(ollama_endpoint.to_string()),
+            disabled_reason: if ollama_reachable {
+                None
+            } else {
+                Some(format!(
+                    "Ollama daemon not reachable at {ollama_endpoint}; start `ollama serve` or configure in Settings"
+                ))
+            },
+            compliance_note:
+                "Local loopback HTTP endpoint only (no cloud telemetry, no vendor account)."
+                    .to_string(),
+        },
+        ProviderDescriptor {
+            provider: Provider::OpenRouter,
+            display_name: "OpenRouter (API)".to_string(),
+            transport: "http-api".to_string(),
+            billing_mode: BillingMode::ApiMetered,
+            installed: openrouter_key.is_some(),
+            enabled: openrouter_key.is_some(),
+            binary_path: openrouter_key.as_ref().map(|(_, src)| format!("key:{src}")),
+            disabled_reason: if openrouter_key.is_some() {
+                None
+            } else {
+                Some("Configure an API key in Settings -> AI Providers or set OPENROUTER_API_KEY".to_string())
+            },
+            compliance_note:
+                "Opt-in metered API billing using your own key in OS Keychain or OPENROUTER_API_KEY; never used as automatic fallback."
+                    .to_string(),
+        },
+        ProviderDescriptor {
+            provider: Provider::OpenAiApi,
+            display_name: "OpenAI (API)".to_string(),
+            transport: "http-api".to_string(),
+            billing_mode: BillingMode::ApiMetered,
+            installed: openai_key.is_some(),
+            enabled: openai_key.is_some(),
+            binary_path: openai_key.as_ref().map(|(_, src)| format!("key:{src}")),
+            disabled_reason: if openai_key.is_some() {
+                None
+            } else {
+                Some("Configure an API key in Settings -> AI Providers or set OPENAI_API_KEY".to_string())
+            },
+            compliance_note:
+                "Opt-in metered API billing using your own key in OS Keychain or OPENAI_API_KEY; never used as automatic fallback for Codex."
+                    .to_string(),
+        },
+        ProviderDescriptor {
+            provider: Provider::AnthropicApi,
+            display_name: "Anthropic (API)".to_string(),
+            transport: "http-api".to_string(),
+            billing_mode: BillingMode::ApiMetered,
+            installed: anthropic_key.is_some(),
+            enabled: anthropic_key.is_some(),
+            binary_path: anthropic_key.as_ref().map(|(_, src)| format!("key:{src}")),
+            disabled_reason: if anthropic_key.is_some() {
+                None
+            } else {
+                Some("Configure an API key in Settings -> AI Providers or set ANTHROPIC_API_KEY".to_string())
+            },
+            compliance_note:
+                "Opt-in metered API billing using your own key in OS Keychain or ANTHROPIC_API_KEY; never used as automatic fallback for Claude."
+                    .to_string(),
         },
     ]
 }
@@ -129,25 +213,46 @@ pub fn list_provider_descriptors() -> Vec<ProviderDescriptor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::secrets::InMemorySecretStore;
 
     #[test]
-    fn descriptors_cover_all_providers_and_disable_local() {
-        let list = list_provider_descriptors();
-        assert_eq!(list.len(), 4);
+    fn descriptors_cover_all_providers_and_enable_configured_http_and_local() {
+        let store = InMemorySecretStore::default();
+        store
+            .set("openrouter", "or-test-key-123456")
+            .expect("set key");
+
+        let list = list_provider_descriptors_with(&store, "http://127.0.0.1:11434", true);
+        assert_eq!(list.len(), 7);
 
         let local = list
             .iter()
             .find(|p| p.provider == Provider::Local)
             .expect("local");
-        assert!(!local.enabled);
-        assert!(!local.installed);
-        assert!(local.disabled_reason.is_some());
+        assert!(local.enabled);
+        assert!(local.installed);
+        assert_eq!(local.transport, "ollama-http");
+        assert_eq!(local.billing_mode, BillingMode::Local);
 
-        for item in &list {
-            if !item.installed {
-                assert!(!item.enabled);
-                assert!(item.disabled_reason.is_some());
-            }
-        }
+        let openrouter = list
+            .iter()
+            .find(|p| p.provider == Provider::OpenRouter)
+            .expect("openrouter");
+        assert!(openrouter.enabled);
+        assert_eq!(openrouter.transport, "http-api");
+        assert_eq!(openrouter.billing_mode, BillingMode::ApiMetered);
+        assert_eq!(openrouter.binary_path.as_deref(), Some("key:keychain"));
+
+        let offline = list_provider_descriptors_with(
+            &InMemorySecretStore::default(),
+            "http://127.0.0.1:11434",
+            false,
+        );
+        let offline_local = offline
+            .iter()
+            .find(|p| p.provider == Provider::Local)
+            .expect("local");
+        assert!(!offline_local.enabled);
+        assert!(offline_local.disabled_reason.is_some());
     }
 }

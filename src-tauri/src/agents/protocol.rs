@@ -2,13 +2,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::redaction::redact_secrets;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Provider {
     Codex,
     ClaudeTerminal,
     Antigravity,
     Local,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    #[serde(rename = "openai-api")]
+    OpenAiApi,
+    #[serde(rename = "anthropic-api")]
+    AnthropicApi,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { DEFAULT_STREAM_BATCH_MS, StreamBatcher } from '../utils/streamBatcher';
 import { isBusyState } from '../utils/sessionStatus';
+import { isHttpChatProvider } from '../features/agents/providerInstall';
 import {
   agentBuildDiagnosticPrompt,
   agentCloseSession,
@@ -191,6 +192,8 @@ export const useAgentsStore = defineStore('agents', () => {
   /** Codex model id ('default' = Codex's own default) and reasoning effort. */
   const codexModel = ref<string>('default');
   const codexEffort = ref<string>('default');
+  /** Selected model id per HTTP/Ollama provider. */
+  const httpModelsByProvider = ref<Partial<Record<AgentProviderId, string>>>({});
   const preferredProvider = ref<AgentProviderId>('claude-terminal');
   const approvalMode = ref<AgentApprovalMode>('ask');
   const profilesByProvider = ref<Partial<Record<AgentProviderId, AgentAccountProfile[]>>>({});
@@ -480,6 +483,15 @@ export const useAgentsStore = defineStore('agents', () => {
           await agentSetModel(summary.id, antigravityModel.value);
         } catch {
           // Non-fatal if provider rejects model preset
+        }
+      } else if (isHttpChatProvider(provider)) {
+        const picked = httpModelsByProvider.value[provider];
+        if (picked && picked !== 'default') {
+          try {
+            await agentSetModel(summary.id, picked);
+          } catch {
+            // Non-fatal if provider rejects model preset
+          }
         }
       }
       sessionProfiles.set(summary.id, profileId !== 'default' ? profileId : null);
@@ -777,9 +789,16 @@ export const useAgentsStore = defineStore('agents', () => {
 
         try {
           clearError();
-          const isCodex = sessions.value.find((s) => s.id === sid)?.provider === 'codex';
-          const pickedModel = isCodex ? codexModel.value : claudeModel.value;
-          const pickedEffort = isCodex ? codexEffort.value : claudeEffort.value;
+          const sessProvider = sessions.value.find((s) => s.id === sid)?.provider;
+          const pickedModel =
+            sessProvider === 'codex'
+              ? codexModel.value
+              : sessProvider === 'claude-terminal'
+                ? claudeModel.value
+                : sessProvider && isHttpChatProvider(sessProvider)
+                  ? (httpModelsByProvider.value[sessProvider] ?? 'default')
+                  : 'default';
+          const pickedEffort = sessProvider === 'codex' ? codexEffort.value : claudeEffort.value;
           const res = await agentSendPrompt(
             sid,
             nextText,
@@ -1074,6 +1093,7 @@ export const useAgentsStore = defineStore('agents', () => {
     codexModel,
     codexEffort,
     antigravityModel,
+    httpModelsByProvider,
     preferredProvider,
     selectChatProvider,
     approvalMode,
