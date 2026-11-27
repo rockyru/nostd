@@ -4,6 +4,7 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import { DEFAULT_STREAM_BATCH_MS, StreamBatcher } from '../utils/streamBatcher';
 import { isBusyState } from '../utils/sessionStatus';
 import { isHttpChatProvider } from '../features/agents/providerInstall';
+import { useWorkspaceStore } from './workspace';
 import {
   agentBuildDiagnosticPrompt,
   agentCloseSession,
@@ -180,6 +181,8 @@ export const useAgentsStore = defineStore('agents', () => {
   const splitEditor = ref(false);
   const loading = ref(false);
   const error = ref<string | null>(null);
+  /** Non-error note about the last session start (e.g. worktree skipped). */
+  const notice = ref<string | null>(null);
   const attachments = ref<DiagnosticAttachment[]>([]);
   const lastFixPlan = ref<ProposedFixPlan | null>(null);
   const userPrompts = ref<ChatUserPrompt[]>([]);
@@ -490,12 +493,25 @@ export const useAgentsStore = defineStore('agents', () => {
         options.profileId !== undefined
           ? (options.profileId ?? 'default')
           : getActiveProfileId(provider);
+      const targetRepoId = options.workdir
+        ? null
+        : options.repoId !== undefined
+          ? options.repoId
+          : newSessionRepoId.value;
+      let isolate = options.workdir ? false : (options.isolate ?? isolateNewSessions.value);
+      notice.value = null;
+      if (isolate && !useWorkspaceStore().repoIsGit(targetRepoId)) {
+        // A worktree needs Git; run directly in the folder instead of failing.
+        isolate = false;
+        notice.value =
+          "This folder isn't a Git repository, so the session runs directly in it (no isolated worktree, review or commit).";
+      }
       let summary = await agentStartAcpSession(
         provider,
         profileId !== 'default' ? profileId : null,
-        options.workdir ? false : (options.isolate ?? isolateNewSessions.value),
+        isolate,
         options.workdir ?? null,
-        options.workdir ? null : options.repoId !== undefined ? options.repoId : newSessionRepoId.value,
+        targetRepoId,
       );
       if (approvalMode.value === 'auto' && !options.forceAsk) {
         try {
@@ -1177,6 +1193,7 @@ export const useAgentsStore = defineStore('agents', () => {
     splitEditor,
     loading,
     error,
+    notice,
     attachments,
     lastFixPlan,
     userPrompts,

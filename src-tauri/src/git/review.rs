@@ -6,7 +6,9 @@ use std::process::Command;
 
 use serde::Serialize;
 
-use super::{git_bin, is_inside_work_tree, read_worktree_text, run_git, validate_branch_name};
+use super::{
+    git_bin, is_inside_work_tree, read_worktree_text, run_git, validate_branch_name, NOT_A_GIT_REPO,
+};
 use crate::error::AppError;
 use crate::workspace::normalize_relative;
 
@@ -95,9 +97,7 @@ pub fn git_review_diff(
     base_ref: Option<&str>,
 ) -> Result<ReviewDiff, AppError> {
     if !is_inside_work_tree(root)? {
-        return Err(AppError::GitError(
-            "Current workspace is not a git repository".into(),
-        ));
+        return Err(AppError::GitError(NOT_A_GIT_REPO.into()));
     }
     let canonical_root = fs::canonicalize(root)?;
     let specs = exclude_pathspecs(excludes);

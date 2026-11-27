@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { useAgentsStore } from '../stores/agents';
+import { useWorkspaceStore } from '../stores/workspace';
 import * as ipcClient from '../ipc/client';
+import type { GitStatusSummary } from '../ipc/types';
 
 vi.mock('../ipc/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ipc/client')>();
@@ -117,6 +119,44 @@ describe('agents store', () => {
     store.setNewSessionRepoId(null);
     await store.startAcpSession('antigravity');
     expect(vi.mocked(ipcClient.agentStartAcpSession).mock.calls.at(-1)?.[4]).toBeNull();
+  });
+
+  it('skips the isolated worktree with a notice when the target folder is not a Git repository', async () => {
+    const store = useAgentsStore();
+    const workspace = useWorkspaceStore();
+    vi.mocked(ipcClient.agentStartAcpSession).mockResolvedValue({
+      id: 'sess-g',
+      provider: 'antigravity',
+      billingMode: 'subscription',
+      state: 'ready',
+      remoteSessionId: 'remote-g',
+      authMethods: [],
+      agentName: null,
+      agentVersion: null,
+      lastError: null,
+    });
+    store.setIsolateNewSessions(true);
+
+    // Focused folder is not a Git repository: run in place, explain why.
+    workspace.gitSummary = { isRepo: false } as GitStatusSummary;
+    await store.startAcpSession('antigravity');
+    expect(vi.mocked(ipcClient.agentStartAcpSession).mock.calls.at(-1)?.[2]).toBe(false);
+    expect(store.notice).toContain("isn't a Git repository");
+
+    // A Git repository chosen in "Run in" still gets its worktree.
+    workspace.repoStatuses = { 'w-api': { isRepo: true } as GitStatusSummary };
+    store.setNewSessionRepoId('w-api');
+    await store.startAcpSession('antigravity');
+    expect(vi.mocked(ipcClient.agentStartAcpSession).mock.calls.at(-1)?.[2]).toBe(true);
+    expect(store.notice).toBeNull();
+
+    // Unknown status (not loaded yet) never blocks isolation.
+    store.setNewSessionRepoId('w-unknown');
+    await store.startAcpSession('antigravity');
+    expect(vi.mocked(ipcClient.agentStartAcpSession).mock.calls.at(-1)?.[2]).toBe(true);
+
+    // The toggle is persisted; restore the default for later tests.
+    store.setIsolateNewSessions(false);
   });
 
   it('starts ACP session, tracks pending approvals, and delivers explicit allow/deny', async () => {
