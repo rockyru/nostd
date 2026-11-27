@@ -835,6 +835,18 @@ export async function agentReviewCommit(params: {
   return invoke('agent_review_commit', params);
 }
 
+/** Pushes an approved commit and opens a PR; only from the user's click. */
+export async function agentReviewPublish(params: {
+  sourceSessionId: string | null;
+  approvedSha: string;
+  base: string;
+  title: string;
+  body: string;
+  draft: boolean;
+}): Promise<import('./types').ReviewPublishResult> {
+  return invoke('agent_review_publish', params);
+}
+
 export async function agentParseReview(agentOutput: string): Promise<ReviewReport> {
   return invoke<ReviewReport>('agent_parse_review', { agentOutput });
 }

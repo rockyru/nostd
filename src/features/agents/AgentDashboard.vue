@@ -17,7 +17,7 @@ import type {
   AgentSessionEnvironment,
   PromptAttachment,
 } from '../../ipc/types';
-import { agentSessionEnvironment } from '../../ipc/client';
+import { agentSessionEnvironment, openGithubUrl } from '../../ipc/client';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
@@ -37,6 +37,7 @@ import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
 import AgentOrchestrationView from './AgentOrchestrationView.vue';
 import CodeReviewPanel from './CodeReviewPanel.vue';
 import { useReviewStore } from '../../stores/review';
+import { useGitHubStore } from '../../stores/github';
 import {
   formatSeveritySummary,
   BILLING_NOTES,
@@ -124,6 +125,7 @@ interface ChatTimelineItem {
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 const review = useReviewStore();
+const github = useGitHubStore();
 
 /** Emitted by the backend when a restored agent could not reopen its context. */
 const CONTEXT_RESET_METHOD = 'nostd/context-reset';
@@ -2087,6 +2089,10 @@ async function onStartReview(scope: ReviewDiffScope, depth: ReviewDepth): Promis
   if (run) inspectorTab.value = 'review';
 }
 
+function onOpenReviewUrl(url: string): void {
+  openGithubUrl(url).catch(() => undefined);
+}
+
 function onOpenReviewFile(file: string, line: number | null): void {
   workspace.setWorkspaceMode('editor');
   void workspace.openFile(file, line ?? undefined);
@@ -3463,6 +3469,11 @@ const orchestrationRunning = computed(
             :approval-blocker="review.approvalBlocker(reviewRun)"
             :default-commit-message="review.defaultCommitMessage(reviewRun)"
             :committing="review.committing"
+            :default-pull-base="github.repoSummary?.defaultBranch ?? 'main'"
+            :default-pull-body="review.defaultPullBody(reviewRun)"
+            :publishing="review.publishing"
+            @publish="(o) => reviewRun && review.publishApproved(reviewRun.reviewSessionId, o)"
+            @open-url="onOpenReviewUrl"
             @approve="(msg) => reviewRun && review.approveAndCommit(reviewRun.reviewSessionId, msg)"
             @set-auto-fix="review.setAutoFix"
             @stop-loop="review.stopLoop"

@@ -4,6 +4,7 @@ import {
   agentBuildReview,
   agentParseReview,
   agentReviewCommit,
+  agentReviewPublish,
   formatIpcError,
   projectConfigLoad,
 } from '../ipc/client';
@@ -20,6 +21,7 @@ import {
   MAX_AUTO_FIX_ROUNDS,
   atOrAboveSeverity,
   buildApprovalCommitMessage,
+  buildApprovalPullBody,
   buildFixPrompt,
   clampAutoFixRounds,
   isAutoFixEligible,
@@ -78,6 +80,8 @@ export interface ReviewApproval {
   sha: string;
   branch: string | null;
   message: string;
+  /** Set once the user pushed and opened a pull request. */
+  pullUrl?: string | null;
 }
 
 const RUNS_KEY = 'nostd.review.runs';
@@ -145,6 +149,7 @@ export const useReviewStore = defineStore('review', () => {
   );
   const starting = ref(false);
   const committing = ref(false);
+  const publishing = ref(false);
   const error = ref<string | null>(null);
   const stoppedChains = ref<string[]>([]);
 
@@ -542,6 +547,35 @@ export const useReviewStore = defineStore('review', () => {
     }
   }
 
+  function defaultPullBody(run: ReviewRun | null): string {
+    return run ? buildApprovalPullBody(chainRuns(run.chainId)) : '';
+  }
+
+  /** Pushes the approved commit (never forced) and opens a PR; user click only. */
+  async function publishApproved(
+    reviewSessionId: string,
+    opts: { base: string; title: string; body: string; draft: boolean },
+  ): Promise<boolean> {
+    const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
+    if (!run?.approval || run.approval.pullUrl || publishing.value) return false;
+    publishing.value = true;
+    error.value = null;
+    try {
+      const res = await agentReviewPublish({
+        sourceSessionId: agents.sessions.some((s) => s.id === run.sourceSessionId) ? run.sourceSessionId : null,
+        approvedSha: run.approval.sha,
+        ...opts,
+      });
+      patch(reviewSessionId, { approval: { ...run.approval, pullUrl: res.url || `opened from ${res.branch}` } });
+      return true;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return false;
+    } finally {
+      publishing.value = false;
+    }
+  }
+
   function stopLoop(chainId: string): void {
     if (!stoppedChains.value.includes(chainId)) stoppedChains.value = [...stoppedChains.value, chainId];
     runs.value = runs.value.map((r) =>
@@ -588,6 +622,7 @@ export const useReviewStore = defineStore('review', () => {
     runs,
     starting,
     committing,
+    publishing,
     error,
     runningCount,
     autoFixApi,
@@ -611,6 +646,8 @@ export const useReviewStore = defineStore('review', () => {
     approvalBlocker,
     defaultCommitMessage,
     approveAndCommit,
+    defaultPullBody,
+    publishApproved,
     dismiss,
     fixFindings,
     clearError,

@@ -259,3 +259,30 @@ export function pullQualityGate(
         : 'none';
   return { state, checks };
 }
+
+interface PullBodyRunLike extends ApprovalRunLike {
+  report: { findings: readonly ReviewFinding[]; summary?: string } | null;
+}
+
+/** Pull request description for an approved review chain (rounds oldest first). */
+export function buildApprovalPullBody(chain: readonly PullBodyRunLike[]): string {
+  const last = chain[chain.length - 1];
+  if (!last) return '';
+  const out: string[] = [];
+  if (last.report?.summary) out.push(last.report.summary.trim(), '');
+  out.push(
+    '## Review',
+    `- ${REVIEW_DEPTH_LABELS[last.depth].label} AI review, ${last.round} round${last.round === 1 ? '' : 's'}; approved by a person in nostd.`,
+  );
+  const fixed = chain.slice(0, -1).flatMap((r) => (r.report?.findings ?? []).filter((f) => !r.dismissedIds.includes(f.id)));
+  if (fixed.length) {
+    out.push('', '### Addressed in earlier rounds');
+    for (const f of fixed.slice(0, 20)) out.push(`- [${f.severity}] ${f.title}`);
+  }
+  const dismissed = (last.report?.findings ?? []).filter((f) => last.dismissedIds.includes(f.id));
+  if (dismissed.length) {
+    out.push('', '### Dismissed by the approver');
+    for (const f of dismissed.slice(0, 20)) out.push(`- [${f.severity}] ${f.title}`);
+  }
+  return out.join('\n');
+}

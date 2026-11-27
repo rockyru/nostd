@@ -447,6 +447,12 @@ export async function installTauriMock(
               isDetached: false,
               isDirty: false,
             };
+          case 'agent_review_publish':
+            {
+              const w = window as unknown as { __nostdPublished?: unknown[] };
+              (w.__nostdPublished ??= []).push(args);
+            }
+            return { branch: 'feat/e2e-demo', url: 'https://github.com/rockyru/nostd/pull/99' };
           case 'agent_review_commit':
             return { sha: 'c0ffee'.padEnd(40, '0'), branch: 'feat/e2e-demo' };
           case 'agent_parse_review': {

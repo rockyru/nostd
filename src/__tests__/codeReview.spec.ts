@@ -158,3 +158,28 @@ describe('pullQualityGate', () => {
     expect(pullQualityGate(done([]), null).state).toBe('none');
   });
 });
+
+describe('buildApprovalPullBody', () => {
+  it('lists the summary, rounds, addressed and dismissed findings', async () => {
+    const { buildApprovalPullBody } = await import('../utils/codeReview');
+    const f = (id: string, severity = 'high') => ({ id, severity, category: 'quality', title: `T-${id}`, file: null, line: null, detail: '', suggestion: null }) as never;
+    const body = buildApprovalPullBody([
+      { sourceTitle: 'x', depth: 'deep', round: 1, dismissedIds: ['b'], report: { findings: [f('a'), f('b')] } },
+      { sourceTitle: 'x', depth: 'deep', round: 2, dismissedIds: ['c'], report: { summary: 'Looks good.', findings: [f('c', 'low')] } },
+    ]);
+    expect(body).toBe(
+      [
+        'Looks good.',
+        '',
+        '## Review',
+        '- Deep AI review, 2 rounds; approved by a person in nostd.',
+        '',
+        '### Addressed in earlier rounds',
+        '- [high] T-a',
+        '',
+        '### Dismissed by the approver',
+        '- [low] T-c',
+      ].join('\n'),
+    );
+  });
+});

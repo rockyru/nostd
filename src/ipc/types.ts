@@ -843,6 +843,11 @@ export interface ReviewRequest {
   treeId: string | null;
 }
 
+export interface ReviewPublishResult {
+  branch: string;
+  url: string;
+}
+
 export interface ReviewCommitResult {
   sha: string;
   branch: string | null;

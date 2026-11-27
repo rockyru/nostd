@@ -36,6 +36,9 @@ const props = defineProps<{
   approvalBlocker: string | null;
   defaultCommitMessage: string;
   committing: boolean;
+  defaultPullBase: string;
+  defaultPullBody: string;
+  publishing: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -48,7 +51,23 @@ const emit = defineEmits<{
   stopLoop: [chainId: string];
   approve: [message: string];
   setReviewer: [choice: ReviewerChoice];
+  publish: [opts: { base: string; title: string; body: string; draft: boolean }];
+  openUrl: [url: string];
 }>();
+
+const pullBase = ref(props.defaultPullBase);
+const pullTitle = ref('');
+const pullBody = ref(props.defaultPullBody);
+const pullDraft = ref(false);
+watch(
+  () => [props.run?.reviewSessionId, props.run?.approval?.sha, props.defaultPullBase, props.defaultPullBody] as const,
+  () => {
+    pullBase.value = props.defaultPullBase;
+    pullBody.value = props.defaultPullBody;
+    pullTitle.value = (props.run?.approval?.message ?? '').split('\n')[0].slice(0, 256);
+  },
+  { immediate: true },
+);
 
 const reviewerModel = ref(props.reviewerChoice.model === 'default' ? '' : props.reviewerChoice.model);
 watch(
@@ -348,7 +367,47 @@ function start(): void {
             <template v-if="run.approval.branch"> on {{ run.approval.branch }}</template>
             · {{ new Date(run.approval.approvedAt).toLocaleString() }}
           </span>
-          <span class="rv-muted">Push and open a pull request from Ops or your terminal when ready.</span>
+          <template v-if="run.approval.pullUrl">
+            <button
+              v-if="run.approval.pullUrl.startsWith('https://')"
+              type="button"
+              class="rv-link"
+              @click="emit('openUrl', run.approval.pullUrl)"
+            >
+              Pull request opened: {{ run.approval.pullUrl }}
+            </button>
+            <span v-else class="rv-muted">Pull request {{ run.approval.pullUrl }}.</span>
+          </template>
+          <div v-else class="rv-publish" role="group" aria-label="Open pull request">
+            <label class="rv-field">
+              <span>Base branch</span>
+              <input v-model="pullBase" type="text" aria-label="Base branch" spellcheck="false" />
+            </label>
+            <label class="rv-field">
+              <span>Title</span>
+              <input v-model="pullTitle" type="text" aria-label="Pull request title" maxlength="256" />
+            </label>
+            <label class="rv-field">
+              <span>Description</span>
+              <textarea v-model="pullBody" rows="5" aria-label="Pull request description" />
+            </label>
+            <label class="rv-check">
+              <input v-model="pullDraft" type="checkbox" />
+              Open as draft
+            </label>
+            <p class="rv-muted">
+              Pushes {{ run.approval.branch ?? 'this branch' }} to origin (never forced) and opens a pull
+              request on GitHub with your GitHub CLI login.
+            </p>
+            <button
+              type="button"
+              class="rv-btn primary"
+              :disabled="publishing || !pullBase.trim() || !pullTitle.trim()"
+              @click="emit('publish', { base: pullBase.trim(), title: pullTitle.trim(), body: pullBody, draft: pullDraft })"
+            >
+              {{ publishing ? 'Pushing…' : 'Push & open PR' }}
+            </button>
+          </div>
         </div>
         <div v-else-if="run.pull" class="rv-muted">
           Pull request review: advisory only. Merge or comment on GitHub.
@@ -417,7 +476,14 @@ function start(): void {
 }
 
 .rv-approval.done {
-  gap: 4px;
+  gap: 6px;
+}
+
+.rv-publish {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .rv-approval-facts {
