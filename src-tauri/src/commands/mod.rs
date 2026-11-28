@@ -246,10 +246,8 @@ pub fn workspace_group_delete(
     group_id: String,
 ) -> Result<(), AppError> {
     state.storage.delete_workspace_group(&group_id)?;
-    // Its context index rows go too (SC-07); status/startup prune as backup.
-    if let Err(e) = context.remove_workspace(&group_id) {
-        eprintln!("context index cleanup failed: {}", e.code());
-    }
+    // Its context index rows go too (SC-07), off the UI thread.
+    context::cleanup_in_background(&context, group_id, None);
     Ok(())
 }
 
@@ -288,10 +286,8 @@ pub fn workspace_group_remove_repo(
     let group = state
         .storage
         .remove_repo_from_workspace_group(&group_id, &workspace_id)?;
-    // Its context index rows go too (SC-07); status/startup prune as backup.
-    if let Err(e) = context.remove_repo(&group_id, &workspace_id) {
-        eprintln!("context index cleanup failed: {}", e.code());
-    }
+    // Its context index rows go too (SC-07), off the UI thread.
+    context::cleanup_in_background(&context, group_id, Some(workspace_id));
     Ok(group)
 }
 

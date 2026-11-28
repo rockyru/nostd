@@ -81,6 +81,24 @@ describe('ContextIndexCard', () => {
     wrapper.unmount();
   });
 
+  it('releases the progress listener when unmounted before listen resolves', async () => {
+    vi.mocked(ipcClient.contextIndexStatus).mockResolvedValue({
+      workspaceId: 'g1',
+      repos: [],
+      storageWarning: null,
+    });
+    const unlisten = vi.fn();
+    let resolveListen: (fn: () => void) => void = () => undefined;
+    vi.mocked(ipcClient.onContextIndexProgress).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveListen = resolve)),
+    );
+    const wrapper = mount(ContextIndexCard);
+    wrapper.unmount();
+    resolveListen(unlisten);
+    await flushPromises();
+    expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+
   it('shows progress with a cancel control, and rebuild/clear when ready', async () => {
     vi.mocked(ipcClient.contextIndexStatus).mockResolvedValueOnce({
       workspaceId: 'g1',

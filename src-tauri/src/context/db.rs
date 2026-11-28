@@ -132,7 +132,18 @@ impl ContextDb {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
-        Self::init(conn)
+        let db = Self::init(conn)?;
+        #[cfg(unix)]
+        {
+            // WAL and shared-memory files hold the same data.
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["-wal", "-shm"] {
+                let mut side = path.as_os_str().to_owned();
+                side.push(suffix);
+                let _ = std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+        Ok(db)
     }
 
     pub fn open_in_memory() -> Result<Self, AppError> {
@@ -372,6 +383,27 @@ impl ContextDb {
         )
         .optional()
         .map_err(db_err)
+    }
+
+    /// Indexed paths strictly under the directory `dir` (bounded).
+    pub fn files_under(&self, root_id: i64, dir: &str) -> Result<Vec<String>, AppError> {
+        let lower = format!("{dir}/");
+        // '0' is the byte after '/', so this is the `dir/` prefix range.
+        let upper = format!("{dir}0");
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT relative_path FROM context_files WHERE root_id = ?1
+                 AND relative_path >= ?2 AND relative_path < ?3
+                 ORDER BY relative_path LIMIT 100000",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![root_id, lower, upper], |r| r.get(0))
+            .map_err(db_err)?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
     }
 
     /// Applies one batch in a single transaction: readers see either the

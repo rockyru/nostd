@@ -32,8 +32,12 @@ const DENIED_NAMES: &[&str] = &[
     "_netrc",
     // Denied outright rather than sniffed for tokens: the safe default.
     ".npmrc",
+    ".yarnrc",
     ".yarnrc.yml",
     ".pypirc",
+    ".pgpass",
+    ".vault-token",
+    ".dev.vars",
     ".git-credentials",
     ".htpasswd",
     "auth.json",
@@ -52,6 +56,21 @@ const DENIED_SUFFIXES: &[&str] = &[
     ".keystore",
     ".keychain",
     ".keychain-db",
+    ".tfvars",
+    ".ppk",
+    ".kdbx",
+    ".gpg",
+    ".asc",
+];
+
+/// Substrings of the file name (`*.tfstate*` covers backups like `.tfstate.backup`).
+const DENIED_NAME_PARTS: &[&str] = &[".tfstate"];
+
+/// Credential files identified by their directory as well as their name.
+const DENIED_PATH_SUFFIXES: &[&str] = &[
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".config/gh/hosts.yml",
 ];
 
 /// Generated artifacts skipped by name.
@@ -89,7 +108,15 @@ pub fn is_denied(rel: &str) -> bool {
             return true;
         }
     }
+    let lower = parts.join("/");
+    if DENIED_PATH_SUFFIXES
+        .iter()
+        .any(|sfx| lower == *sfx || lower.ends_with(&format!("/{sfx}")))
+    {
+        return true;
+    }
     DENIED_NAMES.contains(&name.as_str())
+        || DENIED_NAME_PARTS.iter().any(|p| name.contains(p))
         || DENIED_PREFIXES.iter().any(|p| name.starts_with(p))
         || DENIED_SUFFIXES.iter().any(|s| name.ends_with(s))
 }
@@ -164,6 +191,24 @@ mod tests {
             "store.p12",
             "login.keychain-db",
             ".codex/auth.json",
+            "worker/.dev.vars",
+            ".cargo/credentials",
+            "home/.cargo/credentials.toml",
+            ".yarnrc",
+            "web/.yarnrc.yml",
+            ".pgpass",
+            ".vault-token",
+            "infra/terraform.tfstate",
+            "infra/terraform.tfstate.backup",
+            "infra/prod.tfvars",
+            "putty.ppk",
+            "vault.kdbx",
+            ".config/gh/hosts.yml",
+            "home/.config/gh/hosts.yml",
+            "backup.tar.gpg",
+            "signing-key.asc",
+            "release.jks",
+            "android/app.keystore",
             ".claude/.credentials.json",
             ".git/config",
             "sub/.git/HEAD",
@@ -191,6 +236,9 @@ mod tests {
             ".nostd/specs/SPEC-001-x/spec.md",
             "docs/keys.md",
             "monkey.rs",
+            "src/credentials.rs",
+            ".config/gh/config.yml",
+            "docs/terraform.md",
         ] {
             assert!(!is_denied(rel), "{rel} must be allowed");
         }

@@ -83,20 +83,26 @@ function clear(repo: ContextRepoIndexStatus): void {
   if (gid) void run(() => contextIndexClear(gid, repo.repoId));
 }
 
+let unmounted = false;
+
 onMounted(async () => {
   void refresh();
   try {
-    unlisten = await onContextIndexProgress((ev) => {
-      if (ev.workspaceId !== store.activeGroup?.id) return;
+    const fn = await onContextIndexProgress((ev) => {
+      if (unmounted || ev.workspaceId !== store.activeGroup?.id) return;
       repos.value = repos.value.map((r) => applyContextProgress(r, ev, lastSeq));
       if (isTerminalContextPhase(ev.phase)) void refresh();
     });
+    // Unmounted while `listen` was pending: release it right away.
+    if (unmounted) fn();
+    else unlisten = fn;
   } catch {
     // Without events the status still refreshes after each action.
   }
 });
 
 onUnmounted(() => {
+  unmounted = true;
   unlisten?.();
   unlisten = null;
 });

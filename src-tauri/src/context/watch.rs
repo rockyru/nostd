@@ -19,19 +19,89 @@ use crate::error::AppError;
 /// Raw events buffered between the OS callback and the debouncer.
 pub const WATCH_QUEUE_CAP: usize = 4_096;
 const DEBOUNCE: Duration = Duration::from_millis(400);
+/// A busy tree still flushes at least this often.
+const MAX_WAIT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
+
+/// Build and cache directories never worth an event.
+const IGNORED_EVENT_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "coverage",
+    "__pycache__",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".cache",
+    ".pnpm-store",
+    "vendor",
+    ".git",
+    ".DS_Store",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchBatch {
     Paths(Vec<String>),
-    /// Queue overflow, too many paths, or `.git/HEAD` moved (branch switch):
-    /// only a reconcile scan is reliable.
+    /// Queue overflow, too many paths, `.git/HEAD` moved (branch switch) or
+    /// a `.gitignore` changed: only a reconcile scan is reliable.
     Reconcile,
 }
 
 enum Msg {
     Path(String),
-    Head,
+    Reconcile,
+}
+
+/// Debounce state, separate from the thread so it can be tested.
+#[derive(Default)]
+struct Debouncer {
+    pending: BTreeSet<String>,
+    reconcile: bool,
+    first: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl Debouncer {
+    fn push(&mut self, msg: Msg, now: Instant) {
+        match msg {
+            // Once a reconcile is due, individual paths add nothing.
+            Msg::Path(p) if !self.reconcile => {
+                self.pending.insert(p);
+                if self.pending.len() > MAX_PATHS_PER_UPDATE {
+                    self.set_reconcile();
+                }
+            }
+            Msg::Path(_) => {}
+            Msg::Reconcile => self.set_reconcile(),
+        }
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+    }
+
+    fn set_reconcile(&mut self) {
+        self.reconcile = true;
+        self.pending.clear();
+    }
+
+    fn poll(&mut self, now: Instant) -> Option<WatchBatch> {
+        let (first, last) = (self.first?, self.last?);
+        if now.duration_since(last) < DEBOUNCE && now.duration_since(first) < MAX_WAIT {
+            return None;
+        }
+        let batch = if self.reconcile {
+            WatchBatch::Reconcile
+        } else if self.pending.is_empty() {
+            *self = Self::default();
+            return None;
+        } else {
+            WatchBatch::Paths(std::mem::take(&mut self.pending).into_iter().collect())
+        };
+        *self = Self::default();
+        Some(batch)
+    }
 }
 
 pub struct RootWatcher {
@@ -59,23 +129,17 @@ fn classify_event_path(root: &Path, path: &Path) -> Option<Msg> {
         }
     }
     if parts.first().map(String::as_str) == Some(".git") {
-        return (parts.len() == 2 && parts[1] == "HEAD").then_some(Msg::Head);
+        return (parts.len() == 2 && parts[1] == "HEAD").then_some(Msg::Reconcile);
     }
     if parts.is_empty()
-        || parts.iter().any(|p| {
-            matches!(
-                p.as_str(),
-                "node_modules"
-                    | "target"
-                    | "dist"
-                    | ".pnpm-store"
-                    | "vendor"
-                    | ".git"
-                    | ".DS_Store"
-            ) || p.starts_with(".nostd-tmp-")
-        })
+        || parts
+            .iter()
+            .any(|p| IGNORED_EVENT_DIRS.contains(&p.as_str()) || p.starts_with(".nostd-tmp-"))
     {
         return None;
+    }
+    if parts.last().map(String::as_str) == Some(".gitignore") {
+        return Some(Msg::Reconcile);
     }
     Some(Msg::Path(parts.join("/")))
 }
@@ -125,39 +189,18 @@ where
     let join = thread::Builder::new()
         .name("nostd-context-watch".into())
         .spawn(move || {
-            let mut pending = BTreeSet::<String>::new();
-            let mut reconcile = false;
-            let mut last: Option<Instant> = None;
+            let mut deb = Debouncer::default();
             while !th_stop.load(Ordering::Relaxed) {
                 match rx.recv_timeout(POLL) {
-                    Ok(Msg::Path(p)) => {
-                        pending.insert(p);
-                        last = Some(Instant::now());
-                    }
-                    Ok(Msg::Head) => {
-                        reconcile = true;
-                        last = Some(Instant::now());
-                    }
+                    Ok(msg) => deb.push(msg, Instant::now()),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
                 if overflow.swap(false, Ordering::Relaxed) {
-                    reconcile = true;
-                    last = Some(Instant::now());
+                    deb.push(Msg::Reconcile, Instant::now());
                 }
-                if pending.len() > MAX_PATHS_PER_UPDATE {
-                    reconcile = true;
-                }
-                let quiet = last.is_some_and(|t| t.elapsed() >= DEBOUNCE);
-                if quiet && (reconcile || !pending.is_empty()) {
-                    if reconcile {
-                        on_batch(WatchBatch::Reconcile);
-                    } else {
-                        on_batch(WatchBatch::Paths(pending.iter().cloned().collect()));
-                    }
-                    pending.clear();
-                    reconcile = false;
-                    last = None;
+                if let Some(batch) = deb.poll(Instant::now()) {
+                    on_batch(batch);
                 }
             }
         })
@@ -182,11 +225,73 @@ mod tests {
         ));
         assert!(matches!(
             classify_event_path(root, Path::new("/r/.git/HEAD")),
-            Some(Msg::Head)
+            Some(Msg::Reconcile)
         ));
+        assert!(matches!(
+            classify_event_path(root, Path::new("/r/web/.gitignore")),
+            Some(Msg::Reconcile)
+        ));
+        for dir in [
+            "build",
+            "out",
+            "coverage",
+            "__pycache__",
+            ".next",
+            ".nuxt",
+            ".turbo",
+            ".cache",
+        ] {
+            assert!(
+                classify_event_path(root, &Path::new("/r/web").join(dir).join("x.js")).is_none()
+            );
+        }
         assert!(classify_event_path(root, Path::new("/r/.git/index")).is_none());
         assert!(classify_event_path(root, Path::new("/r/node_modules/x.js")).is_none());
         assert!(classify_event_path(root, Path::new("/elsewhere/a.rs")).is_none());
         assert!(classify_event_path(root, Path::new("/r")).is_none());
+    }
+
+    #[test]
+    fn debouncer_waits_for_quiet_caps_wait_and_reconcile_clears_paths() {
+        let t0 = Instant::now();
+        let mut d = Debouncer::default();
+        d.push(Msg::Path("a.rs".into()), t0);
+        assert!(d.poll(t0 + Duration::from_millis(100)).is_none());
+        assert_eq!(
+            d.poll(t0 + DEBOUNCE),
+            Some(WatchBatch::Paths(vec!["a.rs".into()]))
+        );
+        assert!(d.poll(t0 + DEBOUNCE * 2).is_none());
+
+        // Continuous events still flush after MAX_WAIT.
+        let mut d = Debouncer::default();
+        let mut now = t0;
+        let mut flushed = None;
+        for i in 0..100 {
+            now = t0 + Duration::from_millis(100 * i);
+            d.push(Msg::Path(format!("f{i}.rs")), now);
+            if let Some(b) = d.poll(now) {
+                flushed = Some(now);
+                assert!(matches!(b, WatchBatch::Paths(_)));
+                break;
+            }
+        }
+        assert!(flushed.is_some_and(|f| f.duration_since(t0) >= MAX_WAIT));
+        let _ = now;
+
+        // Reconcile drops pending paths and ignores later ones.
+        let mut d = Debouncer::default();
+        d.push(Msg::Path("a.rs".into()), t0);
+        d.push(Msg::Reconcile, t0);
+        d.push(Msg::Path("b.rs".into()), t0);
+        assert!(d.pending.is_empty());
+        assert_eq!(d.poll(t0 + DEBOUNCE), Some(WatchBatch::Reconcile));
+
+        // Too many paths become a reconcile.
+        let mut d = Debouncer::default();
+        for i in 0..=MAX_PATHS_PER_UPDATE {
+            d.push(Msg::Path(format!("p{i}")), t0);
+        }
+        assert!(d.reconcile && d.pending.is_empty());
     }
 }

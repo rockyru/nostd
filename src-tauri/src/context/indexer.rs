@@ -88,7 +88,27 @@ enum Candidate {
 /// plain walk that skips hidden entries and the search ignore list. The
 /// mandatory deny list is applied afterwards regardless of the source.
 pub fn enumerate_files(root: &Path, cancel: &AtomicBool) -> Result<(Vec<String>, bool), AppError> {
-    if let Some(rg) = crate::platform::resolve_rg_binary() {
+    enumerate_with(root, cancel, Lister::Auto)
+}
+
+/// File listing source. `Auto` is ripgrep, then Git, then the walk; the
+/// others exist so tests can pin one source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lister {
+    Auto,
+    Git,
+    Walk,
+}
+
+pub fn enumerate_with(
+    root: &Path,
+    cancel: &AtomicBool,
+    lister: Lister,
+) -> Result<(Vec<String>, bool), AppError> {
+    let rg = (lister == Lister::Auto)
+        .then(crate::platform::resolve_rg_binary)
+        .flatten();
+    if let Some(rg) = rg {
         if let Ok(r) = list_with(
             Command::new(rg).current_dir(root).args([
                 "--files",
@@ -116,6 +136,13 @@ pub fn enumerate_files(root: &Path, cancel: &AtomicBool) -> Result<(Vec<String>,
         ) {
             return Ok(r);
         }
+    }
+    if lister == Lister::Walk {
+        let mut out = Vec::new();
+        let mut capped = false;
+        walk(root, root, &mut out, &mut capped, cancel);
+        out.sort();
+        return Ok((out, capped));
     }
     if let Ok(r) = list_with(
         Command::new(crate::platform::resolve_git_binary())
@@ -379,10 +406,25 @@ pub fn full_scan(
     force: bool,
     progress: &mut dyn FnMut(&ScanStats),
 ) -> Result<ScanOutcome, AppError> {
-    let mut stats = ScanStats::default();
-    let (files, capped) = enumerate_files(root, cancel)?;
-    stats.capped = capped;
-    stats.files_total = files.len();
+    let listed = enumerate_files(root, cancel)?;
+    scan_listed(db, root_id, root, listed, cancel, force, progress)
+}
+
+/// [`full_scan`] over an already enumerated `(files, capped)` listing.
+pub fn scan_listed(
+    db: &ContextDb,
+    root_id: i64,
+    root: &Path,
+    (files, capped): (Vec<String>, bool),
+    cancel: &AtomicBool,
+    force: bool,
+    progress: &mut dyn FnMut(&ScanStats),
+) -> Result<ScanOutcome, AppError> {
+    let mut stats = ScanStats {
+        capped,
+        files_total: files.len(),
+        ..Default::default()
+    };
     progress(&stats);
     let existing = db.file_index(root_id)?;
     let mut seen: HashSet<&str> = HashSet::with_capacity(files.len());
@@ -465,6 +507,7 @@ pub fn update_paths(
         return Ok(UpdateOutcome::NeedsFullScan);
     }
     let mut needs_full = false;
+    let mut new_paths: Vec<String> = Vec::new();
     let mut stats = ScanStats {
         files_total: rels.len(),
         ..Default::default()
@@ -485,20 +528,25 @@ pub fn update_paths(
             Candidate::Skip(SkipReason::NotFile) if root.join(rel).is_dir() => {
                 return Ok(UpdateOutcome::NeedsFullScan);
             }
-            Candidate::Skip(_) => {
+            Candidate::Skip(reason) => {
                 stats.files_skipped += 1;
                 if old.is_some() {
                     batch.push(FileOp::Delete { rel: rel.clone() }, &mut stats)?;
+                } else if reason == SkipReason::Missing {
+                    // A removed (or renamed) directory: drop the rows under it.
+                    for under in db.files_under(root_id, rel)? {
+                        batch.push(FileOp::Delete { rel: under }, &mut stats)?;
+                    }
                 }
             }
             Candidate::File { .. } if old.is_none() => {
                 // A new path has not been through the ignore-aware listing:
-                // hidden paths are skipped as that listing does, anything
-                // else is left to a reconcile scan (never index ignored files).
+                // hidden paths are skipped as that listing does; the rest are
+                // checked against the ignore rules below.
                 if rel.split('/').any(|p| p.starts_with('.')) {
                     stats.files_skipped += 1;
                 } else {
-                    needs_full = true;
+                    new_paths.push(rel.clone());
                 }
             }
             Candidate::File { path, mtime_ms, .. } => {
@@ -516,10 +564,63 @@ pub fn update_paths(
         }
     }
     batch.flush()?;
+    if !new_paths.is_empty() {
+        let ignored = git_ignored(root, &new_paths);
+        stats.files_skipped += ignored.len();
+        // Only a reconcile scan indexes new files (one listing, same rules).
+        needs_full = new_paths.iter().any(|p| !ignored.contains(p));
+    }
     if needs_full {
         return Ok(UpdateOutcome::NeedsFullScan);
     }
     Ok(UpdateOutcome::Applied(stats))
+}
+
+/// Paths of `rels` that Git ignores (`git check-ignore -z --stdin`, one
+/// batched call through the allowlisted git). Empty outside a Git work tree
+/// or if git fails, in which case the reconcile scan decides.
+pub fn git_ignored(root: &Path, rels: &[String]) -> HashSet<String> {
+    use std::io::Write;
+    let mut out = HashSet::new();
+    let Ok(mut child) = Command::new(crate::platform::resolve_git_binary())
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["check-ignore", "-z", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return out;
+    };
+    let mut input = Vec::new();
+    for r in rels {
+        input.extend_from_slice(r.as_bytes());
+        input.push(0);
+    }
+    let writer = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        })
+    });
+    let Ok(result) = child.wait_with_output() else {
+        return out;
+    };
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    // 0: some ignored, 1: none ignored, 128: not a repository / error.
+    if result.status.code() != Some(0) {
+        return out;
+    }
+    for part in result.stdout.split(|b| *b == 0) {
+        if let Ok(s) = std::str::from_utf8(part) {
+            if !s.is_empty() {
+                out.insert(s.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// `git rev-parse --verify HEAD`, or `None` outside Git / on an unborn branch.

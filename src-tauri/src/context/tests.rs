@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 use super::db::{status, ContextDb};
-use super::indexer::{full_scan, update_paths, ScanOutcome, UpdateOutcome};
+use super::indexer::{
+    enumerate_with, full_scan, scan_listed, update_paths, Lister, ScanOutcome, UpdateOutcome,
+};
 use super::service::{ContextProgress, ContextService, RootRef};
 
 fn canon_tmp() -> (TempDir, PathBuf) {
@@ -52,9 +54,11 @@ type Events = Arc<Mutex<Vec<ContextProgress>>>;
 fn service() -> (ContextService, Events) {
     let events: Events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
-    let svc = ContextService::new(
+    // Short reconcile rate limit so watcher-driven scans run within tests.
+    let svc = ContextService::with_reconcile_interval(
         ContextDb::open_in_memory().unwrap(),
         Arc::new(move |p| sink.lock().unwrap().push(p)),
+        Duration::from_millis(300),
     );
     (svc, events)
 }
@@ -109,18 +113,46 @@ fn env_and_secrets_are_never_indexed_even_when_named_explicitly() {
     write(&root, "certs/server.pem", "secretwordpem\n");
     write(&root, ".npmrc", "//registry/:_authToken=secretwordnpm\n");
     write(&root, ".codex/auth.json", "{\"t\":\"secretwordauth\"}\n");
+    write(
+        &root,
+        "infra/prod.tfvars",
+        "db_password = \"secretwordtf\"\n",
+    );
     // A .gitignore negation cannot re-include a denied file.
     write(&root, ".gitignore", "!.env\n");
     #[cfg(unix)]
     std::os::unix::fs::symlink(root.join(".env"), root.join("notes.txt")).unwrap();
+    // Track every secret, so the Git lister really hands them to the policy.
+    run_git(&root, &["init", "-q"]);
+    run_git(&root, &["add", "-f", "."]);
+    run_git(&root, &["commit", "-q", "-m", "secrets"]);
 
     let (svc, _) = service();
     let r = root_ref("w", "r", &root);
-    index(&svc, &r);
+    svc.set_enabled(&r, true).unwrap();
+    let row = svc.db().root("w", "r").unwrap().unwrap();
+    let listed = enumerate_with(&root, &AtomicBool::new(false), Lister::Git).unwrap();
+    for tracked in [".env", "apps/web/.env.local", "certs/server.pem", ".npmrc"] {
+        assert!(
+            listed.0.iter().any(|p| p == tracked),
+            "{tracked} not listed"
+        );
+    }
+    let out = scan_listed(
+        svc.db(),
+        row.id,
+        &root,
+        listed,
+        &AtomicBool::new(false),
+        false,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(matches!(out, ScanOutcome::Completed(_)));
     assert_eq!(paths_for(&svc, "w", "r", "plainword"), vec!["src/app.ts"]);
+    assert!(paths_for(&svc, "w", "r", "secretwordtf").is_empty());
 
     // Explicitly naming them (as a watcher event would) changes nothing.
-    let row = svc.db().root("w", "r").unwrap().unwrap();
     let explicit: Vec<String> = [
         ".env",
         "apps/web/.env.local",
@@ -298,8 +330,15 @@ fn gitignored_files_are_not_indexed_by_scan_or_watcher_path() {
     write(&root, "build/late.ts", "export const ignoredword = 2;\n");
     write(&root, ".cache/x.ts", "export const ignoredword = 3;\n");
     let paths = vec!["build/late.ts".to_string(), ".cache/x.ts".to_string()];
+    // Ignored (git check-ignore) and hidden new files need no scan at all.
+    let out = update_paths(&db, row.id, &root, &paths, &AtomicBool::new(false)).unwrap();
+    assert!(matches!(out, UpdateOutcome::Applied(_)), "{out:?}");
+    // A new file that is not ignored does.
+    write(&root, "src/b.ts", "export const keptword = 2;\n");
+    let paths = vec!["build/late.ts".to_string(), "src/b.ts".to_string()];
     let out = update_paths(&db, row.id, &root, &paths, &AtomicBool::new(false)).unwrap();
     assert_eq!(out, UpdateOutcome::NeedsFullScan);
+    fs::remove_file(root.join("src/b.ts")).unwrap();
     db_scan(&db, row.id, &root);
     let files = db.file_index(row.id).unwrap();
     assert_eq!(files.keys().collect::<Vec<_>>(), vec!["src/a.ts"]);
@@ -399,6 +438,8 @@ fn cancel_stops_a_running_scan_and_latency_is_reported() {
         assert!(Instant::now() < deadline, "scan never progressed");
         std::thread::sleep(Duration::from_millis(5));
     }
+    // A second start on the busy root returns the running operation.
+    assert_eq!(svc.start(std::slice::from_ref(&r), false).unwrap(), op);
     let t0 = Instant::now();
     assert!(svc.cancel(&op));
     assert!(
@@ -424,6 +465,69 @@ fn cancel_stops_a_running_scan_and_latency_is_reported() {
         .collect();
     assert!(seqs.windows(2).all(|w| w[1] > w[0]));
     assert!(!svc.cancel(&op), "finished op is gone");
+    drop(evs);
+    // A canceled scan attaches no watcher and queues nothing afterwards.
+    assert!(!svc.is_watching("w", "r"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(svc.wait_idle(Duration::from_millis(10)));
+    assert_eq!(
+        svc.db().root("w", "r").unwrap().unwrap().status,
+        status::CANCELED
+    );
+    svc.shutdown();
+}
+
+#[test]
+fn removed_directory_deletes_the_rows_under_it() {
+    let (_t, root) = canon_tmp();
+    write(&root, "lib/a.rs", "fn dirworda() {}\n");
+    write(&root, "lib/sub/b.rs", "fn dirwordb() {}\n");
+    write(&root, "libx.rs", "fn siblingword() {}\n");
+    let db = ContextDb::open_in_memory().unwrap();
+    let row = db.ensure_root("w", "r", &root.to_string_lossy()).unwrap();
+    db.set_enabled(row.id, true).unwrap();
+    db_scan(&db, row.id, &root);
+    fs::remove_dir_all(root.join("lib")).unwrap();
+    let out = update_paths(
+        &db,
+        row.id,
+        &root,
+        &["lib".to_string()],
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(matches!(out, UpdateOutcome::Applied(_)));
+    let files = db.file_index(row.id).unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), vec!["libx.rs"]);
+}
+
+#[test]
+fn watcher_reconciles_are_rate_limited_and_merged() {
+    let (_t, root) = canon_tmp();
+    write(&root, "a.rs", "fn rateword() {}\n");
+    let svc = ContextService::with_reconcile_interval(
+        ContextDb::open_in_memory().unwrap(),
+        Arc::new(|_| {}),
+        Duration::from_millis(800),
+    );
+    let r = root_ref("w", "r", &root);
+    index(&svc, &r);
+    assert_eq!(svc.db().root("w", "r").unwrap().unwrap().generation, 1);
+    // Three requests inside the interval: one deferred scan.
+    for _ in 0..3 {
+        svc.request_reconcile("w", "r").unwrap();
+    }
+    assert!(svc.wait_idle(Duration::from_secs(5)));
+    assert_eq!(svc.db().root("w", "r").unwrap().unwrap().generation, 1);
+    std::thread::sleep(Duration::from_millis(1_200));
+    assert!(svc.wait_idle(Duration::from_secs(10)));
+    assert_eq!(svc.db().root("w", "r").unwrap().unwrap().generation, 2);
+    // Disabling drops a deferred scan.
+    svc.request_reconcile("w", "r").unwrap();
+    svc.disable("w", "r").unwrap();
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert!(svc.wait_idle(Duration::from_secs(5)));
+    assert_eq!(svc.db().root("w", "r").unwrap().unwrap().generation, 2);
     svc.shutdown();
 }
 

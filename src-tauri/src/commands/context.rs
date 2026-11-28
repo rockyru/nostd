@@ -16,6 +16,37 @@ pub const CONTEXT_PROGRESS_EVENT: &str = "context:index-progress";
 const MAX_ID_LEN: usize = 128;
 const MAX_OP_ID_LEN: usize = 64;
 
+/// Runs blocking index work off the async runtime threads.
+async fn blocking<T, F>(f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::Io(format!("context index task: {e}")))?
+}
+
+/// Context cleanup after a repository or workspace was removed, detached
+/// so the removal returns at once (it may wait for a running scan to stop).
+pub fn cleanup_in_background(
+    context: &ContextService,
+    workspace_id: String,
+    repo_id: Option<String>,
+) {
+    let ctx = context.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = match repo_id {
+            Some(repo) => ctx.remove_repo(&workspace_id, &repo),
+            None => ctx.remove_workspace(&workspace_id),
+        };
+        if let Err(e) = res {
+            // Status calls and the next startup prune again.
+            eprintln!("context index cleanup failed: {}", e.code());
+        }
+    });
+}
+
 fn check_id(kind: &str, id: &str) -> Result<(), AppError> {
     if id.is_empty()
         || id.len() > MAX_ID_LEN
@@ -79,7 +110,7 @@ pub async fn context_index_status(
         .into_iter()
         .find(|g| g.id == workspace_id)
     else {
-        context.remove_workspace(&workspace_id)?;
+        cleanup_in_background(&context, workspace_id.clone(), None);
         return Err(AppError::NotFound(format!("Workspace {workspace_id}")));
     };
     let members: Vec<(String, String)> = group
@@ -87,7 +118,8 @@ pub async fn context_index_status(
         .into_iter()
         .map(|r| (r.workspace_id, r.name))
         .collect();
-    context.status(&workspace_id, &members)
+    let ctx = context.inner().clone();
+    blocking(move || ctx.status(&workspace_id, &members)).await
 }
 
 /// Opt a repository in or out. Default is off; opting in does not index.
@@ -99,12 +131,13 @@ pub async fn context_index_enable(
     repo_id: String,
     enabled: bool,
 ) -> Result<(), AppError> {
+    let ctx = context.inner().clone();
     if enabled {
         let roots = resolve_roots(&state.storage, &workspace_id, vec![repo_id])?;
-        context.set_enabled(&roots[0], true)
+        blocking(move || ctx.set_enabled(&roots[0], true)).await
     } else {
         check_member(&state.storage, &workspace_id, &repo_id)?;
-        context.disable(&workspace_id, &repo_id)
+        blocking(move || ctx.disable(&workspace_id, &repo_id)).await
     }
 }
 
@@ -118,7 +151,8 @@ pub async fn context_index_start(
     rebuild: Option<bool>,
 ) -> Result<String, AppError> {
     let roots = resolve_roots(&state.storage, &workspace_id, repo_ids)?;
-    context.start(&roots, rebuild.unwrap_or(false))
+    let ctx = context.inner().clone();
+    blocking(move || ctx.start(&roots, rebuild.unwrap_or(false))).await
 }
 
 /// `true` if the operation was running or queued.
@@ -145,7 +179,8 @@ pub async fn context_index_clear(
     repo_id: String,
 ) -> Result<(), AppError> {
     check_member(&state.storage, &workspace_id, &repo_id)?;
-    context.clear(&workspace_id, &repo_id)
+    let ctx = context.inner().clone();
+    blocking(move || ctx.clear(&workspace_id, &repo_id)).await
 }
 
 /// Basic BM25 search (development aid; SC-08 builds retrieval on top).
@@ -165,10 +200,14 @@ pub async fn context_search(
     }
     let roots = resolve_roots(&state.storage, &workspace_id, repo_ids)?;
     let ids: Vec<String> = roots.into_iter().map(|r| r.repo_id).collect();
-    context.search(
-        &workspace_id,
-        &ids,
-        &query,
-        limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
-    )
+    let ctx = context.inner().clone();
+    blocking(move || {
+        ctx.search(
+            &workspace_id,
+            &ids,
+            &query,
+            limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
+        )
+    })
+    .await
 }

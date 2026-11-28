@@ -30,6 +30,9 @@ pub const DEFAULT_WORKERS: usize = 2;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 /// Longest wait for a running job to stop before clearing/removing its root.
 const STOP_WAIT: Duration = Duration::from_secs(10);
+/// Watcher-triggered reconcile scans run at most this often per root;
+/// requests in between are merged into one deferred scan.
+pub const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// A repository root already resolved by the caller (`resolve_scope`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +126,11 @@ struct Inner {
     workers: usize,
     rescan: HashSet<i64>,
     watchers: HashMap<i64, RootWatcher>,
+    /// When each root's last full scan started.
+    last_reconcile: HashMap<i64, Instant>,
+    /// Roots with a deferred reconcile, by timer token.
+    deferred: HashMap<i64, u64>,
+    next_token: u64,
     shutdown: bool,
 }
 
@@ -132,6 +140,7 @@ struct Shared {
     changed: Condvar,
     sink: ProgressSink,
     max_workers: usize,
+    reconcile_interval: Duration,
     storage_warning: Option<String>,
 }
 
@@ -145,6 +154,8 @@ enum JobEnd {
     Completed,
     Canceled,
     Failed,
+    /// Direct updates applied; a (rate-limited) reconcile scan must follow.
+    NeedsReconcile,
 }
 
 impl Shared {
@@ -160,13 +171,19 @@ fn new_op_id(prefix: &str) -> String {
 
 impl ContextService {
     pub fn new(db: ContextDb, sink: ProgressSink) -> Self {
-        Self::with_options(db, sink, DEFAULT_WORKERS, None)
+        Self::with_options(db, sink, DEFAULT_WORKERS, RECONCILE_INTERVAL, None)
+    }
+
+    /// As [`Self::new`] with a custom reconcile rate limit (tests).
+    pub fn with_reconcile_interval(db: ContextDb, sink: ProgressSink, interval: Duration) -> Self {
+        Self::with_options(db, sink, DEFAULT_WORKERS, interval, None)
     }
 
     fn with_options(
         db: ContextDb,
         sink: ProgressSink,
         max_workers: usize,
+        reconcile_interval: Duration,
         storage_warning: Option<String>,
     ) -> Self {
         Self {
@@ -176,6 +193,7 @@ impl ContextService {
                 changed: Condvar::new(),
                 sink,
                 max_workers: max_workers.max(1),
+                reconcile_interval,
                 storage_warning,
             }),
         }
@@ -192,6 +210,7 @@ impl ContextService {
                     db,
                     sink,
                     DEFAULT_WORKERS,
+                    RECONCILE_INTERVAL,
                     Some(format!("context.db unavailable, index is not kept: {e}")),
                 )
             }
@@ -366,7 +385,7 @@ impl ContextService {
             return existing.ok_or_else(|| AppError::InvalidInput("Nothing to index".into()));
         }
         inner.ops.insert(op_id.clone(), op);
-        self.spawn_workers(&mut inner);
+        spawn_workers(&self.shared, &mut inner);
         Ok(op_id)
     }
 
@@ -472,6 +491,26 @@ impl ContextService {
         true
     }
 
+    /// Asks for a watcher-style (rate-limited) reconcile scan of an enabled
+    /// root, as a `.gitignore` edit or branch switch would.
+    pub fn request_reconcile(&self, workspace_id: &str, repo_id: &str) -> Result<(), AppError> {
+        let Some(row) = self.shared.db.root(workspace_id, repo_id)? else {
+            return Ok(());
+        };
+        if !row.enabled {
+            return Ok(());
+        }
+        let info = RootInfo {
+            root_id: row.id,
+            workspace_id: row.workspace_id,
+            repo_id: row.repo_id,
+            root: PathBuf::from(row.canonical_root),
+        };
+        let mut inner = self.shared.lock();
+        request_reconcile(&self.shared, &mut inner, &info);
+        Ok(())
+    }
+
     /// Whether a watcher is attached to the root (tests and diagnostics).
     pub fn is_watching(&self, workspace_id: &str, repo_id: &str) -> bool {
         let Ok(Some(row)) = self.shared.db.root(workspace_id, repo_id) else {
@@ -503,6 +542,7 @@ impl ContextService {
         let watcher = {
             let mut inner = self.shared.lock();
             inner.rescan.remove(&root_id);
+            inner.deferred.remove(&root_id);
             for job in inner.queue.iter().filter(|j| j.root_id == root_id) {
                 job.cancel.store(true, Ordering::SeqCst);
             }
@@ -530,19 +570,124 @@ impl ContextService {
                 .0;
         }
     }
+}
 
-    fn spawn_workers(&self, inner: &mut Inner) {
-        while inner.workers < self.shared.max_workers && inner.workers < inner.queue.len() {
-            let shared = Arc::clone(&self.shared);
-            let spawned = thread::Builder::new()
-                .name("nostd-context-index".into())
-                .spawn(move || worker(shared));
-            match spawned {
-                Ok(_) => inner.workers += 1,
-                Err(_) => break,
-            }
+fn spawn_workers(shared: &Arc<Shared>, inner: &mut Inner) {
+    while inner.workers < shared.max_workers && inner.workers < inner.queue.len() {
+        let sh = Arc::clone(shared);
+        let spawned = thread::Builder::new()
+            .name("nostd-context-index".into())
+            .spawn(move || worker(sh));
+        match spawned {
+            Ok(_) => inner.workers += 1,
+            Err(_) => break,
         }
     }
+}
+
+/// Identity of a root for scheduling jobs.
+#[derive(Clone)]
+struct RootInfo {
+    root_id: i64,
+    workspace_id: String,
+    repo_id: String,
+    root: PathBuf,
+}
+
+impl RootInfo {
+    fn of(job: &Job) -> Self {
+        Self {
+            root_id: job.root_id,
+            workspace_id: job.workspace_id.clone(),
+            repo_id: job.repo_id.clone(),
+            root: job.root.clone(),
+        }
+    }
+}
+
+fn root_enabled(shared: &Shared, root_id: i64) -> bool {
+    shared
+        .db
+        .root_by_id(root_id)
+        .ok()
+        .flatten()
+        .is_some_and(|r| r.enabled)
+}
+
+fn busy(inner: &Inner, root_id: i64) -> bool {
+    inner.running.contains_key(&root_id) || inner.queue.iter().any(|j| j.root_id == root_id)
+}
+
+fn enqueue_watch_job(inner: &mut Inner, info: &RootInfo, kind: JobKind) {
+    let op_id = new_op_id("watch-");
+    let cancel = Arc::new(AtomicBool::new(false));
+    inner.ops.insert(
+        op_id.clone(),
+        Op {
+            cancels: vec![Arc::clone(&cancel)],
+            jobs_left: 1,
+        },
+    );
+    inner.queue.push_back(Job {
+        op_id,
+        root_id: info.root_id,
+        workspace_id: info.workspace_id.clone(),
+        repo_id: info.repo_id.clone(),
+        root: info.root.clone(),
+        kind,
+        cancel,
+        seq: Arc::new(AtomicU64::new(0)),
+    });
+}
+
+/// Queues a reconcile scan now, or defers it until the root's rate limit
+/// allows one. Requests while a job runs or a scan is deferred are merged.
+fn request_reconcile(shared: &Arc<Shared>, inner: &mut Inner, info: &RootInfo) {
+    if inner.shutdown {
+        return;
+    }
+    if busy(inner, info.root_id) {
+        inner.rescan.insert(info.root_id);
+        return;
+    }
+    if inner.deferred.contains_key(&info.root_id) {
+        return;
+    }
+    let now = Instant::now();
+    let due = inner
+        .last_reconcile
+        .get(&info.root_id)
+        .map(|t| *t + shared.reconcile_interval)
+        .filter(|due| *due > now);
+    let Some(due) = due else {
+        enqueue_watch_job(inner, info, JobKind::Full { force: false });
+        spawn_workers(shared, inner);
+        return;
+    };
+    inner.next_token += 1;
+    let token = inner.next_token;
+    inner.deferred.insert(info.root_id, token);
+    let weak = Arc::downgrade(shared);
+    let info = info.clone();
+    let _ = thread::Builder::new()
+        .name("nostd-context-defer".into())
+        .spawn(move || {
+            thread::sleep(due - now);
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let enabled = root_enabled(&shared, info.root_id);
+            let mut inner = shared.lock();
+            if inner.deferred.get(&info.root_id) != Some(&token) {
+                return;
+            }
+            inner.deferred.remove(&info.root_id);
+            if enabled {
+                // The interval has passed, so this enqueues (or merges).
+                inner.last_reconcile.remove(&info.root_id);
+                request_reconcile(&shared, &mut inner, &info);
+            }
+        });
 }
 
 fn worker(shared: Arc<Shared>) {
@@ -560,6 +705,9 @@ fn worker(shared: Arc<Shared>) {
                             total: 0,
                         },
                     );
+                    if matches!(job.kind, JobKind::Full { .. }) {
+                        inner.last_reconcile.insert(job.root_id, Instant::now());
+                    }
                     job
                 }
                 None => {
@@ -571,8 +719,36 @@ fn worker(shared: Arc<Shared>) {
         };
 
         let end = run_job(&shared, &job);
+        let info = RootInfo::of(&job);
+        // Still in `running`: `stop_root` sets `job.cancel` and waits for us.
+        let enabled = root_enabled(&shared, job.root_id);
+        let wants_watcher =
+            end == JobEnd::Completed && enabled && !job.cancel.load(Ordering::SeqCst) && {
+                let inner = shared.lock();
+                !inner.shutdown && !inner.watchers.contains_key(&job.root_id)
+            };
+        // Spawned without holding the job mutex.
+        let new_watcher = if wants_watcher {
+            let weak = Arc::downgrade(&shared);
+            let cb_info = info.clone();
+            spawn_root_watcher(job.root.clone(), move |batch| {
+                on_watch(&weak, &cb_info, batch)
+            })
+            .ok()
+        } else {
+            None
+        };
 
         let mut inner = shared.lock();
+        let canceled = job.cancel.load(Ordering::SeqCst);
+        let mut discard = None;
+        if let Some(w) = new_watcher {
+            if !canceled && !inner.shutdown && !inner.watchers.contains_key(&job.root_id) {
+                inner.watchers.insert(job.root_id, w);
+            } else {
+                discard = Some(w);
+            }
+        }
         inner.running.remove(&job.root_id);
         if let Some(op) = inner.ops.get_mut(&job.op_id) {
             op.jobs_left = op.jobs_left.saturating_sub(1);
@@ -580,104 +756,38 @@ fn worker(shared: Arc<Shared>) {
                 inner.ops.remove(&job.op_id);
             }
         }
-        let enabled = shared
-            .db
-            .root_by_id(job.root_id)
-            .ok()
-            .flatten()
-            .is_some_and(|r| r.enabled);
         let rescan = inner.rescan.remove(&job.root_id);
-        if end == JobEnd::Completed
-            && enabled
-            && !inner.shutdown
-            && !inner.watchers.contains_key(&job.root_id)
-        {
-            let weak = Arc::downgrade(&shared);
-            let (root_id, root) = (job.root_id, job.root.clone());
-            let (ws, repo) = (job.workspace_id.clone(), job.repo_id.clone());
-            let w_root = root.clone();
-            if let Ok(w) = spawn_root_watcher(root, move |batch| {
-                on_watch(&weak, root_id, &ws, &repo, &w_root, batch)
-            }) {
-                inner.watchers.insert(job.root_id, w);
-            }
-        }
-        if rescan && enabled && end != JobEnd::Canceled && !inner.shutdown {
-            enqueue_watch_job(&mut inner, &job, JobKind::Full { force: false });
+        if (rescan || end == JobEnd::NeedsReconcile) && enabled && !canceled && !inner.shutdown {
+            request_reconcile(&shared, &mut inner, &info);
         }
         shared.changed.notify_all();
+        drop(inner);
+        // Outside the lock: dropping joins the watcher thread.
+        drop(discard);
     }
 }
 
-fn enqueue_watch_job(inner: &mut Inner, like: &Job, kind: JobKind) {
-    let op_id = new_op_id("watch-");
-    let cancel = Arc::new(AtomicBool::new(false));
-    inner.ops.insert(
-        op_id.clone(),
-        Op {
-            cancels: vec![Arc::clone(&cancel)],
-            jobs_left: 1,
-        },
-    );
-    inner.queue.push_back(Job {
-        op_id,
-        root_id: like.root_id,
-        workspace_id: like.workspace_id.clone(),
-        repo_id: like.repo_id.clone(),
-        root: like.root.clone(),
-        kind,
-        cancel,
-        seq: Arc::new(AtomicU64::new(0)),
-    });
-}
-
-fn on_watch(
-    weak: &Weak<Shared>,
-    root_id: i64,
-    workspace_id: &str,
-    repo_id: &str,
-    root: &std::path::Path,
-    batch: WatchBatch,
-) {
+fn on_watch(weak: &Weak<Shared>, info: &RootInfo, batch: WatchBatch) {
     let Some(shared) = weak.upgrade() else {
         return;
     };
-    let enabled = shared
-        .db
-        .root_by_id(root_id)
-        .ok()
-        .flatten()
-        .is_some_and(|r| r.enabled);
-    if !enabled {
+    if !root_enabled(&shared, info.root_id) {
         return;
     }
     let mut inner = shared.lock();
     if inner.shutdown {
         return;
     }
-    if inner.running.contains_key(&root_id) || inner.queue.iter().any(|j| j.root_id == root_id) {
-        inner.rescan.insert(root_id);
-        return;
+    match batch {
+        WatchBatch::Reconcile => request_reconcile(&shared, &mut inner, info),
+        WatchBatch::Paths(_) if busy(&inner, info.root_id) => {
+            inner.rescan.insert(info.root_id);
+        }
+        WatchBatch::Paths(p) => {
+            enqueue_watch_job(&mut inner, info, JobKind::Paths(p));
+            spawn_workers(&shared, &mut inner);
+        }
     }
-    let kind = match batch {
-        WatchBatch::Paths(p) => JobKind::Paths(p),
-        WatchBatch::Reconcile => JobKind::Full { force: false },
-    };
-    let like = Job {
-        op_id: String::new(),
-        root_id,
-        workspace_id: workspace_id.to_string(),
-        repo_id: repo_id.to_string(),
-        root: root.to_path_buf(),
-        kind: JobKind::Full { force: false },
-        cancel: Arc::new(AtomicBool::new(false)),
-        seq: Arc::new(AtomicU64::new(0)),
-    };
-    enqueue_watch_job(&mut inner, &like, kind);
-    let svc = ContextService {
-        shared: Arc::clone(&shared),
-    };
-    svc.spawn_workers(&mut inner);
 }
 
 fn run_job(shared: &Arc<Shared>, job: &Job) -> JobEnd {
@@ -733,7 +843,10 @@ fn run_job(shared: &Arc<Shared>, job: &Job) -> JobEnd {
                     emit("canceled", &empty, None, true);
                     return JobEnd::Canceled;
                 }
-                Ok(UpdateOutcome::NeedsFullScan) => false,
+                Ok(UpdateOutcome::NeedsFullScan) => {
+                    emit("updated", &empty, None, true);
+                    return JobEnd::NeedsReconcile;
+                }
                 Err(e) => {
                     let msg = e.to_string();
                     let _ = db.set_status(job.root_id, status::STALE, Some(&msg));
