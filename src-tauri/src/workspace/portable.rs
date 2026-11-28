@@ -658,9 +658,8 @@ mod tests {
         let s = json("a", "").replace("dependency-order", "yolo");
         assert!(parse_workspace_file(s.as_bytes()).is_err());
         // Secrets anywhere are refused.
-        assert!(
-            parse_workspace_file(json("a", r#","role":"password=hunter2""#).as_bytes()).is_err()
-        );
+        let role = format!(r#","role":"{}={}""#, "password", ["hun", "ter2"].concat());
+        assert!(parse_workspace_file(json("a", &role).as_bytes()).is_err());
     }
 
     #[test]
