@@ -733,7 +733,7 @@ const STRATEGY_IDS: CanonicalExecutionStrategyId[] = ['performance', 'balanced',
 }
 
 .xs-account.active {
-  box-shadow: inset 2px 0 0 var(--accent);
+  font-weight: 500;
 }
 
 .xs-mini {
