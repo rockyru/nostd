@@ -278,7 +278,10 @@ export function renderMarkdownHtml(source: string, workspaceRoot?: string | null
         inCode = true;
         codeLang = line.trim().slice(3).trim().toLowerCase();
         const label = escapeHtml(codeLang || 'code');
-        codeHead = `<div class="code-block"><div class="code-block-head"><span>${label}</span>${CODE_COPY_BUTTON}</div><pre><code>`;
+        // Mermaid blocks keep their (escaped) source as a fallback; renderMermaidIn
+        // turns them into diagrams once mounted.
+        const blockClass = codeLang === 'mermaid' ? 'code-block mermaid-block' : 'code-block';
+        codeHead = `<div class="${blockClass}"><div class="code-block-head"><span>${label}</span>${CODE_COPY_BUTTON}</div><pre><code>`;
         codeLines = [];
       } else {
         inCode = false;
@@ -288,7 +291,7 @@ export function renderMarkdownHtml(source: string, workspaceRoot?: string | null
       continue;
     }
     if (inCode) {
-      codeLines.push(highlightCodeLine(line, codeLang));
+      codeLines.push(codeLang === 'mermaid' ? escapeHtml(line) : highlightCodeLine(line, codeLang));
       continue;
     }
 

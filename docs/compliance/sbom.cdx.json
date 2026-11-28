@@ -6110,6 +6110,19 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:npm/mermaid@12.3.0",
+      "name": "mermaid",
+      "version": "12.3.0",
+      "scope": "required",
+      "purl": "pkg:npm/mermaid@12.3.0",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:npm/monaco-editor@0.52.2",
       "name": "monaco-editor",
       "version": "0.52.2",

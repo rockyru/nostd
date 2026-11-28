@@ -14,6 +14,8 @@ import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
 import { resolveTerminalTheme } from './features/terminal/terminalThemes';
 import FilePreview from './components/FilePreview.vue';
+import MediaViewer from './components/MediaViewer.vue';
+import { fileOpenKind, hasFilePreview } from './utils/fileKind';
 import CommandPalette, { type PaletteCommand } from './components/CommandPalette.vue';
 import ConfirmDialog from './components/ConfirmDialog.vue';
 import NostdLogo from './components/NostdLogo.vue';
@@ -278,10 +280,12 @@ function toggleSidebarPanel(panel: SidebarPanelId): void {
   syncModeForSidebarPanel(panel);
 }
 
-const isPreviewableFile = computed(() => {
-  const name = store.activeTab?.name.toLowerCase() ?? '';
-  return /\.(md|markdown|mdx|json|jsonc|csv|tsv)$/.test(name);
-});
+const isPreviewableFile = computed(() => hasFilePreview(store.activeTab?.name ?? ''));
+/** Image, PDF and unsupported-binary tabs use the media viewer, not Monaco. */
+const activeIsViewerTab = computed(() => !!store.activeTab?.view && store.activeTab.view !== 'text');
+const activeIsHtml = computed(
+  () => !activeIsViewerTab.value && fileOpenKind(store.activeTab?.name ?? '') === 'html',
+);
 
 /** Global indicator for agents working in the background, from any workspace. */
 const topbarAgentStatus = computed(() => {
@@ -928,6 +932,16 @@ onBeforeUnmount(() => {
                 <div v-if="store.activeTab.recoveredFromBackup" class="notice-bar info">
                   <span>Recovered unsaved changes from local backup.</span>
                 </div>
+                <div v-if="activeIsHtml" class="notice-bar info" data-testid="html-open-bar">
+                  <span>HTML file</span>
+                  <button
+                    type="button"
+                    class="notice-btn"
+                    @click="store.openInBrowser(store.activeTab!.relativePath)"
+                  >
+                    Open in browser
+                  </button>
+                </div>
                 <div v-if="store.diffMode && store.activeTab.diffLabel" class="notice-bar info">
                   <span>Comparing {{ store.activeTab.diffLabel }}</span>
                 </div>
@@ -951,8 +965,9 @@ onBeforeUnmount(() => {
 
               <div class="editor-area" :class="{ 'split-active': !!store.secondaryTab }">
                 <div class="editor-pane primary-pane">
+                  <MediaViewer v-if="store.activeTab && activeIsViewerTab" :tab="store.activeTab" />
                   <FilePreview
-                    v-if="store.activeTab && isPreviewableFile && store.filePreviewMode && !store.diffMode"
+                    v-else-if="store.activeTab && isPreviewableFile && store.filePreviewMode && !store.diffMode"
                     :tab="store.activeTab"
                     @open-source="store.filePreviewMode = false"
                   />
@@ -1122,7 +1137,12 @@ onBeforeUnmount(() => {
                     </button>
                   </div>
                   <div class="split-editor-host">
+                    <MediaViewer
+                      v-if="store.secondaryTab.view && store.secondaryTab.view !== 'text'"
+                      :tab="store.secondaryTab"
+                    />
                     <MonacoEditor
+                      v-else
                       :tab="store.secondaryTab"
                       :diff-mode="false"
                       :theme="store.settings.theme"

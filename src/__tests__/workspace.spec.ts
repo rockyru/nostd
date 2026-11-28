@@ -11,6 +11,8 @@ vi.mock('../ipc/client', async (importOriginal) => {
     openWorkspace: vi.fn(),
     listDirectory: vi.fn(),
     readFile: vi.fn(),
+    readMediaFile: vi.fn(),
+    openHtmlInBrowser: vi.fn(),
     writeFile: vi.fn(),
     listRecentWorkspaces: vi.fn(),
     setWorkspacePinned: vi.fn(),
@@ -110,6 +112,45 @@ describe('workspace store', () => {
     store.closeTab('README.md');
     expect(store.openTabs).toHaveLength(0);
     expect(store.activeTabPath).toBeNull();
+  });
+
+  it('opens images and PDFs in the media viewer, binary files as unsupported, and HTML in the browser', async () => {
+    vi.mocked(ipcClient.readMediaFile).mockResolvedValueOnce({
+      relativePath: 'docs/arch.png',
+      mimeType: 'image/png',
+      dataBase64: 'iVBORw0KGgo=',
+      sizeBytes: 8,
+    });
+    const store = useWorkspaceStore();
+
+    await store.openFile('docs/arch.png');
+    expect(ipcClient.readFile).not.toHaveBeenCalled();
+    expect(store.activeTab?.view).toBe('image');
+    expect(store.activeTab?.media?.mimeType).toBe('image/png');
+    expect(store.activeTab?.dirty).toBe(false);
+
+    vi.mocked(ipcClient.readMediaFile).mockResolvedValueOnce({
+      relativePath: 'report.PDF',
+      mimeType: 'application/pdf',
+      dataBase64: 'JVBERg==',
+      sizeBytes: 4,
+    });
+    await store.openFile('report.PDF');
+    expect(store.activeTab?.view).toBe('pdf');
+
+    // A binary file that isn't a known media type: explanatory tab, no error.
+    vi.mocked(ipcClient.readFile).mockRejectedValueOnce({
+      code: 'BINARY_OR_INVALID_UTF8',
+      message: 'Binary file: build/app.wasm',
+    });
+    await store.openFile('build/app.wasm');
+    expect(store.activeTab?.view).toBe('unsupported');
+    expect(store.errorBanner).toBeNull();
+    expect(store.openTabs).toHaveLength(3);
+
+    vi.mocked(ipcClient.openHtmlInBrowser).mockResolvedValueOnce();
+    await store.openInBrowser('site/index.html');
+    expect(ipcClient.openHtmlInBrowser).toHaveBeenCalledWith('site/index.html');
   });
 
   it('surfaces typed IPC errors in errorBanner', async () => {

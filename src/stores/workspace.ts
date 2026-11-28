@@ -32,7 +32,10 @@ import {
   openInExternalEditor as ipcOpenInExternalEditor,
   openWorkspace as ipcOpenWorkspace,
   pickWorkspaceFolder,
+  ipcErrorCode,
+  openHtmlInBrowser,
   readFile,
+  readMediaFile,
   removeRecentWorkspace,
   saveDirtyBuffer,
   saveOpenTabs,
@@ -60,6 +63,7 @@ import type {
   WorkspaceRecord,
 } from '../ipc/types';
 import { detectLanguage } from '../features/editor/monacoWorkers';
+import { fileOpenKind } from '../utils/fileKind';
 import {
   DEFAULT_AGENT_WORKFLOW_CONFIG,
   normalizeAgentWorkflowConfig,
@@ -77,6 +81,36 @@ export interface EditorTab {
   externalChangeDetected: boolean;
   diffOriginalContent: string | null;
   diffLabel: string | null;
+  /**
+   * How the tab is shown. Missing means `text` (Monaco). `image`/`pdf` use
+   * the media viewer; `unsupported` is a binary file the editor can't show.
+   */
+  view?: 'text' | 'image' | 'pdf' | 'unsupported';
+  /** Bytes for `image`/`pdf` tabs. */
+  media?: { mimeType: string; dataBase64: string; sizeBytes: number } | null;
+}
+
+/** A read-only tab that shows a file in the media viewer (no text content). */
+export function makeViewerTab(
+  relativePath: string,
+  view: 'image' | 'pdf' | 'unsupported',
+  media: EditorTab['media'] = null,
+): EditorTab {
+  return {
+    relativePath,
+    name: relativePath.split('/').pop() ?? relativePath,
+    content: '',
+    savedContent: '',
+    language: 'plaintext',
+    dirty: false,
+    modifiedMs: null,
+    recoveredFromBackup: false,
+    externalChangeDetected: false,
+    diffOriginalContent: null,
+    diffLabel: null,
+    view,
+    media,
+  };
 }
 
 export type AppMode = 'editor' | 'agents' | 'ops';
@@ -623,6 +657,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
         for (const ptab of session.tabs) {
           try {
+            const mediaTab = await loadMediaTab(ptab.relativePath);
+            if (mediaTab) {
+              restoredTabs.push(mediaTab);
+              if (ptab.isActive) desiredActive = mediaTab.relativePath;
+              continue;
+            }
             const diskFile = await readFile(ptab.relativePath);
             const dirtyEntry = dirtyMap.get(ptab.relativePath);
             const name = diskFile.relativePath.split('/').pop() ?? diskFile.relativePath;
@@ -799,6 +839,47 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  /** Image/PDF tab for media files; null for everything else. */
+  async function loadMediaTab(relativePath: string): Promise<EditorTab | null> {
+    const kind = fileOpenKind(relativePath);
+    if (kind !== 'image' && kind !== 'pdf') return null;
+    const media = await readMediaFile(relativePath);
+    return makeViewerTab(media.relativePath, kind, {
+      mimeType: media.mimeType,
+      dataBase64: media.dataBase64,
+      sizeBytes: media.sizeBytes,
+    });
+  }
+
+  function addViewerTab(tab: EditorTab): void {
+    openTabs.value = [...openTabs.value, tab];
+    activeTabPath.value = tab.relativePath;
+    statusMessage.value = `Opened ${tab.relativePath}`;
+    void persistTabsNow();
+  }
+
+  /** Re-reads an image/PDF tab after the file changed on disk. */
+  async function refreshViewerTab(tab: EditorTab): Promise<void> {
+    if (tab.view !== 'image' && tab.view !== 'pdf') return;
+    try {
+      const fresh = await loadMediaTab(tab.relativePath);
+      if (fresh) tab.media = fresh.media;
+    } catch {
+      // File removed or too large now; keep the last good image.
+    }
+  }
+
+  /** Opens an `.html`/`.htm` workspace file in the default browser. */
+  async function openInBrowser(relativePath: string): Promise<void> {
+    try {
+      clearError();
+      await openHtmlInBrowser(relativePath);
+      statusMessage.value = `Opened ${relativePath} in the browser`;
+    } catch (err) {
+      setError(err);
+    }
+  }
+
   async function openFile(relativePath: string, line?: number): Promise<void> {
     const existing = openTabs.value.find((t) => t.relativePath === relativePath);
     if (existing) {
@@ -813,7 +894,22 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
     try {
       clearError();
-      const file = await readFile(relativePath);
+      const mediaTab = await loadMediaTab(relativePath);
+      if (mediaTab) {
+        addViewerTab(mediaTab);
+        return;
+      }
+      let file;
+      try {
+        file = await readFile(relativePath);
+      } catch (err) {
+        // Binary files the editor can't show open as an explanatory tab.
+        if (ipcErrorCode(err) === 'BINARY_OR_INVALID_UTF8') {
+          addViewerTab(makeViewerTab(relativePath, 'unsupported'));
+          return;
+        }
+        throw err;
+      }
       const name = relativePath.split('/').pop() ?? relativePath;
       const tab: EditorTab = {
         relativePath: file.relativePath,
@@ -923,6 +1019,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   async function reloadTabFromDisk(relativePath: string): Promise<void> {
     const target = openTabs.value.find((t) => t.relativePath === relativePath);
     if (!target) return;
+    if (target.view && target.view !== 'text') {
+      await refreshViewerTab(target);
+      return;
+    }
     try {
       clearError();
       const fresh = await readFile(relativePath);
@@ -954,6 +1054,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
       const openTab = openTabs.value.find((t) => t.relativePath === rel);
       if (!openTab) continue;
+      if (openTab.view && openTab.view !== 'text') {
+        await refreshViewerTab(openTab);
+        continue;
+      }
 
       try {
         const fresh = await readFile(rel);
@@ -1242,6 +1346,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     createFolder,
     deleteEntry,
     openFile,
+    openInBrowser,
     updateTabContent,
     saveActiveTab,
     reloadTabFromDisk,
