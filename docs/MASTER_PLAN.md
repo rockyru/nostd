@@ -764,3 +764,50 @@ W12 slice (implemented): "Export workspace.json" writes `.nostd/workspace.json` 
 | W12 | WS-12 | Workspace templates and import/export | P2 |
 
 Exit gates: a workspace with at least two real repositories survives restart with its repositories, active repository and per-repository tabs restored; switching workspaces or repositories leaves running agents, terminals and dev servers alive; no backend command accepts a path outside a registered repository root; `.nostd/workspace.json` never contains credentials or absolute paths.
+
+## 22. Specification and Context Engines (SC series)
+
+Owner direction (2026-11-28): nostd connects specifications, context, planning, tasks, orchestration, validation, review and operations into one auditable lifecycle (Specification → Context → Planning → Task → Orchestration → Validation → Review → Operations). The long-form proposals are [spec-driven.md](spec-driven.md) (SDD) and [context-engineering.md](context-engineering.md) (CE). Both are proposals, not descriptions of the current build.
+
+The SDD-00/CE-00 [audit](architecture/sdd-ce-00-audit.md) maps them against the source and gives the gap matrix. [ADR 0003](adr/0003-spec-and-context-engines-foundation.md) records the shared decisions:
+- one Rust scope resolver;
+- tasks as the parent of W8 orchestrations;
+- review state in SQLite;
+- Markdown-first specs in `.nostd/specs/`;
+- a read-only, optional Spec Kit adapter;
+- a separate opt-in `context.db` FTS5 index;
+- one strategy enum, plus a separate workflow mode where Direct is the default and unchanged.
+
+### Roadmap
+
+The SC series merges both specification roadmaps. The full acceptance criteria are in audit §4.
+
+| Phase | Covers | Scope | Priority |
+|---|---|---|---|
+| SC-00 | SDD-00, CE-00 | Audit, gap matrix, ADR 0003, roadmap integration | P0 |
+| SC-01 | CE-01 | Shared `RepoScope` resolver | P0 |
+| SC-02 | SDD-04 (part), SDD-006, SDD-013 | Persistent tasks, dependencies, runs and checkpoints, restart reconciliation, Tasks list | P0 |
+| SC-03 | SDD-010, CE-08 prerequisite | Review runs, findings and approvals in SQLite | P0 |
+| SC-04 | SDD-001/002/003/014, SDD-013 | Native spec artifacts, revisions, REQ/AC parsing, Specs view | P0 |
+| SC-05 | SDD-02 | Read-only Spec Kit discovery and import preview | P0 |
+| SC-06 | SDD-05 | Plans, revision-bound approvals, workflow modes, gates, persisted stages | P0 |
+| SC-07 | CE-02 | Opt-in FTS5 index | P0 |
+| SC-08 | CE-03 (symbols deferred), CE-05, CE-06 | Deterministic retrieval, budget, guard, package preview in inspector | P0 |
+| SC-09 | SDD-06 | Stage context packages for tasks | P0 |
+| SC-10 | SDD-07 | Evidence, validation commands, requirement coverage | P1 |
+| SC-11 | SDD-08, CE-08 | Requirement-aware review, remediation bounds, drift | P1 |
+| SC-12 | SDD-011, SDD-09, CE-04 (declared edges; inferred graph deferred) | Spec-driven multi-repository execution and cross-repo retrieval | P1 |
+| SC-13 | SDD-10 | Optional Spec Kit write and command integration | P1 |
+| SC-14 | CE-07 | Approved engineering memory and checkpoints | P1 |
+| SC-15 | CE-09 | Context CLI and stdio MCP | P1 |
+| SC-16 | SDD-11, SDD-016 | Ops links and UI polish | P2 |
+| SC-17 | SDD-12, CE-10 | Benchmarks and hardening | P2 |
+| SC-18 | CE-11 | Optional local semantic retrieval | P2 |
+
+Exit gates:
+- Direct mode and every W-series workflow behave exactly as before.
+- No SDD task starts before its required approvals.
+- A requirement is never marked verified without current evidence.
+- No context or spec content leaves the machine without an explicit user action.
+- No backend command accepts a path or repository outside the resolved `RepoScope`.
+- Native SDD works without Spec Kit installed.
