@@ -527,3 +527,267 @@ pub fn build_task_package(
         )
     }
 }
+
+// ---------------------------------------------------------------------------
+// SC-14: approved engineering memory and checkpoints (CE-07).
+
+use crate::context::memory::{
+    self, ChangeSetFact, CheckpointFacts, Memory, MemoryInput, MemoryKind, MemoryWithConflicts,
+    SnapshotRestore, ValidationFact,
+};
+
+/// Every repository of an existing workspace that still resolves.
+fn workspace_roots(
+    storage: &StorageService,
+    workspace_id: &str,
+) -> Result<memory::Roots, AppError> {
+    check_id("workspace", workspace_id)?;
+    let group = storage
+        .list_workspace_groups()?
+        .into_iter()
+        .find(|g| g.id == workspace_id)
+        .ok_or_else(|| AppError::NotFound(format!("Workspace {workspace_id}")))?;
+    let mut roots = HashMap::new();
+    for r in group.repos {
+        let scope = RepoScope {
+            workspace_id: workspace_id.to_string(),
+            repo_ids: vec![r.workspace_id.clone()],
+            ..Default::default()
+        };
+        if let Ok(resolved) = scope::resolve_scope(storage, &scope) {
+            for repo in resolved.repos {
+                roots.insert(repo.id, repo.canonical_root);
+            }
+        }
+    }
+    Ok(roots)
+}
+
+/// Runs `f` off the UI thread with the workspace's repository roots.
+async fn memory_task<T, F>(app: AppHandle, workspace_id: String, f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce(&ContextService, &str, &memory::Roots) -> Result<T, AppError> + Send + 'static,
+{
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let ctx = app.state::<ContextService>();
+        let roots = workspace_roots(&state.storage, &workspace_id)?;
+        f(&ctx, &workspace_id, &roots)
+    })
+    .await
+}
+
+/// Every memory record of the workspace; sources are re-hashed first and
+/// changed ones are marked stale.
+#[tauri::command]
+pub async fn context_memory_list(
+    app: AppHandle,
+    workspace_id: String,
+) -> Result<Vec<Memory>, AppError> {
+    memory_task(app, workspace_id, |ctx, ws, roots| {
+        memory::list(ctx.db(), ws, roots)
+    })
+    .await
+}
+
+/// Adds a record (approved) or proposes one (`input.propose`: pending).
+#[tauri::command]
+pub async fn context_memory_create(
+    app: AppHandle,
+    workspace_id: String,
+    input: MemoryInput,
+) -> Result<MemoryWithConflicts, AppError> {
+    memory_task(app, workspace_id, move |ctx, ws, roots| {
+        memory::create(ctx.db(), ws, &input, roots)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn context_memory_approve(
+    app: AppHandle,
+    workspace_id: String,
+    memory_id: String,
+) -> Result<MemoryWithConflicts, AppError> {
+    memory_task(app, workspace_id, move |ctx, ws, roots| {
+        memory::approve(ctx.db(), ws, &memory_id, roots)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn context_memory_reject(
+    app: AppHandle,
+    workspace_id: String,
+    memory_id: String,
+) -> Result<Memory, AppError> {
+    memory_task(app, workspace_id, move |ctx, ws, _| {
+        memory::reject(ctx.db(), ws, &memory_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn context_memory_edit(
+    app: AppHandle,
+    workspace_id: String,
+    memory_id: String,
+    body: String,
+    kind: Option<MemoryKind>,
+) -> Result<Memory, AppError> {
+    memory_task(app, workspace_id, move |ctx, ws, _| {
+        memory::edit(ctx.db(), ws, &memory_id, &body, kind)
+    })
+    .await
+}
+
+/// `memory_id` (approved) supersedes `supersedes_id`.
+#[tauri::command]
+pub async fn context_memory_supersede(
+    app: AppHandle,
+    workspace_id: String,
+    memory_id: String,
+    supersedes_id: String,
+) -> Result<Memory, AppError> {
+    memory_task(app, workspace_id, move |ctx, ws, _| {
+        memory::supersede(ctx.db(), ws, &memory_id, &supersedes_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn context_memory_delete(
+    app: AppHandle,
+    workspace_id: String,
+    memory_id: String,
+) -> Result<(), AppError> {
+    memory_task(app, workspace_id, move |ctx, ws, _| {
+        memory::delete(ctx.db(), ws, &memory_id)
+    })
+    .await
+}
+
+/// Deletes every memory record of the workspace; returns how many.
+#[tauri::command]
+pub async fn context_memory_delete_all(
+    app: AppHandle,
+    workspace_id: String,
+) -> Result<usize, AppError> {
+    memory_task(app, workspace_id, |ctx, ws, _| {
+        memory::delete_all(ctx.db(), ws)
+    })
+    .await
+}
+
+/// JSON export (repository-relative paths only).
+#[tauri::command]
+pub async fn context_memory_export(
+    app: AppHandle,
+    workspace_id: String,
+) -> Result<String, AppError> {
+    memory_task(app, workspace_id, |ctx, ws, _| memory::export(ctx.db(), ws)).await
+}
+
+/// The facts a checkpoint records for a task, as they are now.
+fn current_checkpoint_facts(
+    app: &AppHandle,
+    ctx: &ContextService,
+    workspace_id: &str,
+    task_id: &str,
+) -> Result<(CheckpointFacts, Option<String>), AppError> {
+    let state = app.state::<AppState>();
+    let task = state.storage.get_task(workspace_id, task_id)?;
+    let roots = workspace_roots(&state.storage, workspace_id)?;
+    let mut change_set = Vec::new();
+    for repo in &task.repos {
+        // The newest run's session worktree when it is a registered
+        // worktree of that repository; otherwise the repository root.
+        let worktree = task
+            .runs
+            .iter()
+            .filter(|r| r.repo_id == repo.repo_id)
+            .find_map(|r| {
+                let sid = r.session_id.as_deref()?;
+                let dir = state.agents.session_workdir(sid).ok()?;
+                stage_context::run_worktree(
+                    &state.storage,
+                    workspace_id,
+                    &repo.repo_id,
+                    std::path::Path::new(&dir),
+                )
+            });
+        let dir = worktree.or_else(|| roots.get(&repo.repo_id).cloned());
+        change_set.push(ChangeSetFact {
+            repo_id: repo.repo_id.clone(),
+            tree_id: dir.and_then(|d| {
+                crate::git::review_tree_id(&d, crate::git::ReviewDiffScope::WorkingTree).ok()
+            }),
+        });
+    }
+    let mut validation: Vec<ValidationFact> = Vec::new();
+    if let Some(spec_id) = &task.spec_id {
+        let mut rows = state.storage.list_evidence(spec_id)?;
+        rows.retain(|e| e.task_id.as_deref() == Some(task_id));
+        rows.sort_by_key(|e| std::cmp::Reverse(e.observed_ms));
+        for e in rows {
+            let label = e
+                .command_id
+                .clone()
+                .or(e.criterion_key.clone())
+                .unwrap_or_else(|| "observation".to_string());
+            if !validation.iter().any(|v| v.label == label) {
+                validation.push(ValidationFact {
+                    label,
+                    result: e.result.as_str().to_string(),
+                });
+            }
+        }
+        validation.sort_by(|a, b| a.label.cmp(&b.label));
+    }
+    let facts = CheckpointFacts {
+        task_title: task.summary.title.clone(),
+        requirement_keys: task.requirement_keys.clone(),
+        change_set,
+        validation,
+        blockers: memory::open_blockers(ctx.db(), workspace_id, task_id)?,
+        next_steps: String::new(),
+    };
+    Ok((facts, task.repos.first().map(|r| r.repo_id.clone())))
+}
+
+/// Records a checkpoint of a task with the user's "next steps" note.
+#[tauri::command]
+pub async fn context_snapshot_create(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+    next_steps: String,
+) -> Result<Memory, AppError> {
+    check_id("workspace", &workspace_id)?;
+    check_id("task", &task_id)?;
+    blocking(move || {
+        let ctx = app.state::<ContextService>();
+        let (mut facts, repo) = current_checkpoint_facts(&app, &ctx, &workspace_id, &task_id)?;
+        facts.next_steps = next_steps;
+        memory::create_checkpoint(ctx.db(), &workspace_id, repo, &task_id, facts)
+    })
+    .await
+}
+
+/// The newest checkpoint of a task and what changed since it.
+#[tauri::command]
+pub async fn context_snapshot_restore(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+) -> Result<SnapshotRestore, AppError> {
+    check_id("workspace", &workspace_id)?;
+    check_id("task", &task_id)?;
+    blocking(move || {
+        let ctx = app.state::<ContextService>();
+        let (facts, _) = current_checkpoint_facts(&app, &ctx, &workspace_id, &task_id)?;
+        memory::restore(ctx.db(), &workspace_id, &task_id, &facts)
+    })
+    .await
+}

@@ -8,8 +8,11 @@ import {
   contextIndexStart,
   contextIndexStatus,
   formatIpcError,
+  memoryDeleteAll,
+  memoryExport,
   onContextIndexProgress,
 } from '../../ipc/client';
+import { memoryExportFileName } from '../../utils/memory';
 import type { ContextRepoIndexStatus } from '../../ipc/types';
 import { useWorkspaceStore } from '../../stores/workspace';
 import {
@@ -81,6 +84,44 @@ function cancel(repo: ContextRepoIndexStatus): void {
 function clear(repo: ContextRepoIndexStatus): void {
   const gid = groupId();
   if (gid) void run(() => contextIndexClear(gid, repo.repoId));
+}
+
+// SC-14: engineering memory export / delete (context.db).
+const memoryNotice = ref<string | null>(null);
+const confirmDeleteMemory = ref(false);
+
+async function exportMemory(): Promise<void> {
+  const group = store.activeGroup;
+  if (!group) return;
+  error.value = null;
+  try {
+    const json = await memoryExport(group.id);
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = memoryExportFileName(group.name, Date.now());
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    memoryNotice.value = 'Memory exported (repository-relative paths only).';
+  } catch (err) {
+    error.value = formatIpcError(err);
+  }
+}
+
+async function deleteAllMemory(): Promise<void> {
+  const gid = groupId();
+  if (!gid) return;
+  error.value = null;
+  try {
+    const n = await memoryDeleteAll(gid);
+    memoryNotice.value = `Deleted ${n} memory record${n === 1 ? '' : 's'}.`;
+  } catch (err) {
+    error.value = formatIpcError(err);
+  } finally {
+    confirmDeleteMemory.value = false;
+  }
 }
 
 let unmounted = false;
@@ -191,6 +232,37 @@ watch(
           Clear
         </button>
       </div>
+    </div>
+
+    <div v-if="store.activeGroup" class="repo-row" data-testid="memory-settings">
+      <div class="repo-top">
+        <span class="repo-name">Engineering memory</span>
+      </div>
+      <div class="repo-meta">Approved decisions, conventions, facts and checkpoints of this workspace.</div>
+      <div class="repo-actions">
+        <button type="button" class="mini-btn" data-testid="memory-export" @click="exportMemory">Export memory</button>
+        <button
+          v-if="!confirmDeleteMemory"
+          type="button"
+          class="mini-btn danger"
+          data-testid="memory-delete-all"
+          @click="confirmDeleteMemory = true"
+        >
+          Delete all memory
+        </button>
+        <template v-else>
+          <button
+            type="button"
+            class="mini-btn danger"
+            data-testid="memory-delete-all-confirm"
+            @click="deleteAllMemory"
+          >
+            Delete all
+          </button>
+          <button type="button" class="mini-btn" @click="confirmDeleteMemory = false">Cancel</button>
+        </template>
+      </div>
+      <div v-if="memoryNotice" class="repo-msg" role="status">{{ memoryNotice }}</div>
     </div>
   </section>
 </template>

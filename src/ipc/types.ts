@@ -1401,7 +1401,7 @@ export interface ContextEvidence {
   estimatedTokens: number;
   stale: boolean;
   /** `spec`: a requirement / acceptance-criterion line of spec.md (SC-09). */
-  kind: 'instruction' | 'code' | 'diff' | 'spec';
+  kind: 'instruction' | 'code' | 'diff' | 'spec' | 'memory';
   category: 'instructions' | 'code' | 'tests_contracts' | 'diff_diagnostics' | 'spec';
 }
 
@@ -1914,4 +1914,74 @@ export interface SpeckitActionResult {
   /** The expected artifacts exist (exit 0 alone is never success). */
   success: boolean;
   message: string;
+}
+
+// ---------------------------------------------------------------------------
+// Approved engineering memory and checkpoints (SC-14)
+
+export type MemoryKind = 'decision' | 'convention' | 'fact' | 'blocker' | 'checkpoint' | 'review_finding';
+export type MemoryOrigin = 'user' | 'agent_proposal' | 'review';
+export type MemoryStatus = 'pending' | 'approved' | 'rejected' | 'stale' | 'superseded';
+
+export interface MemorySourceFile {
+  repoId: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  contentHash: string;
+}
+
+export interface CheckpointFacts {
+  taskTitle: string;
+  requirementKeys: string[];
+  changeSet: { repoId: string; treeId: string | null }[];
+  validation: { label: string; result: string }[];
+  blockers: string[];
+  nextSteps: string;
+}
+
+export interface MemorySourceRefs {
+  files: MemorySourceFile[];
+  taskId: string | null;
+  reviewRunId: string | null;
+  checkpoint?: CheckpointFacts;
+}
+
+export interface MemoryRecord {
+  id: string;
+  workspaceId: string;
+  repoId: string | null;
+  kind: MemoryKind;
+  body: string;
+  sourceRefs: MemorySourceRefs;
+  origin: MemoryOrigin;
+  status: MemoryStatus;
+  statusReason: string | null;
+  supersedesId: string | null;
+  createdMs: number;
+  updatedMs: number;
+  expiresMs: number | null;
+}
+
+export interface MemoryInput {
+  repoId?: string | null;
+  kind: Exclude<MemoryKind, 'checkpoint'>;
+  body: string;
+  files?: { repoId: string; path: string; startLine: number; endLine: number }[];
+  taskId?: string | null;
+  reviewRunId?: string | null;
+  /** true: pending until approved (proposal from a review finding or task). */
+  propose?: boolean;
+  expiresMs?: number | null;
+}
+
+export interface MemoryWithConflicts {
+  memory: MemoryRecord;
+  /** Approved records with the same kind and an overlapping source range. */
+  conflicts: MemoryRecord[];
+}
+
+export interface SnapshotRestore {
+  checkpoint: MemoryRecord | null;
+  staleItems: string[];
 }

@@ -352,6 +352,9 @@ export async function installTauriMock(
         staleReason?: string | null;
       };
       const mockSpecs: MockSpec[] = [];
+      // SC-14 engineering memory (context.db) and task checkpoints.
+      const mockMemory: Array<Record<string, unknown> & { id: string; status: string; kind: string; body: string }> = [];
+      let memorySeq = 0;
       let approvalSeq = 0;
       const activeApproval = (sp: MockSpec, kind: string) =>
         (sp.approvals ?? []).find((a) => a.targetKind === kind && a.supersededMs === null && (kind === 'spec' || a.targetId === sp.plan?.id));
@@ -2172,6 +2175,47 @@ export async function installTauriMock(
             return [];
           case 'drift_get':
             return (window as unknown as { __mockDrift?: unknown[] }).__mockDrift ?? [];
+          case 'context_memory_list':
+            return mockMemory.filter((m) => m.workspaceId === args.workspaceId).slice().reverse();
+          case 'context_memory_create': {
+            const input = args.input as Record<string, unknown>;
+            const m = {
+              id: `mem-${++memorySeq}`, workspaceId: String(args.workspaceId), repoId: (input.repoId as string) ?? null,
+              kind: String(input.kind), body: String(input.body).trim(),
+              sourceRefs: { files: [], taskId: (input.taskId as string) ?? null, reviewRunId: (input.reviewRunId as string) ?? null },
+              origin: input.reviewRunId ? 'review' : 'user', status: input.propose ? 'pending' : 'approved', statusReason: null,
+              supersedesId: null, createdMs: Date.now(), updatedMs: Date.now(), expiresMs: null,
+            };
+            mockMemory.push(m);
+            return { memory: m, conflicts: [] };
+          }
+          case 'context_memory_approve': {
+            const m = mockMemory.find((x) => x.id === args.memoryId)!;
+            m.status = 'approved';
+            return { memory: m, conflicts: [] };
+          }
+          case 'context_memory_reject': {
+            const m = mockMemory.find((x) => x.id === args.memoryId)!;
+            m.status = 'rejected';
+            return m;
+          }
+          case 'context_memory_edit': {
+            const m = mockMemory.find((x) => x.id === args.memoryId)!;
+            m.body = String(args.body);
+            return m;
+          }
+          case 'context_memory_delete': {
+            const i = mockMemory.findIndex((x) => x.id === args.memoryId);
+            if (i >= 0) mockMemory.splice(i, 1);
+            return null;
+          }
+          case 'context_memory_delete_all': {
+            const before = mockMemory.length;
+            for (let i = mockMemory.length - 1; i >= 0; i--) if (mockMemory[i].workspaceId === args.workspaceId) mockMemory.splice(i, 1);
+            return before - mockMemory.length;
+          }
+          case 'context_memory_export':
+            return JSON.stringify({ format: 'nostd-memory', version: 1, memories: mockMemory });
           default:
             if (cmd.startsWith('plugin:')) return null;
             throw new Error(`Unhandled mocked Tauri IPC command: ${cmd}`);

@@ -437,6 +437,7 @@ impl ContextService {
             .map(|r| r.id)
             .collect();
         self.shared.db.delete_packages_for_workspace(workspace_id)?;
+        crate::context::memory::delete_all(&self.shared.db, workspace_id)?;
         self.remove_root_ids(&ids)
     }
 

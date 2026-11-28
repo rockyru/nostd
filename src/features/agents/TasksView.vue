@@ -31,6 +31,7 @@ import {
 } from '../../utils/tasks';
 import { providerShortLabel } from './providerInstall';
 import TaskContextSection from './TaskContextSection.vue';
+import TaskMemorySection from './TaskMemorySection.vue';
 import TaskOrchestrationSection from './TaskOrchestrationSection.vue';
 
 const agents = useAgentsStore();
@@ -367,6 +368,8 @@ function when(ms: number): string {
         </section>
 
         <TaskContextSection :task="detail" />
+
+        <TaskMemorySection :task="detail" />
 
         <TaskOrchestrationSection :task="detail" />
 

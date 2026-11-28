@@ -21,7 +21,7 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use crate::context::chunk::Chunk;
 use crate::error::AppError;
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 /// Package metadata rows kept per workspace (oldest are pruned).
 pub const PACKAGE_RETENTION: usize = 200;
 
@@ -117,7 +117,7 @@ pub struct ContextDb {
     conn: Mutex<Connection>,
 }
 
-fn db_err(e: rusqlite::Error) -> AppError {
+pub(crate) fn db_err(e: rusqlite::Error) -> AppError {
     AppError::StorageError(format!("context index: {e}"))
 }
 
@@ -198,7 +198,7 @@ impl ContextDb {
         })
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Connection>, AppError> {
+    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Connection>, AppError> {
         self.conn
             .lock()
             .map_err(|_| AppError::StorageError("context index connection poisoned".into()))
@@ -894,6 +894,33 @@ fn migrate(conn: &mut Connection) -> Result<(), AppError> {
         )
         .map_err(db_err)?;
     }
+    if current < 3 {
+        // SC-14 / CE-07: approved engineering memory and checkpoints.
+        // Bodies are redacted and bounded; source refs are relative.
+        tx.execute_batch(
+            "CREATE TABLE context_memory (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                repo_id TEXT,
+                kind TEXT NOT NULL CHECK (kind IN
+                    ('decision', 'convention', 'fact', 'blocker', 'checkpoint', 'review_finding')),
+                body TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 4096),
+                source_refs TEXT NOT NULL DEFAULT '{}',
+                origin TEXT NOT NULL CHECK (origin IN ('user', 'agent_proposal', 'review')),
+                status TEXT NOT NULL CHECK (status IN
+                    ('pending', 'approved', 'rejected', 'stale', 'superseded')),
+                status_reason TEXT,
+                supersedes_id TEXT REFERENCES context_memory(id) ON DELETE SET NULL,
+                created_ms INTEGER NOT NULL,
+                updated_ms INTEGER NOT NULL,
+                expires_ms INTEGER
+             );
+             CREATE INDEX idx_context_memory_ws
+                ON context_memory(workspace_id, status, updated_ms DESC);
+             INSERT INTO schema_version (version) VALUES (3);",
+        )
+        .map_err(db_err)?;
+    }
     tx.commit().map_err(db_err)
 }
 
@@ -986,6 +1013,42 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    /// v2 -> v3 (SC-14) adds `context_memory` and keeps existing rows.
+    #[test]
+    fn upgrade_from_v2_adds_memory_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context.db");
+        {
+            let db = ContextDb::open_path(&path).unwrap();
+            db.ensure_root("w", "r", "/x").unwrap();
+            let conn = db.lock().unwrap();
+            conn.execute_batch(
+                "DROP TABLE context_memory; DELETE FROM schema_version WHERE version = 3;",
+            )
+            .unwrap();
+        }
+        let db = ContextDb::open_path(&path).unwrap();
+        assert!(db.root("w", "r").unwrap().is_some());
+        let conn = db.lock().unwrap();
+        let v: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 3);
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM context_memory", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        // The body bound is enforced by SQL too.
+        let big = "x".repeat(4097);
+        assert!(conn
+            .execute(
+                "INSERT INTO context_memory (id, workspace_id, kind, body, origin, status,
+                 created_ms, updated_ms) VALUES ('m', 'w', 'fact', ?1, 'user', 'approved', 1, 1)",
+                [&big],
+            )
+            .is_err());
     }
 
     #[test]

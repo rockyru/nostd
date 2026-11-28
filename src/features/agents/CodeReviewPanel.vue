@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { AgentProviderId, ReviewDepth, ReviewDiffScope } from '../../ipc/types';
+import type { AgentProviderId, ReviewDepth, ReviewDiffScope, ReviewFinding } from '../../ipc/types';
 import type { ReviewRun } from '../../stores/review';
 import { REVIEW_DEPTH_LABELS, type ReviewerChoice } from '../../utils/codeReview';
 import {
@@ -62,6 +62,8 @@ const emit = defineEmits<{
   openFile: [file: string, line: number | null];
   dismiss: [findingIds: string[], reason: string];
   resolve: [findingId: string];
+  /** SC-14: propose the finding as a convention (pending until approved). */
+  remember: [finding: ReviewFinding];
   fix: [];
   setAutoFix: [enabled: boolean, rounds: number];
   stopLoop: [chainId: string];
@@ -479,6 +481,15 @@ function runPrimary(id: ReviewActionId): void {
                   Resolved
                 </button>
                 <button type="button" class="rv-link" @click="dismissingId = f.id">Dismiss</button>
+                <button
+                  type="button"
+                  class="rv-link"
+                  data-testid="review-finding-remember"
+                  title="Propose as engineering memory; it is used only after you approve it"
+                  @click="emit('remember', f)"
+                >
+                  Remember as convention
+                </button>
               </div>
             </div>
           </li>

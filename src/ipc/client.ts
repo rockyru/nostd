@@ -1884,3 +1884,55 @@ export async function driftGet(
     taskId: 'taskId' in target ? target.taskId : null,
   });
 }
+
+// SC-14: approved engineering memory and checkpoints.
+import type { MemoryInput, MemoryKind, MemoryRecord, MemoryWithConflicts, SnapshotRestore } from './types';
+
+export async function memoryList(workspaceId: string): Promise<MemoryRecord[]> {
+  return invoke<MemoryRecord[]>('context_memory_list', { workspaceId });
+}
+
+export async function memoryCreate(workspaceId: string, input: MemoryInput): Promise<MemoryWithConflicts> {
+  return invoke<MemoryWithConflicts>('context_memory_create', { workspaceId, input });
+}
+
+export async function memoryApprove(workspaceId: string, memoryId: string): Promise<MemoryWithConflicts> {
+  return invoke<MemoryWithConflicts>('context_memory_approve', { workspaceId, memoryId });
+}
+
+export async function memoryReject(workspaceId: string, memoryId: string): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('context_memory_reject', { workspaceId, memoryId });
+}
+
+export async function memoryEdit(
+  workspaceId: string,
+  memoryId: string,
+  body: string,
+  kind: MemoryKind | null = null,
+): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('context_memory_edit', { workspaceId, memoryId, body, kind });
+}
+
+export async function memorySupersede(workspaceId: string, memoryId: string, supersedesId: string): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('context_memory_supersede', { workspaceId, memoryId, supersedesId });
+}
+
+export async function memoryDelete(workspaceId: string, memoryId: string): Promise<void> {
+  return invoke<void>('context_memory_delete', { workspaceId, memoryId });
+}
+
+export async function memoryDeleteAll(workspaceId: string): Promise<number> {
+  return invoke<number>('context_memory_delete_all', { workspaceId });
+}
+
+export async function memoryExport(workspaceId: string): Promise<string> {
+  return invoke<string>('context_memory_export', { workspaceId });
+}
+
+export async function snapshotCreate(workspaceId: string, taskId: string, nextSteps: string): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('context_snapshot_create', { workspaceId, taskId, nextSteps });
+}
+
+export async function snapshotRestore(workspaceId: string, taskId: string): Promise<SnapshotRestore> {
+  return invoke<SnapshotRestore>('context_snapshot_restore', { workspaceId, taskId });
+}

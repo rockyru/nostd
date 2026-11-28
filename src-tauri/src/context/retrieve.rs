@@ -57,11 +57,13 @@ pub const INSTRUCTION_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md"];
 const MAX_STORED_QUERY_CHARS: usize = 512;
 
 /// Category allocations at the 12k reference budget (CE §7). The 1k for
-/// approved memory is not used yet (no memory slice), so it is spare space
-/// that redistribution hands to whichever category still has candidates.
+/// approved memory (SC-14) is taken only by approved records; whatever they
+/// leave is spare space that redistribution hands to whichever category
+/// still has candidates.
 const REFERENCE_BUDGET: usize = 12_000;
 const ALLOC_INSTRUCTIONS: usize = 2_000;
 const ALLOC_DIFF: usize = 1_000;
+const ALLOC_MEMORY: usize = 1_000;
 /// Render overhead (CE §7 manifest share), counted during assembly so the
 /// rendered Markdown stays within the shown estimate: a fixed header
 /// (untrusted-data note, package/strategy/token lines, truncation notes)
@@ -119,6 +121,8 @@ pub mod category {
     pub const CODE: &str = "code";
     pub const TESTS_CONTRACTS: &str = "tests_contracts";
     pub const DIFF_DIAGNOSTICS: &str = "diff_diagnostics";
+    /// Approved engineering memory (SC-14).
+    pub const MEMORY: &str = "memory";
 }
 
 pub mod reason {
@@ -132,6 +136,8 @@ pub mod reason {
     pub const REQUIRED_ACCEPTANCE: &str = "required_acceptance_criterion";
     /// From a repository another in-scope repository declares it depends on.
     pub const DECLARED_DEPENDENCY: &str = "declared_dependency";
+    /// An approved, non-stale engineering memory record (SC-14).
+    pub const APPROVED_MEMORY: &str = "approved_memory";
 }
 
 /// Keys of `excludedCounts` (always all present).
@@ -403,6 +409,9 @@ pub enum EvidenceKind {
     Diff,
     /// A requirement or acceptance-criterion line of a spec.md (SC-09).
     Spec,
+    /// An approved memory record (SC-14); `relative_path` is
+    /// `memory/<id>`, the body comes from `context.db`, not a file.
+    Memory,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1003,6 +1012,21 @@ pub fn retrieve_with(
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Assembled, AppError> {
+    retrieve_full(db, roots, req, spec_items, &[], cancel, deadline)
+}
+
+/// [`retrieve_with`] plus approved memory items (SC-14), placed after the
+/// mandatory items within the memory allocation (1k at 12k, scaled). A
+/// record that does not fit is left out (`budget` count); none is cut.
+pub fn retrieve_full(
+    db: &ContextDb,
+    roots: &[RetrievalRoot],
+    req: &ContextRequest,
+    spec_items: &[ContextEvidence],
+    memory_items: &[ContextEvidence],
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<Assembled, AppError> {
     req.validate()?;
     for id in &req.repo_ids {
         if !roots.iter().any(|r| &r.repo_id == id) {
@@ -1528,6 +1552,25 @@ pub fn retrieve_with(
         );
     }
     let mut used_total = mandatory + req_cost + ac_cost;
+    let mut memory: Vec<ContextEvidence> = Vec::new();
+    if !memory_items.is_empty() {
+        let allocated = scaled(ALLOC_MEMORY, budget);
+        let mut used = 0usize;
+        for e in memory_items {
+            let c = item_cost(e);
+            if used + c <= allocated && used_total + c <= available {
+                used += c;
+                used_total += c;
+                memory.push(e.clone());
+            } else {
+                counts.bump(excluded::BUDGET);
+            }
+        }
+        alloc.insert(
+            category::MEMORY.to_string(),
+            CategoryUse { allocated, used },
+        );
+    }
     let mut selected: Vec<Guarded> = Vec::new();
     // Mandatory items (instructions and spec lines) are never duplicated.
     let reserved: Vec<ContextEvidence> = instructions
@@ -1587,15 +1630,17 @@ pub fn retrieve_with(
     let mut evidence: Vec<ContextEvidence> = spec_reqs.into_iter().cloned().collect();
     evidence.extend(instructions);
     evidence.extend(spec_acs.into_iter().cloned());
+    evidence.extend(memory);
     evidence.extend(selected.into_iter().map(|g| g.evidence));
     // Declared cross-repository edges (SC-12): mark evidence of an in-scope
     // dependency, and name the out-of-scope ones without including them.
     for root in roots {
         if !root.declared_dependents.is_empty() {
-            for e in evidence
-                .iter_mut()
-                .filter(|e| e.repo_id == root.repo_id && e.kind != EvidenceKind::Spec)
-            {
+            for e in evidence.iter_mut().filter(|e| {
+                e.repo_id == root.repo_id
+                    && e.kind != EvidenceKind::Spec
+                    && e.kind != EvidenceKind::Memory
+            }) {
                 if !e
                     .reason_codes
                     .iter()

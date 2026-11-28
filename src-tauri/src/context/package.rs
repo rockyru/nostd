@@ -10,13 +10,14 @@ use std::time::Instant;
 
 use crate::context::db::{now_ms, ContextDb, PackageRow};
 use crate::context::indexer::read_text_checked;
+use crate::context::memory;
 use crate::context::policy::{is_denied, language_for};
 use crate::context::retrieve::{
     contains_secret, diff_sections, slice_lines, Assembled, ContextEvidence, DiffSections,
     EvidenceKind,
 };
 use crate::context::retrieve::{
-    neutralize_body, retrieve_with, ContextRequest, RetrievalRoot, TaskContextMeta,
+    neutralize_body, retrieve_full, ContextRequest, RetrievalRoot, TaskContextMeta,
     RENDER_REPO_NAME_CHARS,
 };
 use crate::context::sha256_hex;
@@ -150,12 +151,32 @@ pub struct ContextPackagePreview {
 /// secret scan run again; only items still identical get a body.
 /// `roots` maps repository ids still in the workspace to canonical roots.
 pub fn preview(m: ContextManifest, roots: &HashMap<String, PathBuf>) -> ContextPackagePreview {
+    preview_with_memory(m, roots, &|_| None)
+}
+
+/// [`preview`] where memory items (SC-14) get their current body from
+/// `memory(relative_path)`; `None` (stale, rejected, deleted) omits it.
+pub fn preview_with_memory(
+    m: ContextManifest,
+    roots: &HashMap<String, PathBuf>,
+    memory: &dyn Fn(&str) -> Option<String>,
+) -> ContextPackagePreview {
     let mut texts: HashMap<(String, String), Option<String>> = HashMap::new();
     let mut diffs: HashMap<String, DiffSections> = HashMap::new();
     let mut items = Vec::with_capacity(m.body.evidence.len());
     for ev in &m.body.evidence {
         let mut evidence = ev.clone();
         let (status, body) = (|| {
+            if ev.kind == EvidenceKind::Memory {
+                return match memory(&ev.relative_path) {
+                    None => (PreviewStatus::Stale, None),
+                    Some(b) if sha256_hex(b.as_bytes()) != ev.content_hash => {
+                        (PreviewStatus::Stale, None)
+                    }
+                    Some(b) if contains_secret(&b) => (PreviewStatus::Secret, None),
+                    Some(b) => (PreviewStatus::Ok, Some(b)),
+                };
+            }
             if is_denied(&ev.relative_path) {
                 return (PreviewStatus::Denied, None);
             }
@@ -234,6 +255,7 @@ fn location(e: &ContextEvidence, repo: &str) -> String {
     let path = escape_inline(&e.relative_path);
     match e.kind {
         EvidenceKind::Diff => format!("{repo}:{path} (diff)"),
+        EvidenceKind::Memory => format!("approved {path}"),
         _ => format!("{repo}:{path}:{}-{}", e.start_line, e.end_line),
     }
 }
@@ -305,6 +327,7 @@ pub fn render(p: &ContextPackagePreview, repo_names: &HashMap<String, String>) -
         let fence = fence_for(&body);
         let lang = match e.kind {
             EvidenceKind::Diff => "diff",
+            EvidenceKind::Memory => "text",
             _ => language_for(&e.relative_path).unwrap_or(""),
         };
         out.push_str(&format!(
@@ -330,7 +353,8 @@ impl ContextService {
             .unwrap_or_else(|| format!("ctxr-{}", uuid::Uuid::new_v4()));
         let flag = self.register_retrieval(&op);
         let deadline = Instant::now() + req.strategy.params().time_bound;
-        let res = retrieve_with(self.db(), roots, req, &[], &flag, deadline);
+        let memory = self.memory_items(roots, req);
+        let res = retrieve_full(self.db(), roots, req, &[], &memory, &flag, deadline);
         self.finish_retrieval(&op, &flag);
         let m = new_manifest(res?);
         persist(self.db(), &m)?;
@@ -357,7 +381,8 @@ impl ContextService {
             .unwrap_or_else(|| format!("ctxr-{}", uuid::Uuid::new_v4()));
         let flag = self.register_retrieval(&op);
         let deadline = Instant::now() + req.strategy.params().time_bound;
-        let res = retrieve_with(self.db(), roots, req, spec_items, &flag, deadline);
+        let memory = self.memory_items(roots, req);
+        let res = retrieve_full(self.db(), roots, req, spec_items, &memory, &flag, deadline);
         self.finish_retrieval(&op, &flag);
         let mut body = res?;
         for (id, head) in spec_heads {
@@ -395,7 +420,30 @@ impl ContextService {
         package_id: &str,
         roots: &HashMap<String, PathBuf>,
     ) -> Result<ContextPackagePreview, AppError> {
-        Ok(preview(self.package(workspace_id, package_id)?, roots))
+        let db = self.db();
+        let lookup = |rel: &str| memory::preview_body(db, workspace_id, rel);
+        Ok(preview_with_memory(
+            self.package(workspace_id, package_id)?,
+            roots,
+            &lookup,
+        ))
+    }
+
+    /// Approved memory for a request (SC-14). A failure only drops memory
+    /// from the package; retrieval itself goes on.
+    fn memory_items(&self, roots: &[RetrievalRoot], req: &ContextRequest) -> Vec<ContextEvidence> {
+        let map: HashMap<String, PathBuf> = roots
+            .iter()
+            .map(|r| (r.repo_id.clone(), r.canonical_root.clone()))
+            .collect();
+        memory::retrieval_items(
+            self.db(),
+            &req.workspace_id,
+            &req.repo_ids,
+            req.task_id.as_deref(),
+            &map,
+        )
+        .unwrap_or_default()
     }
 
     pub fn package_list(&self, workspace_id: &str) -> Result<Vec<ContextPackageSummary>, AppError> {
