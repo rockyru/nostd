@@ -278,6 +278,9 @@ pub fn run() {
             commands::specs::speckit_discover,
             commands::specs::speckit_import_preview,
             commands::specs::speckit_import,
+            commands::specs::speckit_action_preview,
+            commands::specs::speckit_action_run,
+            commands::specs::speckit_action_cancel,
             commands::specs::spec_approve,
             commands::specs::plan_approve,
             commands::specs::plan_get,
@@ -304,6 +307,17 @@ pub fn run() {
             commands::context::context_package_render,
             commands::context::context_package_list,
             commands::context::task_context_build,
+            commands::context::context_memory_list,
+            commands::context::context_memory_create,
+            commands::context::context_memory_approve,
+            commands::context::context_memory_reject,
+            commands::context::context_memory_edit,
+            commands::context::context_memory_supersede,
+            commands::context::context_memory_delete,
+            commands::context::context_memory_delete_all,
+            commands::context::context_memory_export,
+            commands::context::context_snapshot_create,
+            commands::context::context_snapshot_restore,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

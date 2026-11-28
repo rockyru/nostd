@@ -86,7 +86,7 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Read-only discovery without the CLI | Exists (SC-05) | path canonicalisation helpers | SC-05 |
 | Detect `specify` CLI version | Exists (SC-05, `--version` only) | allowlisted binary resolution (`platform.rs`) | SC-05 |
 | Map external ids by provenance, never rewrite | Exists (SC-05, configurable patterns) | `artifact_bindings` (SC-04) | SC-05 |
-| Setup / upgrade / agent commands with preview | Missing | approval UI patterns | SC-13 (P1) |
+| Setup / upgrade / agent commands with preview | Exists (SC-13) | approval UI patterns | SC-13 (P1) |
 | Extensions / repository scripts never auto-run | Unsupported by design | — | — |
 
 ### 2.5 Context engine (CE-02…CE-06, SDD-008)
@@ -121,7 +121,7 @@ Each row is one requirement from the specs, mapped to its current state, what is
 
 | Item | State | Slice |
 |---|---|---|
-| CE-07 engineering memory and checkpoints | Missing | SC-14 |
+| CE-07 engineering memory and checkpoints | Exists (SC-14) | SC-14 |
 | CE-09 CLI / MCP | Missing | SC-15 |
 | SDD-016 PR / CI links to specs and tasks | Partial (Ops data exists, no links) | SC-16 |
 | SDD-12 slice / CE-10 benchmarks and hardening | Missing | SC-17 |

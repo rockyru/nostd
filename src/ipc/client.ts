@@ -1536,6 +1536,9 @@ export async function reviewImportLegacy(
 
 // SC-08: retrieval and context packages. Ids only; scope resolved in Rust.
 import type {
+  SpeckitAction,
+  SpeckitActionPreview,
+  SpeckitActionResult,
   SpeckitDiscovery,
   SpeckitIdPattern,
   SpeckitImportPreview,
@@ -1655,6 +1658,26 @@ export async function speckitImport(
     patterns,
     patternsDigest,
   });
+}
+
+export async function speckitActionPreview(
+  workspaceId: string,
+  repoId: string,
+  action: SpeckitAction,
+): Promise<SpeckitActionPreview> {
+  return invoke<SpeckitActionPreview>('speckit_action_preview', { workspaceId, repoId, action });
+}
+
+export async function speckitActionRun(
+  workspaceId: string,
+  previewId: string,
+  acknowledgeIgnored = false,
+): Promise<SpeckitActionResult> {
+  return invoke<SpeckitActionResult>('speckit_action_run', { workspaceId, previewId, acknowledgeIgnored });
+}
+
+export async function speckitActionCancel(previewId: string): Promise<boolean> {
+  return invoke<boolean>('speckit_action_cancel', { previewId });
 }
 
 export async function exportSpec(workspaceId: string, specId: string): Promise<SpecExport> {
@@ -1864,4 +1887,56 @@ export async function driftGet(
     specId: 'specId' in target ? target.specId : null,
     taskId: 'taskId' in target ? target.taskId : null,
   });
+}
+
+// SC-14: approved engineering memory and checkpoints.
+import type { MemoryInput, MemoryKind, MemoryRecord, MemoryWithConflicts, SnapshotRestore } from './types';
+
+export async function memoryList(workspaceId: string): Promise<MemoryRecord[]> {
+  return invoke<MemoryRecord[]>('context_memory_list', { workspaceId });
+}
+
+export async function memoryCreate(workspaceId: string, input: MemoryInput): Promise<MemoryWithConflicts> {
+  return invoke<MemoryWithConflicts>('context_memory_create', { workspaceId, input });
+}
+
+export async function memoryApprove(workspaceId: string, memoryId: string): Promise<MemoryWithConflicts> {
+  return invoke<MemoryWithConflicts>('context_memory_approve', { workspaceId, memoryId });
+}
+
+export async function memoryReject(workspaceId: string, memoryId: string): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('context_memory_reject', { workspaceId, memoryId });
+}
+
+export async function memoryEdit(
+  workspaceId: string,
+  memoryId: string,
+  body: string,
+  kind: MemoryKind | null = null,
+): Promise<MemoryWithConflicts> {
+  return invoke<MemoryWithConflicts>('context_memory_edit', { workspaceId, memoryId, body, kind });
+}
+
+export async function memorySupersede(workspaceId: string, memoryId: string, supersedesId: string): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('context_memory_supersede', { workspaceId, memoryId, supersedesId });
+}
+
+export async function memoryDelete(workspaceId: string, memoryId: string): Promise<void> {
+  return invoke<void>('context_memory_delete', { workspaceId, memoryId });
+}
+
+export async function memoryDeleteAll(workspaceId: string): Promise<number> {
+  return invoke<number>('context_memory_delete_all', { workspaceId });
+}
+
+export async function memoryExport(workspaceId: string): Promise<string> {
+  return invoke<string>('context_memory_export', { workspaceId });
+}
+
+export async function snapshotCreate(workspaceId: string, taskId: string, nextSteps: string): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('context_snapshot_create', { workspaceId, taskId, nextSteps });
+}
+
+export async function snapshotRestore(workspaceId: string, taskId: string): Promise<SnapshotRestore> {
+  return invoke<SnapshotRestore>('context_snapshot_restore', { workspaceId, taskId });
 }

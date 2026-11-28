@@ -1,4 +1,5 @@
 import type {
+  SpeckitAction,
   SpecSummary,
   SpeckitDiscovery,
   SpeckitFeaturePreview,
@@ -73,4 +74,54 @@ export function previewStatusLabel(f: SpeckitFeaturePreview): string {
   if (f.status === 'new') return 'New';
   if (f.status === 'unchanged') return 'Already imported';
   return 'Changed: re-import';
+}
+
+// SC-13: optional CLI actions and agent-side commands.
+
+export const SPECKIT_INSTALL_HINT = 'Install Spec Kit yourself (`uv tool install specify-cli`); nostd never installs it';
+
+/**
+ * `^[a-z0-9-]{1,32}$` without a leading `-` (so a key is never read as an
+ * option such as `--force`), as the backend checks.
+ */
+export function validIntegrationKey(key: string): boolean {
+  return /^[a-z0-9-]{1,32}$/.test(key) && !key.startsWith('-');
+}
+
+export type SpeckitActionKind = SpeckitAction['kind'];
+
+export const SPECKIT_ACTION_LABEL: Record<SpeckitActionKind, string> = {
+  init_here: 'Init in this repository',
+  integration_upgrade: 'Upgrade integration',
+  integration_status: 'Integration status',
+};
+
+/** The action to preview, or null when the integration key is invalid. */
+export function buildSpeckitAction(kind: SpeckitActionKind, integration: string): SpeckitAction | null {
+  if (kind === 'integration_status') return { kind };
+  const key = integration.trim();
+  return validIntegrationKey(key) ? { kind, integration: key } : null;
+}
+
+/** Documented Spec Kit agent commands (agent-side slash commands, never shell). */
+export const SPECKIT_COMMANDS = [
+  'constitution',
+  'specify',
+  'clarify',
+  'plan',
+  'checklist',
+  'tasks',
+  'analyze',
+  'implement',
+  'converge',
+] as const;
+export type SpeckitCommand = (typeof SPECKIT_COMMANDS)[number];
+
+/** `.` = `/speckit.plan`, `-` = `/speckit-plan` (spelling differs by integration). */
+export type SpeckitSpelling = '.' | '-';
+
+/** The composer text: `/speckit.<cmd> <args>` (one line; args trimmed). */
+export function speckitCommandText(cmd: SpeckitCommand, args: string, spelling: SpeckitSpelling = '.'): string {
+  const a = args.replace(/\s+/g, ' ').trim();
+  return `/speckit${spelling}${cmd}${a ? ` ${a}` : ''}`;
 }

@@ -13,6 +13,7 @@ pub mod drift;
 pub mod files;
 pub mod parser;
 pub mod speckit;
+pub mod speckit_actions;
 pub mod stage_context;
 pub mod traceability;
 pub mod validation;

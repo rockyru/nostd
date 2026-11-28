@@ -401,3 +401,77 @@ test.describe('nostd context package (SC-08)', () => {
     tracker.assertClean();
   });
 });
+
+test.describe('engineering memory and Spec Kit agent commands (SC-13, SC-14)', () => {
+  test('adds approved memory in the Context tab and approves a task proposal', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+
+    // A proposal from a task stays pending.
+    await page.getByTestId('agents-tab-tasks').click();
+    const view = page.getByTestId('tasks-view');
+    await view.getByTestId('task-new').click();
+    await view.getByLabel('Task title').fill('Memory task');
+    await view.getByTestId('task-create').click();
+    await view.getByTestId('task-row').click();
+    const tm = view.getByTestId('task-memory');
+    await tm.getByRole('button', { name: 'Propose memory…' }).click();
+    await tm.getByLabel('Proposed memory text').fill('Use typed IPC only');
+    await tm.getByRole('button', { name: 'Propose', exact: true }).click();
+    await expect(tm).toContainText('Proposed.');
+
+    await page.getByTestId('agents-tab-sessions').click();
+    await page.getByRole('tab', { name: 'Context' }).click();
+    const mem = page.getByTestId('memory-section');
+    await expect(mem.getByTestId('memory-pending')).toHaveCount(1);
+    await expect(mem.getByTestId('memory-approved')).toHaveCount(0);
+    await mem.getByTestId('memory-approve').click();
+    await expect(mem.getByTestId('memory-approved')).toHaveCount(1);
+    await expect(mem.getByTestId('memory-pending')).toHaveCount(0);
+
+    await mem.getByTestId('memory-add-open').click();
+    await mem.getByLabel('Memory text').fill('Errors use AppError');
+    await mem.getByTestId('memory-add-save').click();
+    await expect(mem.getByTestId('memory-approved')).toHaveCount(2);
+    await expect(mem).toContainText('Errors use AppError');
+
+    tracker.assertClean();
+  });
+
+  test('inserts a Spec Kit command into the session composer without sending', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    const composer = page.getByPlaceholder('Ask anything about this project...');
+    await composer.fill('hello');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: hello');
+
+    await page.getByTestId('agents-tab-specs').click();
+    const specs = page.getByTestId('specs-view');
+    await specs.getByTestId('speckit-open').click();
+    const dialog = specs.getByTestId('speckit-dialog');
+    await dialog.getByTestId('speckit-preview').click();
+    await dialog.getByTestId('speckit-import').click();
+    await dialog.getByTestId('speckit-import-confirm').click();
+    await dialog.getByRole('button', { name: 'Close' }).click();
+
+    await specs.getByTestId('speckit-agent-open-list').click();
+    const cmd = specs.getByTestId('speckit-agent-cmd');
+    await cmd.getByTestId('speckit-agent-command').selectOption('plan');
+    await cmd.getByTestId('speckit-agent-args').fill('use the existing auth module');
+    await expect(cmd.getByTestId('speckit-agent-preview')).toHaveText('/speckit.plan use the existing auth module');
+    await cmd.getByLabel('/speckit-plan').check();
+    await expect(cmd.getByTestId('speckit-agent-preview')).toHaveText('/speckit-plan use the existing auth module');
+    await cmd.getByTestId('speckit-agent-insert').click();
+
+    await expect(composer).toHaveValue('/speckit-plan use the existing auth module');
+    // Inserted, not sent.
+    await expect(page.locator('.user-bubble')).toHaveCount(1);
+
+    tracker.assertClean();
+  });
+});

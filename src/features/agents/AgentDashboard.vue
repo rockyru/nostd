@@ -17,7 +17,9 @@ import type {
   AgentSessionEnvironment,
   PromptAttachment,
 } from '../../ipc/types';
-import { agentSessionEnvironment, openGithubUrl } from '../../ipc/client';
+import { agentSessionEnvironment, formatIpcError, memoryCreate, openGithubUrl } from '../../ipc/client';
+import type { ReviewFinding } from '../../ipc/types';
+import { findingMemoryBody } from '../../utils/memory';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
@@ -39,8 +41,9 @@ import AgentComposer, {
 import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
 import AgentOrchestrationView from './AgentOrchestrationView.vue';
 import ContextPackageSection from './ContextPackageSection.vue';
+import MemorySection from './MemorySection.vue';
 import { contextStrategyFor, lastPromptText } from '../../utils/contextPackage';
-import { composerHandoffTick, takeComposerAttachment } from '../../utils/composerHandoff';
+import { composerHandoffTick, takeComposerAttachment, takeComposerDraft } from '../../utils/composerHandoff';
 import CodeReviewPanel from './CodeReviewPanel.vue';
 import { useReviewStore } from '../../stores/review';
 import { useGitHubStore } from '../../stores/github';
@@ -1476,6 +1479,48 @@ async function openContextEvidence(repoId: string, relativePath: string, line: n
   await openFileInSplit(relativePath, line);
 }
 
+// SC-14: "Remember as convention" proposes a pending memory record.
+const memorySectionRef = ref<InstanceType<typeof MemorySection> | null>(null);
+const memoryNotice = ref<string | null>(null);
+// Records change elsewhere (task proposals, source edits): reload on show.
+watch(
+  () => inspectorTab.value === 'context' && showInspector.value,
+  (visible) => {
+    if (visible) void memorySectionRef.value?.load();
+  },
+);
+async function rememberFinding(f: ReviewFinding): Promise<void> {
+  const ws = workspace.activeGroup?.id;
+  const run = reviewRun.value;
+  if (!ws || !run) return;
+  const repoId = contextRepo.value?.workspaceId ?? null;
+  const base = {
+    repoId,
+    kind: 'convention' as const,
+    body: findingMemoryBody(f.title, f.detail),
+    reviewRunId: run.reviewSessionId,
+    propose: true,
+  };
+  try {
+    try {
+      await memoryCreate(ws, {
+        ...base,
+        files: repoId && f.file && f.line ? [{ repoId, path: f.file, startLine: f.line, endLine: f.line }] : [],
+      });
+    } catch {
+      // The location may not resolve in the repository root (e.g. a run
+      // worktree): keep the proposal without a source reference.
+      await memoryCreate(ws, base);
+    }
+    memoryNotice.value = 'Proposed as memory. It is used only after you approve it below.';
+    inspectorTab.value = 'context';
+    await memorySectionRef.value?.load();
+  } catch (err) {
+    memoryNotice.value = formatIpcError(err);
+    inspectorTab.value = 'context';
+  }
+}
+
 function attachContextPackage(name: string, content: string): void {
   composerRef.value?.addTextAttachment(name, content);
 }
@@ -1487,6 +1532,9 @@ watch(
     if (!composerRef.value) return;
     const item = takeComposerAttachment(agents.activeSessionId);
     if (item) composerRef.value.addTextAttachment(item.name, item.content);
+    // SC-13: `/speckit.<cmd>` text inserted into the draft (not sent).
+    const draft = takeComposerDraft(agents.activeSessionId);
+    if (draft) composerRef.value.insertDraftText(draft);
   },
   { flush: 'post', immediate: true },
 );
@@ -3504,6 +3552,8 @@ const orchestrationRunning = computed(
             @open-evidence="openContextEvidence"
             @attach="attachContextPackage"
           />
+          <p v-if="memoryNotice" class="insp-empty" role="status" data-testid="memory-notice">{{ memoryNotice }}</p>
+          <MemorySection v-if="workspace.activeGroup" ref="memorySectionRef" class="insp-divider-top" />
 
           <section class="insp-section insp-divider-top">
             <div class="insp-title-row">
@@ -3653,6 +3703,7 @@ const orchestrationRunning = computed(
             @open-file="onOpenReviewFile"
             @dismiss="(ids, reason) => reviewRun && review.dismiss(reviewRun.reviewSessionId, ids, reason)"
             @resolve="(id) => reviewRun && review.resolveFinding(reviewRun.reviewSessionId, id)"
+            @remember="rememberFinding"
             @cancel="review.cancelReview"
             @fix="onFixReviewFindings"
           />

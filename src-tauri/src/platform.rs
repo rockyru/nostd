@@ -207,7 +207,8 @@ pub fn resolve_gh_binary() -> Option<PathBuf> {
 }
 
 /// The Spec Kit CLI (`uv tool install specify-cli` puts it in
-/// `~/.local/bin`). Only `specify --version` is ever run (SC-05).
+/// `~/.local/bin`). Discovery only runs `specify --version` (SC-05); the
+/// previewed, user-confirmed actions are in `specs::speckit_actions` (SC-13).
 pub fn resolve_specify_binary() -> Option<PathBuf> {
     resolve_allowlisted_binary(
         "specify",

@@ -8,6 +8,7 @@
 pub mod chunk;
 pub mod db;
 pub mod indexer;
+pub mod memory;
 pub mod package;
 pub mod policy;
 pub mod retrieve;

@@ -658,7 +658,8 @@ fn context_db_upgrades_from_schema_v1() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
-            "DROP TABLE context_packages; DELETE FROM schema_version WHERE version > 1;",
+            "DROP TABLE context_packages; DROP TABLE context_memory;
+             DELETE FROM schema_version WHERE version > 1;",
         )
         .unwrap();
     }

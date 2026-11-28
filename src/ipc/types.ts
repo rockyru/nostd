@@ -1401,7 +1401,7 @@ export interface ContextEvidence {
   estimatedTokens: number;
   stale: boolean;
   /** `spec`: a requirement / acceptance-criterion line of spec.md (SC-09). */
-  kind: 'instruction' | 'code' | 'diff' | 'spec';
+  kind: 'instruction' | 'code' | 'diff' | 'spec' | 'memory';
   category: 'instructions' | 'code' | 'tests_contracts' | 'diff_diagnostics' | 'spec';
 }
 
@@ -1873,4 +1873,118 @@ export interface DriftItem {
   reason: string;
   detail: string;
   remediation: DriftRemediation;
+}
+
+// ---------------------------------------------------------------------------
+// Optional Spec Kit CLI actions (SC-13)
+
+/** `--force` is never sent; the backend refuses it. */
+export type SpeckitAction =
+  | { kind: 'init_here'; integration: string }
+  | { kind: 'integration_upgrade'; integration: string }
+  | { kind: 'integration_status' };
+
+export interface SpeckitAffectedPath {
+  path: string;
+  exists: boolean;
+  dirty: boolean;
+  /** Gitignored: contents are hashed and Run needs an acknowledgement. */
+  ignored: boolean;
+}
+
+export interface SpeckitActionPreview {
+  previewId: string;
+  action: SpeckitAction['kind'];
+  argv: string[];
+  /** Resolved binary; null = not installed (Run disabled). */
+  binary: string | null;
+  paths: SpeckitAffectedPath[];
+  requiresAck: boolean;
+  blocked: boolean;
+  blockReason: string | null;
+  expiresMs: number;
+}
+
+export interface SpeckitActionResult {
+  argv: string[];
+  exitCode: number | null;
+  timedOut: boolean;
+  canceled: boolean;
+  output: string;
+  changedPaths: string[];
+  unexpectedPaths: string[];
+  verdict: SpeckitVerdict;
+  /** The expected artifacts exist (exit 0 alone is never success). */
+  success: boolean;
+  message: string;
+}
+
+// ---------------------------------------------------------------------------
+// Approved engineering memory and checkpoints (SC-14)
+
+export type MemoryKind = 'decision' | 'convention' | 'fact' | 'blocker' | 'checkpoint' | 'review_finding';
+export type MemoryOrigin = 'user' | 'agent_proposal' | 'review' | 'task';
+export type MemoryStatus = 'pending' | 'approved' | 'rejected' | 'stale' | 'superseded';
+
+export interface MemorySourceFile {
+  repoId: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  contentHash: string;
+}
+
+export interface CheckpointFacts {
+  taskTitle: string;
+  requirementKeys: string[];
+  changeSet: { repoId: string; treeId: string | null }[];
+  validation: { label: string; result: string }[];
+  blockers: string[];
+  nextSteps: string;
+}
+
+export interface MemorySourceRefs {
+  files: MemorySourceFile[];
+  taskId: string | null;
+  reviewRunId: string | null;
+  checkpoint?: CheckpointFacts;
+}
+
+export interface MemoryRecord {
+  id: string;
+  workspaceId: string;
+  repoId: string | null;
+  kind: MemoryKind;
+  body: string;
+  sourceRefs: MemorySourceRefs;
+  origin: MemoryOrigin;
+  status: MemoryStatus;
+  statusReason: string | null;
+  supersedesId: string | null;
+  createdMs: number;
+  updatedMs: number;
+  expiresMs: number | null;
+}
+
+export interface MemoryInput {
+  repoId?: string | null;
+  kind: Exclude<MemoryKind, 'checkpoint'>;
+  body: string;
+  files?: { repoId: string; path: string; startLine: number; endLine: number }[];
+  taskId?: string | null;
+  reviewRunId?: string | null;
+  /** true: pending until approved (proposal from a review finding or task; origin `review` / `task`). */
+  propose?: boolean;
+  expiresMs?: number | null;
+}
+
+export interface MemoryWithConflicts {
+  memory: MemoryRecord;
+  /** Approved records with the same kind and an overlapping source range. */
+  conflicts: MemoryRecord[];
+}
+
+export interface SnapshotRestore {
+  checkpoint: MemoryRecord | null;
+  staleItems: string[];
 }
