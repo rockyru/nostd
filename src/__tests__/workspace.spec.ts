@@ -13,6 +13,9 @@ vi.mock('../ipc/client', async (importOriginal) => {
     readFile: vi.fn(),
     readMediaFile: vi.fn(),
     openHtmlInBrowser: vi.fn(),
+    agentReadFile: vi.fn(),
+    agentReadMediaFile: vi.fn(),
+    agentOpenHtmlInBrowser: vi.fn(),
     writeFile: vi.fn(),
     listRecentWorkspaces: vi.fn(),
     setWorkspacePinned: vi.fn(),
@@ -151,6 +154,77 @@ describe('workspace store', () => {
     vi.mocked(ipcClient.openHtmlInBrowser).mockResolvedValueOnce();
     await store.openInBrowser('site/index.html');
     expect(ipcClient.openHtmlInBrowser).toHaveBeenCalledWith('site/index.html');
+  });
+
+  it('opens agent files from the open folder normally and from an agent worktree read-only', async () => {
+    vi.mocked(ipcClient.openWorkspace).mockResolvedValue({
+      canonicalPath: '/src/app',
+      name: 'app',
+    });
+    vi.mocked(ipcClient.listDirectory).mockResolvedValue([]);
+    const store = useWorkspaceStore();
+    await store.openWorkspacePath('/src/app');
+    store.workspaceId = 'ws-1';
+
+    // Non-isolated session: normal tab, HTML goes to the browser.
+    vi.mocked(ipcClient.readFile).mockResolvedValueOnce({
+      relativePath: 'src/main.ts',
+      content: 'x',
+      sizeBytes: 1,
+      modifiedMs: 1,
+    });
+    await store.openAgentFile('/src/app', '/src/app/src/main.ts');
+    expect(store.activeTab?.relativePath).toBe('src/main.ts');
+    expect(store.activeTab?.agentSource).toBeFalsy();
+    vi.mocked(ipcClient.openHtmlInBrowser).mockResolvedValueOnce();
+    await store.openAgentFile(null, 'site/index.html');
+    expect(ipcClient.openHtmlInBrowser).toHaveBeenCalledWith('site/index.html');
+
+    // Isolated session: read from its worktree, read-only, never persisted.
+    const wt = '/src/app-wt-abc';
+    vi.mocked(ipcClient.agentReadFile).mockResolvedValueOnce({
+      relativePath: 'docs/plan.md',
+      content: '# Plan',
+      sizeBytes: 6,
+      modifiedMs: 2,
+    });
+    vi.mocked(ipcClient.saveOpenTabs).mockClear();
+    await store.openAgentFile(wt, `${wt}/docs/plan.md`);
+    expect(ipcClient.agentReadFile).toHaveBeenCalledWith(wt, 'docs/plan.md');
+    expect(store.activeTab?.relativePath).toBe(`${wt}/docs/plan.md`);
+    expect(store.activeTab?.content).toBe('# Plan');
+    expect(store.activeTab?.agentSource).toEqual({ workdir: wt, relativePath: 'docs/plan.md' });
+    expect(store.activeTab?.name).toBe('plan.md · app-wt-abc');
+    expect(await store.saveActiveTab()).toBe(false);
+    expect(ipcClient.writeFile).not.toHaveBeenCalled();
+    // Opening another file persists the tab list; the agent tab is left out.
+    vi.mocked(ipcClient.readFile).mockResolvedValueOnce({
+      relativePath: 'README.md',
+      content: 'r',
+      sizeBytes: 1,
+      modifiedMs: 1,
+    });
+    await store.openFile('README.md');
+    const persisted = vi.mocked(ipcClient.saveOpenTabs).mock.calls.at(-1)?.[1] ?? [];
+    expect(persisted.map((t) => t.relativePath)).toEqual(['src/main.ts', 'README.md']);
+
+    vi.mocked(ipcClient.agentReadMediaFile).mockResolvedValueOnce({
+      relativePath: 'out/chart.png',
+      mimeType: 'image/png',
+      dataBase64: 'iVBORw0KGgo=',
+      sizeBytes: 8,
+    });
+    await store.openAgentFile(wt, 'out/chart.png');
+    expect(store.activeTab?.view).toBe('image');
+    expect(store.activeTab?.agentSource?.workdir).toBe(wt);
+
+    vi.mocked(ipcClient.agentOpenHtmlInBrowser).mockResolvedValueOnce();
+    await store.openAgentFile(wt, 'out/report.html');
+    expect(ipcClient.agentOpenHtmlInBrowser).toHaveBeenCalledWith(wt, 'out/report.html');
+
+    // Absolute paths outside the session folder are refused.
+    await store.openAgentFile(wt, '/etc/hosts');
+    expect(store.errorBanner).toContain('outside the agent');
   });
 
   it('surfaces typed IPC errors in errorBanner', async () => {

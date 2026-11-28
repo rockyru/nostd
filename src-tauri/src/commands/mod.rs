@@ -580,6 +580,66 @@ fn agent_root_for(roots: &[PathBuf], dir: &std::path::Path) -> Result<Option<Pat
     Ok(None)
 }
 
+/// An agent session's working folder, canonicalized: it must be an allowed
+/// repository root or a registered linked worktree of one (W5 rules). Roots
+/// that aren't Git repositories only match themselves.
+fn agent_working_dir(state: &AppState, workdir: &str) -> Result<PathBuf, AppError> {
+    agent_working_dir_in(&agent_repo_roots(state)?, workdir)
+}
+
+fn agent_working_dir_in(roots: &[PathBuf], workdir: &str) -> Result<PathBuf, AppError> {
+    let dir = std::fs::canonicalize(workdir)
+        .map_err(|_| AppError::NotFound(format!("Folder {workdir}")))?;
+    for root in roots {
+        if let Ok(Some(allowed)) = git::allowed_agent_dir(root, &dir) {
+            if std::fs::canonicalize(&allowed).ok().as_deref() == Some(dir.as_path()) {
+                return Ok(dir);
+            }
+        }
+    }
+    Err(AppError::InvalidPath(format!(
+        "{workdir} is not an agent working folder of this workspace"
+    )))
+}
+
+/// Read-only text file from an agent session's folder (repository or its
+/// worktree), with the same traversal/symlink/size/binary checks as `read_file`.
+#[tauri::command]
+pub fn agent_read_file(
+    state: State<'_, AppState>,
+    workdir: String,
+    relative_path: String,
+) -> Result<FileContent, AppError> {
+    let dir = agent_working_dir(&state, &workdir)?;
+    crate::workspace::read_text_file_in(&dir, &relative_path)
+}
+
+/// Image or PDF from an agent session's folder (see `read_media_file`).
+#[tauri::command]
+pub fn agent_read_media_file(
+    state: State<'_, AppState>,
+    workdir: String,
+    relative_path: String,
+) -> Result<crate::workspace::MediaFile, AppError> {
+    let dir = agent_working_dir(&state, &workdir)?;
+    crate::workspace::read_media_file_in(&dir, &relative_path)
+}
+
+/// Opens an `.html`/`.htm` file from an agent session's folder in the browser.
+#[tauri::command]
+pub fn agent_open_html_in_browser(
+    state: State<'_, AppState>,
+    workdir: String,
+    relative_path: String,
+) -> Result<(), AppError> {
+    let dir = agent_working_dir(&state, &workdir)?;
+    let path = crate::workspace::resolve_html_file_in(&dir, &relative_path)?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| AppError::InvalidPath("Path is not valid UTF-8".into()))?;
+    crate::platform::open_url_in_browser(path)
+}
+
 /// Read-only listing of any repository in a workspace (multi-root explorer).
 #[tauri::command]
 pub fn repo_list_directory(
@@ -2583,7 +2643,7 @@ mod url_tests {
 
 #[cfg(test)]
 mod agent_root_tests {
-    use super::agent_root_for;
+    use super::{agent_root_for, agent_working_dir_in};
     use std::path::Path;
     use std::process::Command;
     use tempfile::tempdir;
@@ -2645,6 +2705,48 @@ mod agent_root_tests {
         let stray = tempdir().unwrap();
         assert_eq!(agent_root_for(&roots, stray.path()).unwrap(), None);
         assert_eq!(agent_root_for(&[api_root], &wt).unwrap(), None);
+    }
+
+    #[test]
+    fn agent_files_are_read_only_from_allowed_session_folders() {
+        let web = new_repo();
+        let web_root = std::fs::canonicalize(web.path()).unwrap();
+        let plain = tempdir().unwrap(); // a non-Git open folder
+        let plain_root = std::fs::canonicalize(plain.path()).unwrap();
+        let roots = vec![plain_root.clone(), web_root.clone()];
+
+        let wt_parent = tempdir().unwrap();
+        let wt = wt_parent.path().join("wt");
+        run_git(
+            &web_root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt-files",
+                wt.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(wt.join("notes.md"), "# from the agent").unwrap();
+        std::fs::write(wt.join("chart.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+
+        // The session's worktree and the non-Git root are both accepted.
+        let dir = agent_working_dir_in(&roots, wt.to_str().unwrap()).unwrap();
+        assert_eq!(dir, std::fs::canonicalize(&wt).unwrap());
+        assert!(agent_working_dir_in(&roots, plain_root.to_str().unwrap()).is_ok());
+        let text = crate::workspace::read_text_file_in(&dir, "notes.md").unwrap();
+        assert_eq!(text.content, "# from the agent");
+        let media = crate::workspace::read_media_file_in(&dir, "chart.png").unwrap();
+        assert_eq!(media.mime_type, "image/png");
+
+        // A subfolder or an unrelated folder is not a session folder, and
+        // traversal out of the worktree is refused.
+        std::fs::create_dir(wt.join("sub")).unwrap();
+        assert!(agent_working_dir_in(&roots, wt.join("sub").to_str().unwrap()).is_err());
+        let stray = tempdir().unwrap();
+        assert!(agent_working_dir_in(&roots, stray.path().to_str().unwrap()).is_err());
+        assert!(crate::workspace::read_text_file_in(&dir, "../outside.md").is_err());
     }
 }
 

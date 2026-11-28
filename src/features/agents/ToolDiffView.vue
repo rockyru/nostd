@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { readFile } from '../../ipc/client';
+import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import {
   collapseContext,
@@ -28,10 +28,16 @@ const emit = defineEmits<{
 }>();
 
 const workspace = useWorkspaceStore();
+const agents = useAgentsStore();
 const MAX_ROWS = 400;
 
+/** The session's own folder (isolated worktree or repository), else the open folder. */
+const sessionWorkdir = computed(() => agents.activeSession?.workdir ?? null);
 const relativePath = computed(() =>
-  toWorkspaceRelative(props.diff.path, workspace.workspace?.canonicalPath),
+  toWorkspaceRelative(
+    props.diff.path,
+    sessionWorkdir.value || workspace.workspace?.canonicalPath,
+  ),
 );
 const displayPath = computed(() => relativePath.value ?? props.diff.path);
 
@@ -60,7 +66,7 @@ async function resolveStartLine(): Promise<void> {
   // After the edit is applied the new text is on disk; before, the old text is.
   const snippet = props.status === 'completed' ? props.diff.newText : props.diff.oldText;
   try {
-    const file = await readFile(rel);
+    const file = await workspace.readSessionText(sessionWorkdir.value, rel);
     const line = findSnippetLine(file.content, snippet);
     if (line !== null) startLine.value = line;
   } catch {
