@@ -1,0 +1,30 @@
+#!/bin/sh
+# FAKE `specify` test double (SC-13). Used only by Rust tests through an
+# injected binary path; never resolved in production. The tests copy it into
+# a temp dir and write a `mode` file next to it: ok | noop | sleep | fail.
+# Every invocation appends its argv to `argv.log` next to the script.
+here=$(dirname "$0")
+mode=$(cat "$here/mode" 2>/dev/null || echo ok)
+printf '%s\n' "$*" >> "$here/argv.log"
+case "$mode" in
+  sleep) sleep 30; exit 0 ;;
+  fail) echo "fake specify: failure" >&2; exit 1 ;;
+  noop) echo "fake specify: done"; exit 0 ;;
+esac
+case "$1 $2" in
+  "--version "*) echo "specify fake 0.0.0"; exit 0 ;;
+  "init --here")
+    mkdir -p .specify/scripts .specify/templates .specify/memory .claude/skills
+    echo "# script" > .specify/scripts/setup.sh
+    echo "# template" > .specify/templates/spec-template.md
+    [ -f .specify/memory/constitution.md ] || echo "# Constitution" > .specify/memory/constitution.md
+    echo "# skill" > .claude/skills/speckit.md
+    echo "initialised"; exit 0 ;;
+  "integration upgrade")
+    mkdir -p .specify/scripts .specify/templates
+    echo "# script v2" > .specify/scripts/setup.sh
+    echo "upgraded $3"; exit 0 ;;
+  "integration status") echo "integration status ok"; exit 0 ;;
+esac
+echo "fake specify: unknown command" >&2
+exit 2

@@ -28,6 +28,7 @@ import {
 import { specSourceLabel } from '../../utils/speckit';
 import { PLAN_STATE_LABEL, approvalLabel, planTemplate } from '../../utils/workflow';
 import SpeckitImportDialog from './SpeckitImportDialog.vue';
+import SpeckitAgentCommand from './SpeckitAgentCommand.vue';
 
 const workspace = useWorkspaceStore();
 const store = useSpecsStore();
@@ -63,6 +64,9 @@ function openImport(): void {
   composing.value = false;
   importing.value = true;
 }
+// SC-13: insert a `/speckit.<cmd>` into an agent session's composer.
+const agentCmdDetail = ref(false);
+const agentCmdList = ref(false);
 function onImported(): void {
   void store.load();
 }
@@ -383,6 +387,18 @@ function when(ms: number): string {
           Imported from Spec Kit and read-only here. The files in the repository stay the source of truth; edit them
           in the Editor.
         </p>
+        <div v-if="isSpeckit" class="sp-row">
+          <button
+            v-if="!agentCmdDetail"
+            type="button"
+            class="sp-btn"
+            data-testid="speckit-agent-open"
+            @click="agentCmdDetail = true"
+          >
+            Use in agent session…
+          </button>
+          <SpeckitAgentCommand v-else @close="agentCmdDetail = false" />
+        </div>
 
         <div v-if="detail.staleReason" class="sd-banner" role="alert" data-testid="spec-stale">
           <span>Approval superseded: {{ detail.staleReason }}. Review the spec and approve it again.</span>
@@ -741,7 +757,17 @@ function when(ms: number): string {
       <div v-else class="sp-row">
         <button type="button" class="sp-new" data-testid="spec-new" @click="openComposer">+ New spec</button>
         <button type="button" class="sp-btn" data-testid="speckit-open" @click="openImport">Import from Spec Kit</button>
+        <button
+          v-if="store.specs.some((s) => s.sourceKind === 'speckit')"
+          type="button"
+          class="sp-btn"
+          data-testid="speckit-agent-open-list"
+          @click="agentCmdList = !agentCmdList"
+        >
+          Use in agent session…
+        </button>
       </div>
+      <SpeckitAgentCommand v-if="agentCmdList && !importing && !composing" @close="agentCmdList = false" />
 
       <div class="sp-row sp-filters">
         <input v-model="store.query" class="sp-input" type="search" placeholder="Search specs" aria-label="Search specs" />

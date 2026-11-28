@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager};
 use crate::commands::AppState;
 use crate::error::AppError;
 use crate::specs::files::SpecFileKind;
-use crate::specs::{self, speckit, workflow, SpecDetail, SpecExport};
+use crate::specs::{self, speckit, speckit_actions, workflow, SpecDetail, SpecExport};
 use crate::storage::{
     ApprovalRecord, ApprovalTargetKind, ClarificationStatus, SpecListFilter, SpecPage, SpecState,
     StageRun, TaskDetail, TaskGates, WorkflowMode,
@@ -271,6 +271,49 @@ pub async fn speckit_import(
         )
     })
     .await
+}
+
+/// Preview of an optional Spec Kit CLI action (SC-13): exact argv, the
+/// resolved binary, affected paths and their dirty state. Runs nothing.
+#[tauri::command]
+pub async fn speckit_action_preview(
+    app: AppHandle,
+    workspace_id: String,
+    repo_id: String,
+    action: speckit_actions::SpeckitAction,
+) -> Result<speckit_actions::ActionPreview, AppError> {
+    blocking(app, move |s| {
+        speckit_actions::preview(&s.storage, &workspace_id, &repo_id, action)
+    })
+    .await
+}
+
+/// Runs a previewed Spec Kit action (re-validated; single use). Cancel
+/// with `speckit_action_cancel(preview_id)`.
+#[tauri::command]
+pub async fn speckit_action_run(
+    app: AppHandle,
+    workspace_id: String,
+    preview_id: String,
+) -> Result<speckit_actions::ActionResult, AppError> {
+    blocking(app, move |_s| {
+        let flag = validation::register_op(&preview_id);
+        let res = speckit_actions::run(
+            &workspace_id,
+            &preview_id,
+            speckit_actions::RUN_TIMEOUT,
+            &flag,
+        );
+        validation::finish_op(&preview_id);
+        res
+    })
+    .await
+}
+
+/// `true` if the action was still running.
+#[tauri::command]
+pub fn speckit_action_cancel(preview_id: String) -> bool {
+    validation::cancel_op(&preview_id)
 }
 
 // Plans, approvals, workflow modes, gates and stages (SC-06).

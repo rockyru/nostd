@@ -27,6 +27,7 @@ import PermissionSelector from './composer/PermissionSelector.vue';
 import ExecutionSettings from './composer/ExecutionSettings.vue';
 import KeyboardHints from './composer/KeyboardHints.vue';
 import { closeAllPopovers } from './composer/usePopover';
+import { insertIntoDraft } from '../../utils/composerHandoff';
 import './composer/composer.css';
 
 const props = defineProps<{
@@ -282,7 +283,12 @@ function addTextAttachment(name: string, content: string): void {
   ];
 }
 
-defineExpose({ setDraftAndFocus, addTextAttachment });
+/** Inserts text into the current draft (SC-13); the user still presses Send. */
+function insertDraftText(text: string): void {
+  setDraftAndFocus(insertIntoDraft(promptText.value, text));
+}
+
+defineExpose({ setDraftAndFocus, addTextAttachment, insertDraftText });
 </script>
 
 <template>

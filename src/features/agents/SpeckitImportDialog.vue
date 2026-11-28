@@ -1,12 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue';
-import type { SpeckitDiscovery, SpeckitImportPreview } from '../../ipc/types';
-import { formatIpcError, speckitDiscover, speckitImport, speckitImportPreview } from '../../ipc/client';
+import type { SpeckitActionPreview, SpeckitActionResult, SpeckitDiscovery, SpeckitImportPreview } from '../../ipc/types';
+import {
+  formatIpcError,
+  speckitActionCancel,
+  speckitActionPreview,
+  speckitActionRun,
+  speckitDiscover,
+  speckitImport,
+  speckitImportPreview,
+} from '../../ipc/client';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { shortHash } from '../../utils/specs';
 import {
   CONVENTION_NOTE,
+  SPECKIT_ACTION_LABEL,
+  SPECKIT_INSTALL_HINT,
   VERDICT_LABEL,
+  buildSpeckitAction,
+  type SpeckitActionKind,
   cliLabel,
   countsText,
   expectedHashes,
@@ -89,6 +101,52 @@ function runImport(): Promise<void> {
     done.value = `Imported ${n} of ${r.length} feature${r.length === 1 ? '' : 's'}. No files were written to the repository.`;
     emit('imported', n);
   });
+}
+
+// SC-13: optional CLI actions (preview -> confirm -> run -> result).
+const actionKind = ref<SpeckitActionKind>('integration_status');
+const integration = ref('');
+const actionPreview = shallowRef<SpeckitActionPreview | null>(null);
+const actionResult = shallowRef<SpeckitActionResult | null>(null);
+const actionConfirming = ref(false);
+const actionRunning = ref(false);
+const cliMissing = computed(() => discovery.value?.cli.status === 'not_installed');
+const actionRequest = computed(() => buildSpeckitAction(actionKind.value, integration.value));
+watch([actionKind, integration, repoId], () => {
+  actionPreview.value = null;
+  actionConfirming.value = false;
+});
+
+function previewAction(): Promise<void> {
+  return step(async () => {
+    const a = actionRequest.value;
+    if (!a) return;
+    actionResult.value = null;
+    actionConfirming.value = false;
+    actionPreview.value = await speckitActionPreview(props.workspaceId, repoId.value, a);
+  });
+}
+
+async function runAction(): Promise<void> {
+  const p = actionPreview.value;
+  if (!p || p.blocked || actionRunning.value) return;
+  actionRunning.value = true;
+  error.value = null;
+  try {
+    actionResult.value = await speckitActionRun(props.workspaceId, p.previewId);
+    actionPreview.value = null;
+    actionConfirming.value = false;
+    if (actionResult.value.success) void discover();
+  } catch (err) {
+    error.value = formatIpcError(err);
+  } finally {
+    actionRunning.value = false;
+  }
+}
+
+function cancelAction(): void {
+  const p = actionPreview.value;
+  if (p) void speckitActionCancel(p.previewId);
 }
 </script>
 
@@ -212,6 +270,96 @@ function runImport(): Promise<void> {
         <button type="button" class="sk-btn" @click="confirming = false">Cancel</button>
       </template>
     </div>
+
+    <section v-if="discovery" class="sk-actions" aria-label="Spec Kit actions" data-testid="speckit-actions">
+      <span class="sk-sub">Actions</span>
+      <p v-if="cliMissing" class="sk-hint" data-testid="speckit-actions-missing">{{ SPECKIT_INSTALL_HINT }}.</p>
+      <div class="sk-row">
+        <select
+          v-model="actionKind"
+          class="sk-input sk-grow"
+          aria-label="Spec Kit action"
+          :disabled="cliMissing || actionRunning"
+          data-testid="speckit-action-kind"
+        >
+          <option v-for="(label, k) in SPECKIT_ACTION_LABEL" :key="k" :value="k">{{ label }}</option>
+        </select>
+        <input
+          v-if="actionKind !== 'integration_status'"
+          v-model="integration"
+          class="sk-input sk-grow"
+          type="text"
+          placeholder="Integration key, e.g. claude"
+          aria-label="Integration key"
+          :disabled="cliMissing || actionRunning"
+          data-testid="speckit-action-integration"
+        />
+        <button
+          type="button"
+          class="sk-btn"
+          :disabled="cliMissing || busy || actionRunning || !actionRequest"
+          :title="cliMissing ? SPECKIT_INSTALL_HINT : !actionRequest ? 'Integration key: a-z, 0-9 and -, up to 32' : undefined"
+          data-testid="speckit-action-preview"
+          @click="previewAction"
+        >
+          Preview
+        </button>
+      </div>
+      <template v-if="actionPreview">
+        <code class="sk-name" data-testid="speckit-action-argv">{{ actionPreview.argv.join(' ') }}</code>
+        <div class="sk-meta">Binary: {{ actionPreview.binary ?? 'not installed' }}</div>
+        <ul v-if="actionPreview.paths.length" class="sk-list" aria-label="Paths that may change">
+          <li v-for="x in actionPreview.paths" :key="x.path" class="sk-meta" data-testid="speckit-action-path">
+            <code>{{ x.path }}</code> · {{ x.exists ? 'exists' : 'absent' }} · {{ x.dirty ? 'uncommitted changes' : 'clean' }}
+          </li>
+        </ul>
+        <div v-else class="sk-meta">Read-only: no files should change.</div>
+        <p v-if="actionPreview.blockReason" class="sk-warn" role="alert" data-testid="speckit-action-blocked">
+          {{ actionPreview.blockReason }}
+        </p>
+        <div v-else class="sk-row">
+          <button
+            v-if="!actionConfirming"
+            type="button"
+            class="sk-btn primary"
+            data-testid="speckit-action-run"
+            @click="actionConfirming = true"
+          >
+            Run…
+          </button>
+          <template v-else>
+            <span class="sk-meta">Run this command in the repository? The preview expires after 5 minutes.</span>
+            <button
+              type="button"
+              class="sk-btn primary"
+              :disabled="actionRunning"
+              data-testid="speckit-action-confirm"
+              @click="runAction"
+            >
+              {{ actionRunning ? 'Running…' : 'Run' }}
+            </button>
+            <button v-if="actionRunning" type="button" class="sk-btn" @click="cancelAction">Stop</button>
+            <button v-else type="button" class="sk-btn" @click="actionConfirming = false">Cancel</button>
+          </template>
+        </div>
+      </template>
+      <div v-if="actionResult" class="sk-pv" role="status" data-testid="speckit-action-result">
+        <div class="sk-row">
+          <span class="sk-chip" :data-tone="actionResult.success ? 'supported' : 'partial'">
+            {{ actionResult.success ? 'Succeeded' : 'Failed' }}
+          </span>
+          <span class="sk-meta">{{ actionResult.message }}</span>
+        </div>
+        <div class="sk-meta">
+          Changed: {{ actionResult.changedPaths.length ? actionResult.changedPaths.join(', ') : 'nothing' }} · Layout:
+          {{ VERDICT_LABEL[actionResult.verdict] }}
+        </div>
+        <div v-if="actionResult.unexpectedPaths.length" class="sk-warn">
+          Outside the documented paths: {{ actionResult.unexpectedPaths.join(', ') }}
+        </div>
+        <pre v-if="actionResult.output" class="sk-out">{{ actionResult.output }}</pre>
+      </div>
+    </section>
 
     <p v-if="done" class="sk-meta" role="status" data-testid="speckit-done">{{ done }}</p>
     <p v-if="error" class="sk-error" role="alert">{{ error }}</p>
@@ -349,6 +497,30 @@ function runImport(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.sk-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+.sk-grow {
+  flex: 1 1 140px;
+  width: auto;
+}
+.sk-out {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border-radius: 5px;
+  padding: 4px 6px;
 }
 .sk-pv {
   display: flex;

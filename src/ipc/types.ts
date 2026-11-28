@@ -1874,3 +1874,44 @@ export interface DriftItem {
   detail: string;
   remediation: DriftRemediation;
 }
+
+// ---------------------------------------------------------------------------
+// Optional Spec Kit CLI actions (SC-13)
+
+/** `--force` is never sent; the backend refuses it. */
+export type SpeckitAction =
+  | { kind: 'init_here'; integration: string }
+  | { kind: 'integration_upgrade'; integration: string }
+  | { kind: 'integration_status' };
+
+export interface SpeckitAffectedPath {
+  path: string;
+  exists: boolean;
+  dirty: boolean;
+}
+
+export interface SpeckitActionPreview {
+  previewId: string;
+  action: SpeckitAction['kind'];
+  argv: string[];
+  /** Resolved binary; null = not installed (Run disabled). */
+  binary: string | null;
+  paths: SpeckitAffectedPath[];
+  blocked: boolean;
+  blockReason: string | null;
+  expiresMs: number;
+}
+
+export interface SpeckitActionResult {
+  argv: string[];
+  exitCode: number | null;
+  timedOut: boolean;
+  canceled: boolean;
+  output: string;
+  changedPaths: string[];
+  unexpectedPaths: string[];
+  verdict: SpeckitVerdict;
+  /** The expected artifacts exist (exit 0 alone is never success). */
+  success: boolean;
+  message: string;
+}

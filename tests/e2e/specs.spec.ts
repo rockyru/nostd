@@ -72,6 +72,10 @@ test.describe('Spec Kit import (SC-05)', () => {
     await expect(dialog.getByTestId('speckit-feature')).toHaveCount(2);
     await expect(dialog.getByLabel('Select specs/001-user-login')).toBeChecked();
     await expect(dialog.getByLabel('Select specs/002-plan-only')).toBeDisabled();
+    // SC-13: CLI actions are disabled with a clear reason when not installed.
+    const actions = dialog.getByTestId('speckit-actions');
+    await expect(actions.getByTestId('speckit-actions-missing')).toContainText('uv tool install specify-cli');
+    await expect(actions.getByTestId('speckit-action-preview')).toBeDisabled();
 
     await dialog.getByTestId('speckit-preview').click();
     const row = dialog.getByTestId('speckit-preview-row');
@@ -98,6 +102,11 @@ test.describe('Spec Kit import (SC-05)', () => {
     await detail.getByTestId('spec-tab-spec').click();
     await expect(detail.getByTestId('spec-save')).toHaveCount(0);
     await expect(detail.getByTestId('spec-textarea')).toHaveAttribute('readonly', '');
+    // SC-13: agent commands are inserted into a composer, never run; no session here.
+    await detail.getByTestId('speckit-agent-open').click();
+    const cmd = detail.getByTestId('speckit-agent-cmd');
+    await expect(cmd.getByTestId('speckit-agent-no-session')).toBeVisible();
+    await expect(cmd.getByTestId('speckit-agent-insert')).toBeDisabled();
 
     tracker.assertClean();
   });

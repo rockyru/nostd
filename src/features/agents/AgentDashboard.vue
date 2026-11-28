@@ -40,7 +40,7 @@ import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
 import AgentOrchestrationView from './AgentOrchestrationView.vue';
 import ContextPackageSection from './ContextPackageSection.vue';
 import { contextStrategyFor, lastPromptText } from '../../utils/contextPackage';
-import { composerHandoffTick, takeComposerAttachment } from '../../utils/composerHandoff';
+import { composerHandoffTick, takeComposerAttachment, takeComposerDraft } from '../../utils/composerHandoff';
 import CodeReviewPanel from './CodeReviewPanel.vue';
 import { useReviewStore } from '../../stores/review';
 import { useGitHubStore } from '../../stores/github';
@@ -1487,6 +1487,9 @@ watch(
     if (!composerRef.value) return;
     const item = takeComposerAttachment(agents.activeSessionId);
     if (item) composerRef.value.addTextAttachment(item.name, item.content);
+    // SC-13: `/speckit.<cmd>` text inserted into the draft (not sent).
+    const draft = takeComposerDraft(agents.activeSessionId);
+    if (draft) composerRef.value.insertDraftText(draft);
   },
   { flush: 'post', immediate: true },
 );

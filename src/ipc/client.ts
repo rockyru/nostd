@@ -1536,6 +1536,9 @@ export async function reviewImportLegacy(
 
 // SC-08: retrieval and context packages. Ids only; scope resolved in Rust.
 import type {
+  SpeckitAction,
+  SpeckitActionPreview,
+  SpeckitActionResult,
   SpeckitDiscovery,
   SpeckitIdPattern,
   SpeckitImportPreview,
@@ -1655,6 +1658,22 @@ export async function speckitImport(
     patterns,
     patternsDigest,
   });
+}
+
+export async function speckitActionPreview(
+  workspaceId: string,
+  repoId: string,
+  action: SpeckitAction,
+): Promise<SpeckitActionPreview> {
+  return invoke<SpeckitActionPreview>('speckit_action_preview', { workspaceId, repoId, action });
+}
+
+export async function speckitActionRun(workspaceId: string, previewId: string): Promise<SpeckitActionResult> {
+  return invoke<SpeckitActionResult>('speckit_action_run', { workspaceId, previewId });
+}
+
+export async function speckitActionCancel(previewId: string): Promise<boolean> {
+  return invoke<boolean>('speckit_action_cancel', { previewId });
 }
 
 export async function exportSpec(workspaceId: string, specId: string): Promise<SpecExport> {
