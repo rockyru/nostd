@@ -409,6 +409,15 @@ impl StorageService {
         if let Err(e) = svc.reconcile_interrupted_task_runs() {
             eprintln!("nostd: task run reconciliation failed: {e}");
         }
+        // Approvals have no FK (target is a spec or a plan): drop orphans.
+        match svc.lock_conn() {
+            Ok(c) => {
+                if let Err(e) = plans::delete_orphan_approvals(&c) {
+                    eprintln!("nostd: approval cleanup failed: {e}");
+                }
+            }
+            Err(e) => eprintln!("nostd: approval cleanup failed: {e}"),
+        }
         Ok(svc)
     }
 
@@ -2674,6 +2683,14 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
             );
             CREATE INDEX IF NOT EXISTS idx_approvals_target
                 ON approvals(target_kind, target_id, decided_ms DESC);
+            CREATE TRIGGER IF NOT EXISTS trg_specifications_delete_approvals
+                AFTER DELETE ON specifications BEGIN
+                    DELETE FROM approvals WHERE target_kind = 'spec' AND target_id = OLD.id;
+                END;
+            CREATE TRIGGER IF NOT EXISTS trg_plans_delete_approvals
+                AFTER DELETE ON plans BEGIN
+                    DELETE FROM approvals WHERE target_kind = 'plan' AND target_id = OLD.id;
+                END;
             CREATE TABLE IF NOT EXISTS stage_runs (
                 id TEXT PRIMARY KEY,
                 task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

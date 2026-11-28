@@ -21,7 +21,7 @@ export const WORKFLOW_MODE_LABEL: Record<WorkflowMode, string> = {
 
 export const WORKFLOW_MODE_HINT: Record<WorkflowMode, string> = {
   direct: 'No extra gate. Existing permission and review policies apply.',
-  plan_first: 'A linked plan must be approved before a run starts.',
+  plan_first: 'A linked plan must be approved before a task run can be started.',
   spec_lean: 'The linked spec and its plan must be approved for the current files.',
   spec_full: 'As lean, and no blocking question may be open.',
 };
@@ -97,7 +97,7 @@ export function isGatesUnmet(err: unknown): err is AppErrorPayload & { gates: st
 
 /** Text for a refused run: one unmet gate per line. */
 export function gatesErrorText(err: AppErrorPayload & { gates: string[] }): string {
-  return ['The run was refused. Unmet gates:', ...err.gates.map((g) => `• ${g}`)].join('\n');
+  return ['The task run cannot be started yet. Unmet gates:', ...err.gates.map((g) => `• ${g}`)].join('\n');
 }
 
 /** Actual recorded stages, in sequence order. */

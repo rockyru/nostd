@@ -200,6 +200,7 @@ export const useTasksStore = defineStore('tasks', () => {
     loadMore,
     select,
     clearSelection,
+    put,
     create,
     transition,
     archive,

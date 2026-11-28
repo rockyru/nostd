@@ -699,7 +699,9 @@ fn next_sequence(tx: &Transaction<'_>, task_id: &str) -> Result<i64, AppError> {
     .map_err(map_sqlite_err)
 }
 
-fn insert_stage(
+/// One row per (task, stage, run id or NULL): updates the existing row's
+/// state, or inserts a new one at the next sequence number.
+fn upsert_stage(
     tx: &Transaction<'_>,
     task_id: &str,
     run_id: Option<&str>,
@@ -709,6 +711,25 @@ fn insert_stage(
     ended: bool,
 ) -> Result<(), AppError> {
     let now = now_ms() as i64;
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT id FROM stage_runs WHERE task_id = ?1 AND stage = ?2 AND run_id IS ?3
+             ORDER BY sequence DESC LIMIT 1",
+            params![task_id, stage.as_str(), run_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+    if let Some(id) = existing {
+        tx.execute(
+            "UPDATE stage_runs SET state = ?2, skipped_reason = ?3,
+                ended_ms = CASE WHEN ?4 THEN COALESCE(ended_ms, ?5) ELSE NULL END
+             WHERE id = ?1",
+            params![id, state.as_str(), reason, ended, now],
+        )
+        .map_err(map_sqlite_err)?;
+        return Ok(());
+    }
     tx.execute(
         "INSERT INTO stage_runs (id, task_id, run_id, stage, state, skipped_reason, sequence,
             started_ms, ended_ms)
@@ -729,25 +750,29 @@ fn insert_stage(
     Ok(())
 }
 
-/// Records a completed stage for every non-direct task matched by `sql`
-/// (one `?1` parameter).
+/// Records `stage` completed for every task matched by `sql` (one `?1`
+/// parameter; selects id, workflow_mode) whose mode includes the stage.
+/// A stage outside the mode is never recorded as completed.
 fn complete_stage_for(
     tx: &Transaction<'_>,
     sql: &str,
     param: &str,
     stage: Stage,
 ) -> Result<(), AppError> {
-    let ids: Vec<String> = {
+    let rows: Vec<(String, String)> = {
         let mut stmt = tx.prepare(sql).map_err(map_sqlite_err)?;
         let rows = stmt
-            .query_map(params![param], |r| r.get::<_, String>(0))
+            .query_map(params![param], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(map_sqlite_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_sqlite_err)?;
         rows
     };
-    for id in ids {
-        insert_stage(tx, &id, None, stage, StageState::Completed, None, true)?;
+    for (id, mode) in rows {
+        let mode = WorkflowMode::parse(&mode);
+        if mode != WorkflowMode::Direct && mode.stages().contains(&stage) {
+            upsert_stage(tx, &id, None, stage, StageState::Completed, None, true)?;
+        }
     }
     Ok(())
 }
@@ -784,7 +809,7 @@ pub(super) fn on_run_started(
             .map_err(map_sqlite_err)?
             .is_some();
         if !seen {
-            insert_stage(
+            upsert_stage(
                 tx,
                 task_id,
                 None,
@@ -795,7 +820,7 @@ pub(super) fn on_run_started(
             )?;
         }
     }
-    insert_stage(
+    upsert_stage(
         tx,
         task_id,
         Some(run_id),
@@ -854,7 +879,9 @@ pub(super) fn on_review_saved(
     let Some((task_id, mode)) = task else {
         return Ok(());
     };
-    if WorkflowMode::parse(&mode) == WorkflowMode::Direct {
+    let mode = WorkflowMode::parse(&mode);
+    // Never record a stage outside the task's mode (direct records none).
+    if mode == WorkflowMode::Direct || !mode.stages().contains(&Stage::Review) {
         return Ok(());
     }
     let (state, ended) = match review_state {
@@ -862,36 +889,26 @@ pub(super) fn on_review_saved(
         "cancelled" => (StageState::Failed, true),
         _ => (StageState::Running, false),
     };
-    let existing: Option<String> = tx
-        .query_row(
-            "SELECT id FROM stage_runs WHERE run_id = ?1 AND stage = 'review'
-             ORDER BY sequence DESC LIMIT 1",
-            params![task_run_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(map_sqlite_err)?;
-    match existing {
-        Some(id) => {
-            tx.execute(
-                "UPDATE stage_runs SET state = ?2,
-                    ended_ms = CASE WHEN ?3 THEN COALESCE(ended_ms, ?4) ELSE NULL END
-                 WHERE id = ?1",
-                params![id, state.as_str(), ended, now_ms() as i64],
-            )
-            .map_err(map_sqlite_err)?;
-        }
-        None => insert_stage(
-            tx,
-            &task_id,
-            Some(task_run_id),
-            Stage::Review,
-            state,
-            None,
-            ended,
-        )?,
-    }
-    Ok(())
+    upsert_stage(
+        tx,
+        &task_id,
+        Some(task_run_id),
+        Stage::Review,
+        state,
+        None,
+        ended,
+    )
+}
+
+/// Startup cleanup: approvals whose spec or plan no longer exists.
+pub(super) fn delete_orphan_approvals(conn: &rusqlite::Connection) -> Result<usize, AppError> {
+    conn.execute(
+        "DELETE FROM approvals WHERE
+            (target_kind = 'spec' AND target_id NOT IN (SELECT id FROM specifications))
+            OR (target_kind = 'plan' AND target_id NOT IN (SELECT id FROM plans))",
+        [],
+    )
+    .map_err(map_sqlite_err)
 }
 
 fn spec_in_workspace(
@@ -1047,7 +1064,7 @@ impl StorageService {
         .map_err(map_sqlite_err)?;
         complete_stage_for(
             &tx,
-            "SELECT id FROM tasks WHERE spec_id = ?1 AND workflow_mode <> 'direct'",
+            "SELECT id, workflow_mode FROM tasks WHERE spec_id = ?1",
             spec_id,
             Stage::Specify,
         )?;
@@ -1147,7 +1164,7 @@ impl StorageService {
         .map_err(map_sqlite_err)?;
         complete_stage_for(
             &tx,
-            "SELECT id FROM tasks WHERE workflow_mode <> 'direct' AND (spec_id = ?1
+            "SELECT id, workflow_mode FROM tasks WHERE (spec_id = ?1
                 OR plan_id IN (SELECT id FROM plans WHERE spec_id = ?1))",
             spec_id,
             Stage::Plan,
@@ -1468,6 +1485,59 @@ mod tests {
             Some(("g1".into(), "t1".into()))
         );
         assert_eq!(svc.task_for_session("other").unwrap(), None);
+    }
+
+    #[test]
+    fn stages_outside_the_mode_are_never_recorded_and_rows_are_upserted() {
+        let svc = StorageService::open_in_memory().unwrap();
+        seed(&svc, "spec_lean");
+        // Review is not part of spec_lean.
+        review(&svc, "done");
+        assert!(svc.task_stages("g1", "t1").unwrap().is_empty());
+        let mut conn = svc.lock_conn().unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute_batch("UPDATE tasks SET spec_id = 's1' WHERE id = 't1';")
+            .unwrap();
+        let sql = "SELECT id, workflow_mode FROM tasks WHERE spec_id = ?1";
+        complete_stage_for(&tx, sql, "s1", Stage::Specify).unwrap();
+        complete_stage_for(&tx, sql, "s1", Stage::Specify).unwrap();
+        // Analyze is outside spec_lean: nothing recorded.
+        complete_stage_for(&tx, sql, "s1", Stage::Analyze).unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+        let st = svc.task_stages("g1", "t1").unwrap();
+        assert_eq!(st.len(), 1);
+        assert_eq!(
+            (st[0].stage, st[0].state),
+            (Stage::Specify, StageState::Completed)
+        );
+    }
+
+    #[test]
+    fn approvals_go_with_their_spec_and_orphans_are_removed() {
+        let svc = StorageService::open_in_memory().unwrap();
+        let conn = svc.lock_conn().unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspace_groups (id, name, active_repo_id, last_opened_ms, created_ms)
+                 VALUES ('g1', 'W', NULL, 1, 1);
+             INSERT INTO specifications (id, workspace_id, home_repo_id, spec_key, seq, title,
+                 state, rel_dir, created_ms, updated_ms)
+                 VALUES ('s1', 'g1', 'r', 'SPEC-001', 1, 'T', 'approved', 'd', 1, 1);
+             INSERT INTO plans (id, spec_id, revision, content_hash, state, created_ms)
+                 VALUES ('p1', 's1', 1, 'h', 'approved', 1);
+             INSERT INTO approvals (id, target_kind, target_id, fingerprint, decision, decided_ms)
+                 VALUES ('a1', 'spec', 's1', 'h', 'approved', 1),
+                        ('a2', 'plan', 'p1', 'h', 'approved', 1),
+                        ('a3', 'spec', 'gone', 'h', 'approved', 1);",
+        )
+        .unwrap();
+        assert_eq!(delete_orphan_approvals(&conn).unwrap(), 1);
+        conn.execute_batch("DELETE FROM specifications WHERE id = 's1';")
+            .unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM approvals", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]

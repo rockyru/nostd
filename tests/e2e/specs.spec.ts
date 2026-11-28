@@ -182,7 +182,7 @@ test.describe('plans, approvals and workflow gates (SC-06)', () => {
     await tasks.getByTestId('task-row').filter({ hasText: 'Gated later' }).click();
     td = tasks.getByTestId('task-detail');
     await td.getByTestId('task-start-run').click();
-    await expect(tasks.getByRole('alert')).toContainText('The run was refused');
+    await expect(tasks.getByRole('alert')).toContainText('The task run cannot be started yet');
     await expect(tasks.getByRole('alert')).toContainText('Spec approved for the current files');
     await expect(td.getByTestId('task-detail-state')).toHaveText('Ready');
     await expect(td.getByTestId('task-gates')).toContainText('Not met');

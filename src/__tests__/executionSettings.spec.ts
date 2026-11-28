@@ -253,8 +253,18 @@ describe('ExecutionSettings', () => {
 
     it('shows and changes the linked task mode for the next run', async () => {
       const invoke = await invokeMock();
-      invoke.mockImplementation(async (cmd: string) => (cmd === 'task_for_session' ? structuredClone(linked) : null));
+      invoke.mockImplementation(async (cmd: string) =>
+        cmd === 'task_for_session'
+          ? structuredClone(linked)
+          : cmd === 'task_set_workflow_mode'
+            ? { ...structuredClone(linked), workflowMode: 'spec_lean', revision: 4, repoIds: [] }
+            : null,
+      );
       const { wrapper, agents } = await setup(claude);
+      const { useTasksStore } = await import('../stores/tasks');
+      const tasks = useTasksStore();
+      tasks.workspaceId = 'ws-1';
+      tasks.detail = { ...structuredClone(linked), repoIds: [] } as unknown as typeof tasks.detail;
       agents.activeSessionId = 'sess-1';
       await wrapper.find('[data-testid="composer-execution-settings"]').trigger('click');
       await flushPromises();
@@ -276,6 +286,9 @@ describe('ExecutionSettings', () => {
         mode: 'spec_lean',
         expectedRevision: 3,
       });
+      // The tasks store reflects the new mode.
+      expect(tasks.detail?.workflowMode).toBe('spec_lean');
+      expect(tasks.tasks.find((t) => t.id === 'task-1')?.workflowMode).toBe('spec_lean');
     });
 
     it('cannot change the mode while the linked task has an active run', async () => {

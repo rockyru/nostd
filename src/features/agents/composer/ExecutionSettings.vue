@@ -9,6 +9,7 @@ import ProviderIcon from '../../../components/ProviderIcon.vue';
 import { useAgentsStore } from '../../../stores/agents';
 import { useReviewStore } from '../../../stores/review';
 import { useWorkspaceStore } from '../../../stores/workspace';
+import { useTasksStore } from '../../../stores/tasks';
 import {
   activeExecutionStrategyLabel,
   describeProviderStrategySupport,
@@ -39,6 +40,7 @@ const emit = defineEmits<{ (e: 'open-terminal'): void }>();
 const agents = useAgentsStore();
 const review = useReviewStore();
 const workspace = useWorkspaceStore();
+const tasks = useTasksStore();
 
 const providerId = computed(() => props.provider?.provider ?? null);
 const accounts = useAccountProfiles(providerId);
@@ -192,7 +194,10 @@ async function apply(): Promise<void> {
     const t = linkedTask.value;
     if (t && modeDirty.value) {
       try {
-        await setTaskWorkflowMode(t.workspaceId, t.id, modeDraft.value, t.revision);
+        const next = await setTaskWorkflowMode(t.workspaceId, t.id, modeDraft.value, t.revision);
+        linkedTask.value = next;
+        // Keep the Tasks view in step (list summary and open detail).
+        tasks.put(next);
       } catch (err) {
         // Keep the dialog open so the refusal (e.g. an active run) is read.
         modeError.value = formatIpcError(err);

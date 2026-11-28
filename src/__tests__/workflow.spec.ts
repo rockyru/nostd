@@ -44,7 +44,7 @@ describe('workflow gate display', () => {
     expect(isGatesUnmet(err)).toBe(true);
     expect(isGatesUnmet({ code: 'CONFLICT', message: 'x' })).toBe(false);
     expect(isGatesUnmet({ code: 'GATES_UNMET', message: 'x' })).toBe(false);
-    expect(gatesErrorText(err)).toBe('The run was refused. Unmet gates:\n• Plan approved: stale');
+    expect(gatesErrorText(err)).toBe('The task run cannot be started yet. Unmet gates:\n• Plan approved: stale');
   });
 });
 

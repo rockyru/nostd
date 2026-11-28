@@ -193,6 +193,12 @@ pub fn plan_get(
 
 /// Gates of a task's workflow mode, evaluated against the files on disk.
 /// Direct mode has no gate and touches no file.
+///
+/// Plan gate: always the *latest* plan revision of the relevant spec (the
+/// linked spec, or for plan_first the spec of the linked `plan_id`). A
+/// task's `plan_id` names the plan, not a frozen revision, so any plan.md
+/// edit leaves the gate unmet until that newest revision is approved for
+/// the current spec.md and plan.md hashes.
 pub fn task_gates(storage: &StorageService, task: &TaskDetail) -> Result<TaskGates, AppError> {
     let ws = &task.summary.workspace_id;
     let mode = WorkflowMode::parse(&task.summary.workflow_mode);
