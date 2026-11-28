@@ -560,10 +560,31 @@ pub fn remove_agent_worktree(
     git_worktree_remove(root, &canon_str)
 }
 
+/// Trimmed stdout of a successful git command, or `None`.
+fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
+    let out = run_git(root, args).ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// True when a clean merge of `commit` into HEAD yields HEAD's own tree, i.e.
+/// every change on `commit` is already in HEAD (squash- or rebase-merged).
+/// Conflicts or any difference mean false.
+fn content_already_in_head(root: &Path, commit: &str) -> bool {
+    let Some(head_tree) = git_stdout(root, &["rev-parse", "HEAD^{tree}"]) else {
+        return false;
+    };
+    let Some(merged) = git_stdout(root, &["merge-tree", "--write-tree", "HEAD", commit]) else {
+        return false;
+    };
+    merged.lines().next() == Some(head_tree.as_str())
+}
+
 /// Removes an agent worktree of `root` when nothing in it can be lost: it
 /// belongs to nostd (`<repo>-wt-*`), no live session uses it, it has no
-/// uncommitted changes, and its branch is already contained in `root`'s
-/// current HEAD. The branch is then deleted with `git branch -d` (never `-D`).
+/// uncommitted changes, and its branch's content is already in `root`'s
+/// current HEAD (ancestor, or squash/rebase-merged). The branch ref is then
+/// deleted only if it still points at the checked tip.
 /// Returns `Ok(true)` when removed, `Ok(false)` when kept or not an agent
 /// worktree of `root`.
 pub fn prune_merged_agent_worktree(
@@ -587,19 +608,33 @@ pub fn prune_merged_agent_worktree(
     let Some(branch) = wt.branch.clone() else {
         return Ok(false);
     };
+    // The branch tip, pinned so the branch is only deleted if it did not move.
+    let Some(tip) = git_stdout(
+        root,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    ) else {
+        return Ok(false);
+    };
     // Exit 0: the branch tip is an ancestor of HEAD (merged or no new commits).
-    let merged = Command::new(git_bin())
+    let ancestor = Command::new(git_bin())
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["merge-base", "--is-ancestor", &branch, "HEAD"])
+        .args(["merge-base", "--is-ancestor", &tip, "HEAD"])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
-    if !merged {
+    // Squash or rebase merges: the branch's content is already in HEAD when
+    // merging it would leave HEAD's tree unchanged.
+    if !ancestor && !content_already_in_head(root, &tip) {
         return Ok(false);
     }
     git_worktree_remove(root, &canon_str)?;
-    let _ = run_git(root, &["branch", "-d", &branch]);
+    // `update-ref` with the expected old value: no-op if the branch moved.
+    // Safe without `branch -d` because the checks above prove its content is in HEAD.
+    let _ = run_git(
+        root,
+        &["update-ref", "-d", &format!("refs/heads/{branch}"), &tip],
+    );
     Ok(true)
 }
 
@@ -1359,5 +1394,58 @@ mod tests {
         let removed = prune_merged_agent_worktrees(&repo, &[]);
         assert_eq!(removed, vec![used.path.clone()]);
         assert!(Path::new(&dirty.path).exists());
+    }
+
+    #[test]
+    fn prunes_squash_merged_agent_worktrees_but_keeps_diverged_ones() {
+        let container = tempdir().expect("container");
+        let repo = init_repo(container.path(), "squash");
+
+        let wt = create_agent_session_worktree(&repo, "squash01").expect("wt");
+        let wt_path = Path::new(&wt.path);
+        fs::write(wt_path.join("feature.txt"), "one\n").expect("write");
+        git_cmd(wt_path, &["add", "feature.txt"]);
+        git_cmd(wt_path, &["commit", "-m", "one"]);
+        fs::write(wt_path.join("feature.txt"), "one\ntwo\n").expect("write");
+        git_cmd(wt_path, &["commit", "-am", "two"]);
+
+        // Not merged yet -> kept.
+        assert!(!prune_merged_agent_worktree(&repo, &wt.path, &[]).expect("unmerged"));
+
+        // Squash-merge into main, then main moves on with unrelated work.
+        git_cmd(&repo, &["merge", "--squash", "nostd/agent-squash01"]);
+        git_cmd(&repo, &["commit", "-m", "squashed feature"]);
+        fs::write(repo.join("other.txt"), "later\n").expect("write");
+        git_cmd(&repo, &["add", "other.txt"]);
+        git_cmd(&repo, &["commit", "-m", "later work"]);
+
+        assert!(prune_merged_agent_worktree(&repo, &wt.path, &[]).expect("squashed"));
+        assert!(!wt_path.exists());
+        assert!(git_branches(&repo)
+            .expect("branches")
+            .iter()
+            .all(|b| b.name != "nostd/agent-squash01"));
+
+        // Squash-merged, but main later changed the same lines: merging the
+        // branch would change HEAD, so it is kept.
+        let wt2 = create_agent_session_worktree(&repo, "squash02").expect("wt2");
+        let wt2_path = Path::new(&wt2.path);
+        fs::write(wt2_path.join("README.md"), "hello agent\n").expect("write");
+        git_cmd(wt2_path, &["commit", "-am", "agent edit"]);
+        git_cmd(&repo, &["merge", "--squash", "nostd/agent-squash02"]);
+        git_cmd(&repo, &["commit", "-m", "squashed agent edit"]);
+        fs::write(repo.join("README.md"), "hello main\n").expect("write");
+        git_cmd(&repo, &["commit", "-am", "main edit"]);
+        assert!(!prune_merged_agent_worktree(&repo, &wt2.path, &[]).expect("diverged"));
+        assert!(wt2_path.exists());
+
+        // Work that never reached main -> kept.
+        let wt3 = create_agent_session_worktree(&repo, "squash03").expect("wt3");
+        let wt3_path = Path::new(&wt3.path);
+        fs::write(wt3_path.join("new.txt"), "new\n").expect("write");
+        git_cmd(wt3_path, &["add", "new.txt"]);
+        git_cmd(wt3_path, &["commit", "-m", "new"]);
+        assert!(!prune_merged_agent_worktree(&repo, &wt3.path, &[]).expect("new"));
+        assert!(wt3_path.exists());
     }
 }
