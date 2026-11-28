@@ -2110,6 +2110,8 @@ export async function installTauriMock(
             return { manifest: null, items: [] };
           case 'context_package_list':
             return [];
+          case 'drift_get':
+            return (window as unknown as { __mockDrift?: unknown[] }).__mockDrift ?? [];
           default:
             if (cmd.startsWith('plugin:')) return null;
             throw new Error(`Unhandled mocked Tauri IPC command: ${cmd}`);

@@ -289,6 +289,7 @@ pub fn run() {
             commands::specs::validation_run,
             commands::specs::validation_cancel,
             commands::specs::traceability_get,
+            commands::specs::drift_get,
             commands::specs::evidence_add_manual,
             commands::specs::evidence_link,
             commands::specs::evidence_waive,

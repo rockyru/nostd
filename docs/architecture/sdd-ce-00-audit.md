@@ -112,10 +112,10 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Requirement → AC → task → evidence relations | Exists (SC-10) | `task_requirements` (SC-09), `evidence` + `evidence_waivers` (v19) | SC-10 |
 | Per-repository validation command | Exists (SC-10) | `nostd.yaml` `validation:` (argv, allowlisted programs); W9 lists them read-only | SC-10 |
 | Coverage states, no false passes, N/A ≠ 100% | Exists (SC-10) | pure `compute_coverage`, `traceability_get` | SC-10 |
-| Reviewer receives approved requirement ids | Partial (free text) | `review.rs` prompt builder | SC-11 |
-| Stale propagation on spec/source/base change | Partial (tree-id outdated only) | `review_tree_id` | SC-11 |
+| Reviewer receives approved requirement ids | Exists (SC-11) | `build_review_request_with`, `ReviewTaskLink` | SC-11 |
+| Stale propagation on spec/source/base change | Exists (SC-11) | `specs/drift.rs` `drift_get` | SC-11 |
 | Bounded remediation (default 2, configurable within a bound) | Exists | `clampAutoFixRounds` (default 2, range 1–5) | — |
-| Approval bound to content + approved artifact revisions + target branch | Partial (content tree id only) | `review_tree_id` | SC-11 |
+| Approval bound to content + approved artifact revisions + target branch | Exists (SC-11, task-linked reviews) | `review_approvals` v20 columns | SC-11 |
 
 ### 2.7 Later (P1/P2)
 

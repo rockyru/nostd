@@ -22,8 +22,8 @@ use crate::agents::providers::{
 };
 use crate::agents::redaction::{redact_json_strings, redact_secrets};
 use crate::agents::review::{
-    build_review_request, merged_excludes, parse_review_report, ReviewReport, ReviewRequest,
-    ReviewRequestInput,
+    build_review_request_with, merged_excludes, parse_review_report_with, ManifestEntry,
+    ReviewReport, ReviewRequest, ReviewRequestInput, SpecReviewContext, SpecReviewItem,
 };
 use crate::agents::secrets::{
     delete_provider_api_key, list_provider_key_statuses, save_ollama_endpoint,
@@ -67,7 +67,7 @@ use crate::storage::{
 };
 use crate::storage::{
     ApprovalClaim, ApprovalDecision, FindingStatus, LegacyImportCounts, ReviewApprovalRow,
-    ReviewFindingRow, ReviewRunRecord,
+    ReviewFindingRow, ReviewRunRecord, ReviewTaskLink, TaskFingerprint,
 };
 use crate::terminal::PtyManager;
 use crate::workspace::dependency_graph::DependencyOrder;
@@ -2657,10 +2657,143 @@ pub fn agent_extract_proposed_fixes(agent_output: String) -> ProposedFixPlan {
     parse_proposed_fixes(&agent_output)
 }
 
+/// Approved-spec input of a review whose session belongs to a task with an
+/// approved linked spec (SC-11). `None` (not linked, no spec, or the spec is
+/// not approved for spec.md as read now): the review is built as before.
+fn review_task_context(
+    app: &AppHandle,
+    session_id: &str,
+) -> Result<Option<(SpecReviewContext, ReviewTaskLink)>, AppError> {
+    use crate::specs::stage_context::{plan_task_context, TaskStage};
+    let state = app.state::<AppState>();
+    let Some((ws, task_id, run_id)) = state.storage.task_run_for_session(session_id)? else {
+        return Ok(None);
+    };
+    let task = state.storage.get_task(&ws, &task_id)?;
+    let Some(spec_id) = task.spec_id.clone() else {
+        return Ok(None);
+    };
+    let plan = plan_task_context(
+        &state.storage,
+        &task,
+        TaskStage::Review,
+        None,
+        crate::context::retrieve::ContextStrategy::Balanced,
+        None,
+    )?;
+    let (true, Some(spec_hash)) = (
+        plan.meta.spec_approved,
+        plan.meta.spec_revision_hash.clone(),
+    ) else {
+        return Ok(None);
+    };
+    let now = crate::specs::traceability::spec_now(&state.storage, &ws, &spec_id)?;
+    if now.hash.as_deref() != Some(spec_hash.as_str()) {
+        return Ok(None);
+    }
+    let ids = plan.meta.requirement_ids.clone();
+    let requirements: Vec<SpecReviewItem> = now
+        .requirements
+        .iter()
+        .filter(|r| ids.contains(&r.key))
+        .map(|r| SpecReviewItem {
+            key: r.key.clone(),
+            text: r.text.clone(),
+        })
+        .collect();
+    let acceptance: Vec<SpecReviewItem> = now
+        .criteria
+        .iter()
+        .filter(|a| match &a.requirement_key {
+            Some(k) => ids.contains(k),
+            None => task.requirement_keys.is_empty(),
+        })
+        .map(|a| SpecReviewItem {
+            key: a.key.clone(),
+            text: a.text.clone(),
+        })
+        .collect();
+    // The SC-09 review-stage package: paths and reasons only. The reviewer
+    // reads bodies itself; a failed build just leaves the manifest out.
+    let (manifest, package_id) = match crate::commands::context::build_task_package(
+        app,
+        &task,
+        TaskStage::Review,
+        None,
+        crate::context::retrieve::ContextStrategy::Balanced,
+        None,
+    ) {
+        Ok(m) => (
+            m.body
+                .evidence
+                .iter()
+                .map(|e| ManifestEntry {
+                    repo_id: e.repo_id.clone(),
+                    path: e.relative_path.clone(),
+                    start_line: e.start_line,
+                    end_line: e.end_line,
+                    reasons: e.reason_codes.clone(),
+                })
+                .collect(),
+            Some(m.package_id),
+        ),
+        Err(e) => {
+            eprintln!("nostd: review context package not built: {e}");
+            (Vec::new(), None)
+        }
+    };
+    let plan_hash = crate::specs::workflow::fresh_hashes(&state.storage, &ws, &spec_id)?.1;
+    Ok(Some((
+        SpecReviewContext {
+            spec_key: now.key,
+            requirements,
+            acceptance,
+            manifest,
+        },
+        ReviewTaskLink {
+            task_id,
+            task_run_id: run_id,
+            spec_id,
+            spec_revision_hash: spec_hash,
+            plan_revision_hash: plan_hash,
+            requirement_ids: ids,
+            package_id,
+        },
+    )))
+}
+
+/// The extended approval fingerprint of a task-linked review, read now:
+/// spec.md and plan.md hashes of the task's spec and the branch a commit in
+/// `dir` goes to (SC-11).
+fn task_fingerprint(
+    storage: &StorageService,
+    link: &ReviewTaskLink,
+    dir: &std::path::Path,
+) -> Result<TaskFingerprint, AppError> {
+    let (ws, task_id) = storage.task_of_run(&link.task_run_id)?.ok_or_else(|| {
+        AppError::Conflict("The task run of this review is gone. Review the change again.".into())
+    })?;
+    let task = storage.get_task(&ws, &task_id)?;
+    if task.summary.id != link.task_id || task.spec_id.as_deref() != Some(link.spec_id.as_str()) {
+        return Err(AppError::Conflict(
+            "The task no longer links the reviewed spec. Review the change again.".into(),
+        ));
+    }
+    let (spec, plan) = crate::specs::workflow::fresh_hashes(storage, &ws, &link.spec_id)?;
+    Ok(TaskFingerprint {
+        spec_revision_hash: spec,
+        plan_revision_hash: plan,
+        target_ref: Some(git::commit_target_ref(dir)?),
+    })
+}
+
 /// Builds a read-only review prompt for the changes in a session's working
-/// directory (its isolated worktree, if any) or the workspace root.
+/// directory (its isolated worktree, if any) or the workspace root. A
+/// session of a task with an approved linked spec gets that spec's
+/// requirements instead of the free-text requirements (SC-11).
 #[tauri::command]
 pub async fn agent_build_review(
+    app: AppHandle,
     state: State<'_, AppState>,
     source_session_id: Option<String>,
     workdir: Option<String>,
@@ -2687,8 +2820,15 @@ pub async fn agent_build_review(
         if diff.files.is_empty() {
             return Err(AppError::GitError("There are no changes to review.".into()));
         }
-        let mut request = build_review_request(&diff, &input);
+        let linked = match (&source_session_id, input.scope) {
+            (Some(sid), git::ReviewDiffScope::WorkingTree | git::ReviewDiffScope::Staged) => {
+                review_task_context(&app, sid)?
+            }
+            _ => None,
+        };
+        let mut request = build_review_request_with(&diff, &input, linked.as_ref().map(|l| &l.0));
         request.tree_id = git::review_tree_id(&dir, input.scope).ok();
+        request.task_link = linked.map(|l| l.1);
         Ok(request)
     })
     .await
@@ -2775,7 +2915,20 @@ pub async fn agent_review_commit(
         if agent_root_for(&roots, &dir)?.is_none() {
             return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
         }
-        app.state::<AppState>().storage.commit_approved_review(
+        let st = app.state::<AppState>();
+        let link = st
+            .storage
+            .get_review_run(&review_run_id)?
+            .and_then(|r| r.run.task_link);
+        // Task-linked approvals: spec, plan and target branch are read again
+        // right before the git write (SC-11).
+        let current = || match &link {
+            Some(l) => task_fingerprint(&st.storage, l, &dir),
+            None => Err(AppError::Conflict(
+                "This approval belongs to a task, but the review has no task link".into(),
+            )),
+        };
+        st.storage.commit_approved_review_checked(
             &dir,
             &ApprovalClaim {
                 run_id: &review_run_id,
@@ -2784,6 +2937,7 @@ pub async fn agent_review_commit(
                 approved_tree: &approved_tree,
             },
             &message,
+            &current,
         )
     })
     .await
@@ -2865,17 +3019,29 @@ pub fn review_finding_set_status(
 }
 
 /// Records the user's approval (or rejection) of a review's exact tree; an
-/// approval is consumed by the commit it allows.
+/// approval is consumed by the commit it allows. A task-linked review's
+/// approval also binds the spec / plan revisions and target branch (SC-11).
 #[tauri::command]
-pub fn review_approval_record(
-    state: State<'_, AppState>,
+pub async fn review_approval_record(
+    app: AppHandle,
     run_id: String,
     tree_id: String,
     decision: ApprovalDecision,
 ) -> Result<ReviewApprovalRow, AppError> {
-    state
-        .storage
-        .record_review_approval(&run_id, &tree_id, decision)
+    on_blocking_thread(app, move |state| {
+        let rec = state.storage.get_review_run(&run_id)?;
+        let fp = match rec.and_then(|r| r.run.task_link.map(|l| (l, r.run.source_session_id))) {
+            Some((link, sid)) if decision == ApprovalDecision::Approved => {
+                let dir = PathBuf::from(state.agents.session_workdir(&sid)?);
+                Some(task_fingerprint(&state.storage, &link, &dir)?)
+            }
+            _ => None,
+        };
+        state
+            .storage
+            .record_review_approval_bound(&run_id, &tree_id, decision, fp.as_ref())
+    })
+    .await
 }
 
 /// One-time import of the legacy localStorage review runs.
@@ -2890,9 +3056,14 @@ pub async fn review_import_legacy(
     .await
 }
 
+/// `requirement_ids`: the ids a task-linked reviewer was given (SC-11);
+/// omitted for every other review (plain parse).
 #[tauri::command]
-pub fn agent_parse_review(agent_output: String) -> ReviewReport {
-    parse_review_report(&agent_output)
+pub fn agent_parse_review(
+    agent_output: String,
+    requirement_ids: Option<Vec<String>>,
+) -> ReviewReport {
+    parse_review_report_with(&agent_output, requirement_ids.as_deref())
 }
 
 #[tauri::command]

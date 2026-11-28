@@ -1423,6 +1423,38 @@ impl StorageService {
         Ok(rows)
     }
 
+    /// The most recent task run of an agent session: (workspace id, task
+    /// id, run id).
+    pub fn task_run_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(String, String, String)>, AppError> {
+        validate_id("session", session_id)?;
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT t.workspace_id, t.id, r.id FROM task_runs r JOIN tasks t ON t.id = r.task_id
+             WHERE r.session_id = ?1 ORDER BY r.started_ms DESC, r.rowid DESC LIMIT 1",
+            params![session_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(map_sqlite_err)
+    }
+
+    /// (workspace id, task id) of a task run.
+    pub fn task_of_run(&self, run_id: &str) -> Result<Option<(String, String)>, AppError> {
+        validate_id("run", run_id)?;
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT t.workspace_id, t.id FROM task_runs r JOIN tasks t ON t.id = r.task_id
+             WHERE r.id = ?1",
+            params![run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(map_sqlite_err)
+    }
+
     /// The most recent task run linked to an agent session, if any:
     /// (workspace id, task id).
     pub fn task_for_session(&self, session_id: &str) -> Result<Option<(String, String)>, AppError> {

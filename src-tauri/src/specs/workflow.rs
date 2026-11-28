@@ -55,7 +55,7 @@ fn file_hash(d: &SpecDetail, kind: SpecFileKind) -> Option<String> {
 }
 
 /// spec.md / plan.md hashes as on disk now (re-indexing native specs).
-fn fresh_hashes(
+pub(crate) fn fresh_hashes(
     storage: &StorageService,
     workspace_id: &str,
     spec_id: &str,

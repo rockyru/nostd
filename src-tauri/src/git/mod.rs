@@ -638,6 +638,43 @@ fn is_inside_work_tree(root: &Path) -> Result<bool, AppError> {
     Ok(out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true")
 }
 
+/// The commit `rev` resolves to in `root` (`None`: unknown, not a commit, or
+/// an option-looking value). Read-only.
+pub fn resolve_commit(root: &Path, rev: &str) -> Option<String> {
+    let rev = rev.trim();
+    if rev.is_empty()
+        || rev.starts_with('-')
+        || rev.len() > 256
+        || rev.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let spec = format!("{rev}^{{commit}}");
+    let out = Command::new(git_bin())
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["rev-parse", "--verify", "--quiet", &spec])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!sha.is_empty() && sha.chars().all(|c| c.is_ascii_hexdigit())).then_some(sha)
+}
+
+/// The branch a commit in `dir` goes to: `refs/heads/<name>`, or
+/// `detached` when HEAD is detached. Read-only.
+pub fn commit_target_ref(dir: &Path) -> Result<String, AppError> {
+    let out = run_git(dir, &["branch", "--show-current"])?;
+    let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(if b.is_empty() {
+        "detached".into()
+    } else {
+        format!("refs/heads/{b}")
+    })
+}
+
 /// Canonical top-level directory of the work tree containing `dir`
 /// (`git rev-parse --show-toplevel`), or `None` outside any work tree.
 pub fn work_tree_toplevel(dir: &Path) -> Result<Option<PathBuf>, AppError> {

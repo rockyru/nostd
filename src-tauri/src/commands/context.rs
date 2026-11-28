@@ -412,14 +412,39 @@ pub async fn task_context_build(
     check_id("task", &task_id)?;
     blocking(move || {
         let state = app.state::<AppState>();
-        let ctx = app.state::<ContextService>();
         let task = state.storage.get_task(&workspace_id, &task_id)?;
-        let plan = stage_context::plan_task_context(
-            &state.storage,
+        build_task_package(
+            &app,
             &task,
             stage,
             budget_tokens,
             strategy.unwrap_or(ContextStrategy::Balanced),
+            op_id,
+        )
+    })
+    .await
+}
+
+/// The body of [`task_context_build`] for a loaded task (also used by the
+/// review builder for its review-stage manifest, SC-11). Blocking.
+pub fn build_task_package(
+    app: &AppHandle,
+    task: &crate::storage::TaskDetail,
+    stage: TaskStage,
+    budget_tokens: Option<usize>,
+    strategy: ContextStrategy,
+    op_id: Option<String>,
+) -> Result<ContextManifest, AppError> {
+    let workspace_id = task.summary.workspace_id.clone();
+    {
+        let state = app.state::<AppState>();
+        let ctx = app.state::<ContextService>();
+        let plan = stage_context::plan_task_context(
+            &state.storage,
+            task,
+            stage,
+            budget_tokens,
+            strategy,
             op_id,
         )?;
         let resolved = resolve_request_roots(&state.storage, &plan.request)?;
@@ -461,6 +486,5 @@ pub async fn task_context_build(
             plan.meta,
             plan.warnings,
         )
-    })
-    .await
+    }
 }

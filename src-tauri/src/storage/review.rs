@@ -63,6 +63,9 @@ pub struct StoredReviewFinding {
     pub detail: String,
     #[serde(default)]
     pub suggestion: Option<String>,
+    /// Requirement ids of a task-linked review (SC-11).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirement_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -86,6 +89,8 @@ pub struct StoredReviewReport {
     pub categories: Vec<StoredReviewCategory>,
     #[serde(default)]
     pub parse_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -175,6 +180,50 @@ pub struct ReviewRunDoc {
     /// Set when content was dropped to fit the storage bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_truncated: Option<bool>,
+    /// Task-linked review (SC-11): the spec and plan revisions it reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_link: Option<ReviewTaskLink>,
+}
+
+/// The task / spec / plan revisions of a task-linked review (SC-11). Set by
+/// `agent_build_review`; it never changes once saved.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewTaskLink {
+    pub task_id: String,
+    pub task_run_id: String,
+    pub spec_id: String,
+    pub spec_revision_hash: String,
+    #[serde(default)]
+    pub plan_revision_hash: Option<String>,
+    #[serde(default)]
+    pub requirement_ids: Vec<String>,
+    #[serde(default)]
+    pub package_id: Option<String>,
+}
+
+/// The extended fingerprint of a task-linked approval (SC-11): besides the
+/// tree id, the spec.md and plan.md hashes and the branch the commit goes to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskFingerprint {
+    pub spec_revision_hash: Option<String>,
+    pub plan_revision_hash: Option<String>,
+    pub target_ref: Option<String>,
+}
+
+impl TaskFingerprint {
+    /// The first part that differs from `now`, as a refusal reason.
+    pub fn mismatch(&self, now: &TaskFingerprint) -> Option<&'static str> {
+        if self.spec_revision_hash != now.spec_revision_hash {
+            Some("spec.md changed since the approval. Review the change again.")
+        } else if self.plan_revision_hash != now.plan_revision_hash {
+            Some("plan.md changed since the approval. Review the change again.")
+        } else if self.target_ref != now.target_ref {
+            Some("The target branch changed since the approval. Approve it again on this branch.")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -244,6 +293,14 @@ pub struct ReviewApprovalRow {
     pub decided_ms: u64,
     pub consumed_ms: Option<u64>,
     pub target_ref: Option<String>,
+    /// SC-11: set for task-linked approvals (extended fingerprint).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec_revision_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_revision_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
+    pub task_bound: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -467,6 +524,22 @@ impl ReviewRunDoc {
             a.message = clean_text(&a.message, MAX_COMMIT_MESSAGE_CHARS, true);
             a.pull_url = a.pull_url.as_deref().map(|u| clean_line(u, 2_000));
         }
+        if let Some(l) = self.task_link.as_mut() {
+            validate_key("task id", &l.task_id)?;
+            validate_key("task run id", &l.task_run_id)?;
+            validate_key("spec id", &l.spec_id)?;
+            validate_hex("spec revision hash", &l.spec_revision_hash)?;
+            if let Some(h) = l.plan_revision_hash.as_deref() {
+                validate_hex("plan revision hash", h)?;
+            }
+            if let Some(p) = l.package_id.as_deref() {
+                validate_key("context package id", p)?;
+            }
+            l.requirement_ids.truncate(MAX_FINDINGS);
+            for id in &l.requirement_ids {
+                validate_key("requirement id", id)?;
+            }
+        }
         if let Some(d) = self.dismissals.as_mut() {
             for id in d.keys() {
                 validate_key("finding id", id)?;
@@ -566,6 +639,14 @@ fn validate_report(r: &mut StoredReviewReport) -> Result<(), AppError> {
             .suggestion
             .as_deref()
             .map(|v| clean_text(v, MAX_FINDING_TEXT_CHARS, true));
+        f.requirement_ids.truncate(32);
+        for id in &f.requirement_ids {
+            validate_key("requirement id", id)?;
+        }
+    }
+    r.diagnostics.truncate(MAX_FINDINGS);
+    for d in &mut r.diagnostics {
+        *d = clean_line(d, MAX_SHORT_TEXT_CHARS);
     }
     if r.categories.len() > 32 {
         return Err(invalid("Too many categories"));
@@ -623,16 +704,35 @@ fn upsert_run(
     json: &str,
     task_run_id: Option<&str>,
 ) -> Result<(), AppError> {
-    let existing: Option<(String, String, String, i64, Option<String>)> = tx
+    let existing: Option<(String, String, String, i64, Option<String>, String)> = tx
         .query_row(
-            "SELECT source_session_id, scope, chain_id, round, tree_id
+            "SELECT source_session_id, scope, chain_id, round, tree_id, run_json
              FROM review_runs WHERE id = ?1",
             params![doc.review_session_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()
         .map_err(map_sqlite_err)?;
-    if let Some((source, scope, chain, round, tree)) = existing {
+    if let Some((source, scope, chain, round, tree, old_json)) = existing {
+        // The spec / plan revisions a task-linked review was built from are
+        // part of what it reviewed (SC-11).
+        let old_link = serde_json::from_str::<ReviewRunDoc>(&old_json)
+            .ok()
+            .and_then(|d| d.task_link);
+        if old_link.is_some() && old_link != doc.task_link {
+            return Err(AppError::Conflict(
+                "A saved review cannot change what it reviewed".into(),
+            ));
+        }
         // The identity of what was reviewed never changes after the fact; an
         // approval recorded against it must keep meaning the same change set.
         let same = source == doc.source_session_id
@@ -833,10 +933,15 @@ fn row_to_approval(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewApprovalRow>
         decided_ms: r.get::<_, i64>(4)?.max(0) as u64,
         consumed_ms: r.get::<_, Option<i64>>(5)?.map(|v| v.max(0) as u64),
         target_ref: r.get(6)?,
+        spec_revision_hash: r.get(7)?,
+        plan_revision_hash: r.get(8)?,
+        target_branch: r.get(9)?,
+        task_bound: r.get::<_, i64>(10)? != 0,
     })
 }
 
-const APPROVAL_COLS: &str = "id, run_id, tree_id, decision, decided_ms, consumed_ms, target_ref";
+const APPROVAL_COLS: &str = "id, run_id, tree_id, decision, decided_ms, consumed_ms, target_ref,
+     spec_revision_hash, plan_revision_hash, target_branch, task_bound";
 
 /// Overlays the authoritative finding statuses onto the stored document.
 fn with_finding_status(mut doc: ReviewRunDoc, findings: &[ReviewFindingRow]) -> ReviewRunDoc {
@@ -1014,6 +1119,21 @@ impl StorageService {
         tree_id: &str,
         decision: ApprovalDecision,
     ) -> Result<ReviewApprovalRow, AppError> {
+        self.record_review_approval_bound(run_id, tree_id, decision, None)
+    }
+
+    /// [`Self::record_review_approval`] for a task-linked review (SC-11):
+    /// `task` is the extended fingerprint read just now. It must match the
+    /// spec / plan revisions the review was built from, and is stored with
+    /// the approval so the commit can re-check every part. A task-linked
+    /// review can only be approved with a fingerprint.
+    pub fn record_review_approval_bound(
+        &self,
+        run_id: &str,
+        tree_id: &str,
+        decision: ApprovalDecision,
+        task: Option<&TaskFingerprint>,
+    ) -> Result<ReviewApprovalRow, AppError> {
         validate_key("review id", run_id)?;
         validate_hex("tree id", tree_id)?;
         let mut conn = self.lock_conn()?;
@@ -1030,6 +1150,27 @@ impl StorageService {
             ));
         }
         if decision == ApprovalDecision::Approved {
+            match (&doc.task_link, task) {
+                (None, None) => {}
+                (Some(link), Some(fp)) => {
+                    let reviewed = TaskFingerprint {
+                        spec_revision_hash: Some(link.spec_revision_hash.clone()),
+                        plan_revision_hash: link.plan_revision_hash.clone(),
+                        target_ref: fp.target_ref.clone(),
+                    };
+                    if let Some(why) = reviewed.mismatch(fp) {
+                        let why = why.replace("the approval", "the review");
+                        return Err(AppError::Conflict(why));
+                    }
+                }
+                (Some(_), None) => {
+                    return Err(AppError::Conflict(
+                        "This review belongs to a task; its spec and plan could not be checked"
+                            .into(),
+                    ))
+                }
+                (None, Some(_)) => return Err(invalid("This review is not linked to a task")),
+            }
             let Some(report) = doc.report.as_ref().filter(|_| doc.state() == "done") else {
                 return Err(invalid("The review has not finished"));
             };
@@ -1078,15 +1219,42 @@ impl StorageService {
                 .optional()
                 .map_err(map_sqlite_err)?;
             if let Some(p) = pending {
-                tx.commit().map_err(map_sqlite_err)?;
-                return Ok(p);
+                let same = !p.task_bound
+                    || task.is_some_and(|fp| {
+                        fp.spec_revision_hash == p.spec_revision_hash
+                            && fp.plan_revision_hash == p.plan_revision_hash
+                            && fp.target_ref == p.target_branch
+                    });
+                if same {
+                    tx.commit().map_err(map_sqlite_err)?;
+                    return Ok(p);
+                }
+                // An unused approval for other revisions or another branch
+                // can never be used now; a fresh one replaces it.
+                tx.execute(
+                    "UPDATE review_approvals SET decision = 'rejected' WHERE id = ?1",
+                    params![p.id],
+                )
+                .map_err(map_sqlite_err)?;
             }
         }
         let id = Uuid::new_v4().to_string();
+        let fp = task.filter(|_| decision == ApprovalDecision::Approved);
         tx.execute(
-            "INSERT INTO review_approvals (id, run_id, tree_id, decision, decided_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, run_id, tree_id, decision.as_str(), now_ms() as i64],
+            "INSERT INTO review_approvals (id, run_id, tree_id, decision, decided_ms,
+                spec_revision_hash, plan_revision_hash, target_branch, task_bound)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                run_id,
+                tree_id,
+                decision.as_str(),
+                now_ms() as i64,
+                fp.and_then(|f| f.spec_revision_hash.clone()),
+                fp.and_then(|f| f.plan_revision_hash.clone()),
+                fp.and_then(|f| f.target_ref.clone()),
+                fp.is_some() as i64
+            ],
         )
         .map_err(map_sqlite_err)?;
         let row = tx
@@ -1104,6 +1272,15 @@ impl StorageService {
     /// tree before committing. Single use: a second claim fails. Returns the
     /// approval id for [`Self::finish_review_approval`].
     pub fn claim_review_approval(&self, claim: &ApprovalClaim<'_>) -> Result<String, AppError> {
+        self.claim_review_approval_bound(claim).map(|(id, _)| id)
+    }
+
+    /// [`Self::claim_review_approval`], also returning the extended
+    /// fingerprint of a task-linked approval (SC-11).
+    pub fn claim_review_approval_bound(
+        &self,
+        claim: &ApprovalClaim<'_>,
+    ) -> Result<(String, Option<TaskFingerprint>), AppError> {
         validate_key("review id", claim.run_id)?;
         validate_hex("tree id", claim.approved_tree)?;
         let mut conn = self.lock_conn()?;
@@ -1127,17 +1304,28 @@ impl StorageService {
                 "The approval does not match the reviewed change set".into(),
             ));
         }
-        let id: Option<String> = tx
+        let row: Option<ReviewApprovalRow> = tx
             .query_row(
-                "SELECT id FROM review_approvals
-                 WHERE run_id = ?1 AND tree_id = ?2 AND decision = 'approved'
-                   AND consumed_ms IS NULL
-                 ORDER BY decided_ms DESC LIMIT 1",
+                &format!(
+                    "SELECT {APPROVAL_COLS} FROM review_approvals
+                     WHERE run_id = ?1 AND tree_id = ?2 AND decision = 'approved'
+                       AND consumed_ms IS NULL
+                     ORDER BY decided_ms DESC LIMIT 1"
+                ),
                 params![claim.run_id, claim.approved_tree],
-                |r| r.get(0),
+                row_to_approval,
             )
             .optional()
             .map_err(map_sqlite_err)?;
+        let fp = row
+            .as_ref()
+            .filter(|r| r.task_bound)
+            .map(|r| TaskFingerprint {
+                spec_revision_hash: r.spec_revision_hash.clone(),
+                plan_revision_hash: r.plan_revision_hash.clone(),
+                target_ref: r.target_branch.clone(),
+            });
+        let id = row.map(|r| r.id);
         let Some(id) = id else {
             return Err(AppError::Conflict(
                 "No unused approval for this review. Approve it again.".into(),
@@ -1149,7 +1337,7 @@ impl StorageService {
         )
         .map_err(map_sqlite_err)?;
         tx.commit().map_err(map_sqlite_err)?;
-        Ok(id)
+        Ok((id, fp))
     }
 
     /// Completes a claim: records the commit on success, or releases the
@@ -1188,7 +1376,36 @@ impl StorageService {
         claim: &ApprovalClaim<'_>,
         message: &str,
     ) -> Result<ReviewCommitResult, AppError> {
-        let approval = self.claim_review_approval(claim)?;
+        self.commit_approved_review_checked(dir, claim, message, &|| {
+            Err(AppError::Conflict(
+                "This approval belongs to a task; its spec and plan could not be checked".into(),
+            ))
+        })
+    }
+
+    /// [`Self::commit_approved_review`] for any review. For a task-linked
+    /// approval, `current` reads the extended fingerprint right before the
+    /// git write and every part must still match (SC-11); a mismatch
+    /// releases the approval and refuses with the specific reason. Approvals
+    /// without a fingerprint never call `current` (behaviour unchanged).
+    pub fn commit_approved_review_checked(
+        &self,
+        dir: &Path,
+        claim: &ApprovalClaim<'_>,
+        message: &str,
+        current: &dyn Fn() -> Result<TaskFingerprint, AppError>,
+    ) -> Result<ReviewCommitResult, AppError> {
+        let (approval, fp) = self.claim_review_approval_bound(claim)?;
+        if let Some(fp) = fp {
+            let refused = match current() {
+                Ok(now) => fp.mismatch(&now).map(|w| AppError::Conflict(w.into())),
+                Err(e) => Some(e),
+            };
+            if let Some(e) = refused {
+                self.finish_review_approval(&approval, None)?;
+                return Err(e);
+            }
+        }
         match git::git_commit_approved(dir, claim.scope, claim.approved_tree, message) {
             Ok(res) => {
                 // The commit exists; failing to record its sha must not
@@ -1205,6 +1422,35 @@ impl StorageService {
                 self.finish_review_approval(&approval, None)?;
                 Err(e)
             }
+        }
+    }
+
+    /// One stored run (with authoritative finding status).
+    pub fn get_review_run(&self, run_id: &str) -> Result<Option<ReviewRunRecord>, AppError> {
+        validate_key("review id", run_id)?;
+        let conn = self.lock_conn()?;
+        load_record(&conn, run_id)
+    }
+
+    /// The newest review linked to a task run (SC-11 drift).
+    pub fn latest_review_for_task_run(
+        &self,
+        task_run_id: &str,
+    ) -> Result<Option<ReviewRunRecord>, AppError> {
+        validate_key("task run id", task_run_id)?;
+        let conn = self.lock_conn()?;
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM review_runs WHERE task_run_id = ?1
+                 ORDER BY created_ms DESC, id DESC LIMIT 1",
+                params![task_run_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?;
+        match id {
+            Some(id) => load_record(&conn, &id),
+            None => Ok(None),
         }
     }
 
@@ -1951,6 +2197,214 @@ mod tests {
             s.commit_approved_review(repo, &claim, "again"),
             Err(AppError::Conflict(_))
         ));
+    }
+
+    fn hash(c: char) -> String {
+        std::iter::repeat_n(c, 64).collect()
+    }
+
+    fn fp(spec: char, plan: char, target: &str) -> TaskFingerprint {
+        TaskFingerprint {
+            spec_revision_hash: Some(hash(spec)),
+            plan_revision_hash: Some(hash(plan)),
+            target_ref: Some(target.into()),
+        }
+    }
+
+    fn linked_run(id: &str, tree: &str) -> serde_json::Value {
+        let mut v = run_json(id, 100);
+        v["treeId"] = json!(tree);
+        v["taskLink"] = json!({
+            "taskId": "t1", "taskRunId": "tr1", "specId": "s1",
+            "specRevisionHash": hash('a'), "planRevisionHash": hash('b'),
+            "requirementIds": ["REQ-001"], "packageId": null
+        });
+        dismiss_all(&mut v);
+        v
+    }
+
+    #[test]
+    fn task_linked_approval_binds_spec_plan_and_target() {
+        let s = svc();
+        let t = tree();
+        s.save_review_run(linked_run("r1", &t), None).unwrap();
+        // A task-linked review is never approved without its fingerprint,
+        // nor for revisions other than the reviewed ones.
+        assert!(matches!(
+            s.record_review_approval("r1", &t, ApprovalDecision::Approved),
+            Err(AppError::Conflict(_))
+        ));
+        let err = s
+            .record_review_approval_bound(
+                "r1",
+                &t,
+                ApprovalDecision::Approved,
+                Some(&fp('c', 'b', "refs/heads/x")),
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("spec.md changed since the review"),
+            "{err}"
+        );
+        let err = s
+            .record_review_approval_bound(
+                "r1",
+                &t,
+                ApprovalDecision::Approved,
+                Some(&fp('a', 'c', "refs/heads/x")),
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("plan.md changed since the review"),
+            "{err}"
+        );
+        let row = s
+            .record_review_approval_bound(
+                "r1",
+                &t,
+                ApprovalDecision::Approved,
+                Some(&fp('a', 'b', "refs/heads/x")),
+            )
+            .unwrap();
+        assert!(row.task_bound);
+        assert_eq!(row.spec_revision_hash, Some(hash('a')));
+        assert_eq!(row.plan_revision_hash, Some(hash('b')));
+        assert_eq!(row.target_branch.as_deref(), Some("refs/heads/x"));
+        // The link of a saved review cannot change afterwards.
+        let mut moved = linked_run("r1", &t);
+        moved["taskLink"]["specRevisionHash"] = json!(hash('c'));
+        assert!(matches!(
+            s.save_review_run(moved, None),
+            Err(AppError::Conflict(_))
+        ));
+        // Plain reviews refuse a fingerprint (nothing to bind it to).
+        s.save_review_run(
+            {
+                let mut v = run_json("plain", 200);
+                dismiss_all(&mut v);
+                v
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            s.record_review_approval_bound(
+                "plain",
+                &t,
+                ApprovalDecision::Approved,
+                Some(&fp('a', 'b', "x"))
+            ),
+            Err(AppError::InvalidInput(_))
+        ));
+        let plain = s
+            .record_review_approval("plain", &t, ApprovalDecision::Approved)
+            .unwrap();
+        assert!(!plain.task_bound && plain.spec_revision_hash.is_none());
+    }
+
+    #[test]
+    fn extended_fingerprint_refuses_commit_after_spec_plan_source_or_target_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.name", "nostd-test"]);
+        git(repo, &["config", "user.email", "test@nostd.local"]);
+        git(repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(repo, &["add", "a.txt"]);
+        git(repo, &["commit", "-q", "-m", "init"]);
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        let t = git::review_tree_id(repo, ReviewDiffScope::WorkingTree).unwrap();
+
+        let s = svc();
+        s.save_review_run(linked_run("r1", &t), None).unwrap();
+        let approved = fp('a', 'b', "refs/heads/main");
+        s.record_review_approval_bound("r1", &t, ApprovalDecision::Approved, Some(&approved))
+            .unwrap();
+        let claim = ApprovalClaim {
+            run_id: "r1",
+            source_session_id: "src-1",
+            scope: ReviewDiffScope::WorkingTree,
+            approved_tree: &t,
+        };
+        let unconsumed = |s: &StorageService| {
+            s.list_review_approvals("r1")
+                .unwrap()
+                .iter()
+                .any(|a| a.consumed_ms.is_none() && a.decision == ApprovalDecision::Approved)
+        };
+        for (now, why) in [
+            (fp('c', 'b', "refs/heads/main"), "spec.md changed"),
+            (fp('a', 'c', "refs/heads/main"), "plan.md changed"),
+            (fp('a', 'b', "refs/heads/other"), "target branch changed"),
+        ] {
+            let err = s
+                .commit_approved_review_checked(repo, &claim, "m", &|| Ok(now.clone()))
+                .unwrap_err();
+            assert!(err.to_string().contains(why), "{why}: {err}");
+            assert!(unconsumed(&s), "a refused commit releases the approval");
+        }
+        // A failing read is a refusal too.
+        assert!(s
+            .commit_approved_review_checked(repo, &claim, "m", &|| Err(AppError::NotFound(
+                "spec".into()
+            )))
+            .is_err());
+        // Source change: git refuses on the tree id as before.
+        std::fs::write(repo.join("a.txt"), "three\n").unwrap();
+        let err = s
+            .commit_approved_review_checked(repo, &claim, "m", &|| Ok(approved.clone()))
+            .unwrap_err();
+        assert!(err.to_string().contains("edited after the review"), "{err}");
+        assert!(unconsumed(&s));
+        // The plain commit path cannot use a task-bound approval.
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        assert!(s.commit_approved_review(repo, &claim, "m").is_err());
+        let res = s
+            .commit_approved_review_checked(repo, &claim, "Reviewed", &|| Ok(approved.clone()))
+            .unwrap();
+        assert_eq!(res.branch.as_deref(), Some("main"));
+        // Single use.
+        assert!(matches!(
+            s.commit_approved_review_checked(repo, &claim, "again", &|| Ok(approved.clone())),
+            Err(AppError::Conflict(_))
+        ));
+        assert_eq!(
+            git::commit_target_ref(repo).unwrap(),
+            "refs/heads/main".to_string()
+        );
+    }
+
+    #[test]
+    fn upgrades_a_v19_database_with_review_approvals() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("v19.db");
+        {
+            let mut conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            super::super::apply_migrations_through(&mut conn, 19).unwrap();
+            conn.execute_batch(&format!(
+                "INSERT INTO review_runs (id, source_session_id, chain_id, round, scope, provider,
+                    state, created_ms, updated_ms, run_json)
+                 VALUES ('r1', 'src-1', 'r1', 1, 'workingTree', 'codex', 'done', 1, 1, '{{}}');
+                 INSERT INTO review_approvals (id, run_id, tree_id, decision, decided_ms)
+                 VALUES ('a1', 'r1', '{}', 'approved', 2);",
+                tree()
+            ))
+            .unwrap();
+        }
+        let s = StorageService::open_path(&db).unwrap();
+        let rows = s.list_review_approvals("r1").unwrap();
+        assert!(!rows[0].task_bound && rows[0].target_branch.is_none());
+        let v: i64 = s
+            .lock_conn()
+            .unwrap()
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(v >= 20);
+        assert_eq!(s.list_review_approvals("r1").unwrap().len(), 1);
     }
 
     #[test]

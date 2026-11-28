@@ -28,7 +28,7 @@ pub use tasks::{
 mod review;
 pub use review::{
     ApprovalClaim, ApprovalDecision, FindingStatus, LegacyImportCounts, ReviewApprovalRow,
-    ReviewFindingRow, ReviewRunRecord,
+    ReviewFindingRow, ReviewRunRecord, ReviewTaskLink, TaskFingerprint,
 };
 mod specs;
 pub use specs::{
@@ -1859,7 +1859,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 19;
+const LATEST_SCHEMA_VERSION: u32 = 20;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2808,6 +2808,35 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (19, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v20: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 20",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 20 && has_v20.is_none() {
+        // Extended review approval fingerprint (SC-11): a task-linked
+        // approval also binds the spec.md and plan.md hashes and the branch
+        // the commit goes to; the commit re-checks every part. Rows of
+        // non-task reviews keep `task_bound = 0` and behave as before.
+        tx.execute_batch(
+            "ALTER TABLE review_approvals ADD COLUMN spec_revision_hash TEXT;
+            ALTER TABLE review_approvals ADD COLUMN plan_revision_hash TEXT;
+            ALTER TABLE review_approvals ADD COLUMN target_branch TEXT;
+            ALTER TABLE review_approvals ADD COLUMN task_bound INTEGER NOT NULL DEFAULT 0;",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (20, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

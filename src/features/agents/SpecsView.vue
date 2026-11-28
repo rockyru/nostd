@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import type { ClarificationStatus, SpecState } from '../../ipc/types';
-import { exportSpec, formatIpcError, getSpec, saveSpecFile, traceabilityGet } from '../../ipc/client';
-import type { TraceabilityView } from '../../ipc/types';
+import { driftGet, exportSpec, formatIpcError, getSpec, saveSpecFile, traceabilityGet } from '../../ipc/client';
+import type { DriftItem, DriftRemediation, TraceabilityView } from '../../ipc/types';
+import DriftBanner from './DriftBanner.vue';
 import { formatCoverageSummary } from '../../utils/traceability';
 import SpecEvidenceTab from './SpecEvidenceTab.vue';
 import { useSpecsStore } from '../../stores/specs';
@@ -85,7 +86,12 @@ function openComposer(): void {
   title.value = '';
   homeRepo.value = workspace.focusedRepoId ?? repos.value[0]?.workspaceId ?? '';
 }
-defineExpose({ openComposer });
+/** Opens a tab of the selected spec (drift actions from the task view). */
+function openTab(t: 'overview' | 'evidence'): void {
+  tab.value = t;
+}
+
+defineExpose({ openComposer, openTab });
 
 async function run(op: () => Promise<unknown>): Promise<void> {
   if (busy.value) return;
@@ -132,11 +138,35 @@ async function refreshTrace(): Promise<void> {
     traceError.value = formatIpcError(err);
   }
 }
+// SC-11 drift (hash comparison in Rust; nothing is rewritten here).
+const drift = ref<DriftItem[]>([]);
+async function refreshDrift(): Promise<void> {
+  const d = detail.value;
+  const ws = workspace.activeGroupId;
+  if (!d || !ws) {
+    drift.value = [];
+    return;
+  }
+  try {
+    const items = await driftGet(ws, { specId: d.id });
+    if (detail.value?.id === d.id) drift.value = items;
+  } catch {
+    drift.value = [];
+  }
+}
+const DRIFT_ACTIONS: DriftRemediation[] = ['re_approve', 're_run_validation'];
+function onDriftAction(a: DriftRemediation): void {
+  tab.value = a === 're_run_validation' ? 'evidence' : 'overview';
+}
 watch(
   () => [detail.value?.id, detail.value?.currentRevision, detail.value?.updatedMs],
   (now, before) => {
-    if (now[0] !== before?.[0]) trace.value = null;
+    if (now[0] !== before?.[0]) {
+      trace.value = null;
+      drift.value = [];
+    }
     void refreshTrace();
+    void refreshDrift();
   },
   { immediate: true },
 );
@@ -365,6 +395,8 @@ function when(ms: number): string {
         >
           <span>Plan r{{ plan.revision }} is {{ PLAN_STATE_LABEL[plan.state].toLowerCase() }}: {{ plan.stateReason }}.</span>
         </div>
+
+        <DriftBanner :items="drift" :available="DRIFT_ACTIONS" @action="onDriftAction" />
 
         <div class="sd-actions" role="group" aria-label="Specification state">
           <button

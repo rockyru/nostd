@@ -3652,6 +3652,7 @@ const orchestrationRunning = computed(
             @open-session="agents.openSession"
             @open-file="onOpenReviewFile"
             @dismiss="(ids, reason) => reviewRun && review.dismiss(reviewRun.reviewSessionId, ids, reason)"
+            @resolve="(id) => reviewRun && review.resolveFinding(reviewRun.reviewSessionId, id)"
             @cancel="review.cancelReview"
             @fix="onFixReviewFindings"
           />

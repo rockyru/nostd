@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 import type { AgentSessionSummary, ProviderDescriptor } from '../../ipc/types';
 import { resolveSessionStatus, type SessionStatus } from '../../utils/sessionStatus';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { useSpecsStore } from '../../stores/specs';
 import RepoScopePicker from '../../components/RepoScopePicker.vue';
 import WorkspaceTaskPanel from './WorkspaceTaskPanel.vue';
 import TasksView from './TasksView.vue';
@@ -21,6 +22,14 @@ const workspace = useWorkspaceStore();
 const view = ref<'sessions' | 'tasks' | 'specs'>('sessions');
 const tasksView = ref<InstanceType<typeof TasksView> | null>(null);
 const specsView = ref<InstanceType<typeof SpecsView> | null>(null);
+
+/** A task's drift action opens its spec (overview or evidence tab). */
+async function openSpecFromTask(specId: string, tab: 'overview' | 'evidence'): Promise<void> {
+  view.value = 'specs';
+  await useSpecsStore().select(specId);
+  await nextTick();
+  specsView.value?.openTab(tab);
+}
 
 function onHeaderNew(): void {
   if (view.value === 'tasks') tasksView.value?.openComposer();
@@ -284,7 +293,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
     </div>
 
     <div v-if="view === 'tasks'" class="scroll-body">
-      <TasksView ref="tasksView" />
+      <TasksView ref="tasksView" @open-spec="openSpecFromTask" />
     </div>
 
     <div v-else-if="view === 'specs'" class="scroll-body">

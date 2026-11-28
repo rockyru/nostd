@@ -1261,8 +1261,15 @@ export async function agentReviewPublish(params: {
   return invoke('agent_review_publish', params);
 }
 
-export async function agentParseReview(agentOutput: string): Promise<ReviewReport> {
-  return invoke<ReviewReport>('agent_parse_review', { agentOutput });
+/**
+ * Parses a reviewer's reply. `requirementIds`: the ids a task-linked
+ * reviewer was given (SC-11); unknown ids are dropped in Rust.
+ */
+export async function agentParseReview(
+  agentOutput: string,
+  requirementIds: string[] | null = null,
+): Promise<ReviewReport> {
+  return invoke<ReviewReport>('agent_parse_review', { agentOutput, requirementIds });
 }
 
 export async function agentExtractProposedFixes(
@@ -1819,5 +1826,17 @@ export async function evidenceWaive(
     criterionKey: target.criterionKey ?? null,
     kind,
     reason,
+  });
+}
+
+/** Stale dependencies of one spec or one task (SC-11), from hashes now. */
+export async function driftGet(
+  workspaceId: string,
+  target: { specId: string } | { taskId: string },
+): Promise<import('./types').DriftItem[]> {
+  return invoke('drift_get', {
+    workspaceId,
+    specId: 'specId' in target ? target.specId : null,
+    taskId: 'taskId' in target ? target.taskId : null,
   });
 }
