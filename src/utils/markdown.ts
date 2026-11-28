@@ -176,6 +176,31 @@ function parseFileUri(uri: string): { path: string; line: number | null } | null
   return rest ? { path: rest, line } : null;
 }
 
+const BARE_URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/g;
+
+/**
+ * Drops sentence punctuation that follows a bare URL ("see https://x.dev.")
+ * and a closing paren with no matching open paren in the URL ("(https://x.dev)").
+ */
+function trimUrlTrailing(url: string): string {
+  let out = url;
+  for (;;) {
+    const last = out.charAt(out.length - 1);
+    if (/[.,;:!?*_]/.test(last)) {
+      out = out.slice(0, -1);
+    } else if (last === ')' && (out.match(/\(/g)?.length ?? 0) < (out.match(/\)/g)?.length ?? 0)) {
+      out = out.slice(0, -1);
+    } else {
+      return out;
+    }
+  }
+}
+
+/** Anchor for an http(s) link; clicks are routed to the system browser by the host view. */
+function renderExternalLink(url: string, label: string): string {
+  return `<a class="md-ext-link" href="${escapeHtml(url)}" title="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+}
+
 function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -198,7 +223,7 @@ export function renderInlineMarkdown(text: string, workspaceRoot?: string | null
   staged = staged.replace(
     /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
     (_m, label: string, url: string) =>
-      hold(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`),
+      hold(renderExternalLink(url, label)),
   );
 
   const root = normalizeWorkspaceRoot(workspaceRoot);
@@ -217,7 +242,13 @@ export function renderInlineMarkdown(text: string, workspaceRoot?: string | null
     return hold(`<code>${escapeHtml(code)}</code>`);
   });
 
-  // 4. Bare workspace absolute paths in plain prose
+  // 4. Bare http(s) URLs in plain prose -> anchor (code spans are already held)
+  staged = staged.replace(BARE_URL_RE, (full: string) => {
+    const url = trimUrlTrailing(full);
+    return `${hold(renderExternalLink(url, url))}${full.slice(url.length)}`;
+  });
+
+  // 5. Bare workspace absolute paths in plain prose
   if (absPathRe && root) {
     staged = staged.replace(absPathRe, (full: string) => {
       const cleaned = full.replace(/[.)]+$/, '');

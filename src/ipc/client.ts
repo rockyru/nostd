@@ -698,6 +698,24 @@ export async function openGithubUrl(url: string): Promise<void> {
   return invoke<void>('open_github_url', { url });
 }
 
+/**
+ * Opens an http(s) link in the system browser. The URL is normalised first
+ * (IDN host → punycode, non-ASCII path → percent-encoded) and re-validated in
+ * Rust. Returns false without calling Rust for anything that isn't http(s).
+ */
+export async function openExternalUrl(raw: string): Promise<boolean> {
+  let href: string;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    href = parsed.href;
+  } catch {
+    return false;
+  }
+  await invoke<void>('open_external_url', { url: href });
+  return true;
+}
+
 /** Checks out a pull request into a `nostd/pr-<n>` worktree. */
 export async function gitWorktreeForPull(number: number): Promise<GitWorktreeInfo> {
   return invoke<GitWorktreeInfo>('git_worktree_for_pull', { number });

@@ -26,6 +26,7 @@ import { MarkdownHtmlCache } from '../../utils/markdownCache';
 import { renderMermaidIn } from '../../utils/mermaid';
 import { fileOpenKind } from '../../utils/fileKind';
 import { handleCodeCopyClick } from '../../utils/codeCopy';
+import { handleExternalLinkClick } from '../../utils/externalLinks';
 import {
   computeVirtualWindow,
   recordMeasuredHeight,
@@ -1321,6 +1322,7 @@ onBeforeUnmount(() => {
 
 function onAssistantMarkdownClick(ev: MouseEvent): void {
   if (handleCodeCopyClick(ev)) return;
+  if (handleExternalLinkClick(ev)) return;
   const target = (ev.target as HTMLElement | null)?.closest('button.md-file-link') as HTMLElement | null;
   if (!target) return;
   const filePath = target.dataset.filePath;
@@ -4209,6 +4211,18 @@ const orchestrationRunning = computed(
 
 .md-chat :deep(p:last-child) {
   margin-bottom: 0;
+}
+
+.md-chat :deep(.md-ext-link) {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.md-chat :deep(.md-ext-link:hover) {
+  text-decoration-thickness: 2px;
 }
 
 .md-chat :deep(.md-file-link) {
