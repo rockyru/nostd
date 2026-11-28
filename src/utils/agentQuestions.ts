@@ -178,6 +178,11 @@ export function extractQuickReplies(assistantText: string): QuickReplyOption[] {
     }
   };
 
+  // Open questions ("Who should get the alert?", "Which branch?") need a
+  // typed answer, so no guessed chips. "How does it look?" keeps its own.
+  const asksForFeedback = /\bhow (does|did)\b.*\b(look|feel|hold up)\b/.test(lower);
+  if (!asksForFeedback && isOpenQuestion(lastPara)) return [];
+
   // Workflow-specific quick answers (commit / PR / merge / rebuild)
   const mentionsMerge =
     /\bcommit\b/.test(lower) && (/\bpr\b/.test(lower) || /\bmerge\b/.test(lower));
@@ -239,7 +244,7 @@ export function extractQuickReplies(assistantText: string): QuickReplyOption[] {
   }
 
   // Visual / feel feedback questions ("How does it look?", "How did it feel?")
-  if (/\bhow (does|did)\b.*\b(look|feel|hold up)\b/.test(lower)) {
+  if (asksForFeedback) {
     pushUnique({
       label: 'Looks great',
       description: 'Happy with how it looks and behaves.',
@@ -253,10 +258,6 @@ export function extractQuickReplies(assistantText: string): QuickReplyOption[] {
     });
     return options;
   }
-
-  // Open questions ("Who should get the alert?", "Which database?") need a
-  // typed answer, so Yes/No chips would be wrong. Offer no quick replies.
-  if (isOpenQuestion(lastPara)) return [];
 
   // Yes / No confirmation questions
   if (

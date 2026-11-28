@@ -105,6 +105,19 @@ describe('extractQuickReplies', () => {
     expect(extractQuickReplies('Is the build green?').map((o) => o.label)).toEqual(['Yes', 'No']);
   });
 
+  it('offers no workflow chips for open questions that mention commit, merge or rebuild', () => {
+    expect(extractQuickReplies('Which branch should I merge this commit into?')).toEqual([]);
+    expect(extractQuickReplies('Why do you think the rebuild failed?')).toEqual([]);
+    expect(
+      extractQuickReplies('What should the commit message say before the PR merge and rebuild?'),
+    ).toEqual([]);
+    expect(extractQuickReplies('Should I commit, open a PR and merge?')[0]?.label).toBe(
+      'Commit, PR & merge',
+    );
+    expect(extractQuickReplies('Want me to rebuild nostd.app?')[0]?.label).toBe('Rebuild nostd.app');
+    expect(extractQuickReplies('How does it look now?')[0]?.label).toBe('Looks great');
+  });
+
   it('suggests Yes/No for confirmation questions and returns empty for statements', () => {
     const yn = extractQuickReplies('Should I proceed with updating the schema?');
     expect(yn.map((r) => r.label)).toEqual(['Yes, go ahead', 'No, hold off']);
