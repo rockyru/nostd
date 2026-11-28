@@ -893,6 +893,10 @@ export async function installTauriMock(
               ],
             };
           }
+          case 'agent_review_tree_id': {
+            const w = window as unknown as { __nostdTreeId?: string };
+            return w.__nostdTreeId ?? 'a'.repeat(40);
+          }
           case 'agent_review_commit':
             return { sha: 'c0ffee'.padEnd(40, '0'), branch: 'feat/e2e-demo' };
           case 'agent_parse_review': {

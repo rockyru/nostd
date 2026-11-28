@@ -46,12 +46,15 @@ test.describe('agents workspace and provider picker', () => {
     await expect(orchView).toContainText('Research');
     await expect(orchView).toContainText('Implementation');
     await expect(orchView).toContainText('Validation');
-    await expect(orchView).toContainText('Consolidated results');
+    // Inferred stages are labelled as such, separately from real delegations.
+    await expect(orchView).toContainText('inferred from observed tool activity');
+    await expect(orchView.getByRole('list', { name: 'Workflow stages' }).locator('li')).toHaveCount(4);
+    await expect(orchView).toContainText('Independent review');
 
-    // Subagents view only lists provider-reported delegations
-    await orchView.getByRole('tab', { name: /Subagents/ }).click();
+    // Delegated subagents are collapsible and only list provider-reported delegations
+    await orchView.getByText('Delegated subagents').click();
     await expect(orchView).toContainText('No subagents reported this turn');
-    await orchView.getByRole('tab', { name: 'Workflow' }).click();
+    await orchView.getByText('Delegated subagents').click();
 
     // Full-screen canvas opens and closes with Escape
     await orchView.getByRole('button', { name: 'Open orchestration canvas' }).first().click();
@@ -107,17 +110,24 @@ test.describe('agents workspace and provider picker', () => {
     // Subscription provider: no automatic loop offered.
     await expect(panel).toContainText('available only for metered API');
     await expect(panel.getByLabel('Auto-fix and re-review')).toHaveCount(0);
-    await panel.getByRole('button', { name: 'Review changes' }).click();
+    await panel.getByRole('button', { name: 'Run review' }).click();
 
     // Reviewer runs in its own session; its report is collected when the turn ends.
-    await expect(panel).toContainText('Code review completed');
+    await expect(panel).toContainText('Changes requested');
     await expect(panel).toContainText('Unbounded agent event queue');
     await expect(panel).toContainText('Changes requested');
     await expect(page.getByRole('tab', { name: /Review/ })).toContainText('2');
 
     await panel.getByRole('button', { name: /Unused configuration constant/ }).click();
     await panel.getByRole('button', { name: 'Dismiss', exact: true }).click();
-    await expect(panel).not.toContainText('Unused configuration constant');
+    await panel.getByRole('group', { name: 'Dismiss reason' }).getByRole('button', { name: 'False positive' }).click();
+    // Dismissed findings are listed separately, with the reason.
+    await expect(panel.getByTestId('review-dismissed')).toContainText('1');
+    await panel.getByTestId('review-dismissed').locator('summary').click();
+    await expect(panel.getByTestId('review-dismissed')).toContainText('False positive');
+    await expect(panel.getByRole('region', { name: 'Findings' }).locator('.rv-findings')).not.toContainText(
+      'Unused configuration constant',
+    );
 
     // Opening a finding shows it in the Editor margin, with a findings bar.
     await panel.getByRole('button', { name: /Unbounded agent event queue/ }).click();
@@ -156,7 +166,7 @@ test.describe('agents workspace and provider picker', () => {
     const panel = page.getByRole('region', { name: 'Code review' });
     await panel.getByLabel('Auto-fix and re-review').check();
     await panel.getByLabel('Maximum fix rounds').selectOption('1');
-    await panel.getByRole('button', { name: 'Review changes' }).click();
+    await panel.getByRole('button', { name: 'Run review' }).click();
 
     // Review 1 → automatic fix → review 2 → cap reached (mock always finds issues).
     await expect(panel).toContainText('review 2 of 2', { timeout: 10_000 });
@@ -165,6 +175,41 @@ test.describe('agents workspace and provider picker', () => {
 
     tracker.assertClean();
   });
+  test('shows a review as outdated once the files change, and asks for another review', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    await page.getByPlaceholder('Ask anything about this project...').fill('add a bounded queue');
+    await page.getByRole('button', { name: '↑' }).click();
+    await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
+
+    await page.getByRole('tab', { name: 'Review' }).click();
+    const panel = page.getByRole('region', { name: 'Code review' });
+    await expect(panel).toContainText('Not reviewed');
+    await panel.getByRole('button', { name: 'Run review' }).click();
+    await expect(panel).toContainText('Changes requested');
+    await expect(panel.getByRole('button', { name: 'Fix findings' })).toBeVisible();
+    await panel.getByRole('button', { name: 'Dismiss all' }).click();
+    await panel.getByRole('button', { name: 'Open source session' }).click();
+    await expect(panel).toContainText('Ready for approval');
+    // No unresolved findings: no Fix findings button.
+    await expect(panel.getByRole('button', { name: 'Fix findings' })).toHaveCount(0);
+
+    // The agent edits a file: the change-set fingerprint no longer matches.
+    await page.evaluate(() => {
+      (window as unknown as { __nostdTreeId: string }).__nostdTreeId = 'b'.repeat(40);
+    });
+    await page.getByRole('tab', { name: 'Orchestration' }).click();
+    const orch = page.getByRole('region', { name: 'Agent orchestration workflow' });
+    await expect(orch).toContainText('Review outdated');
+    await page.getByRole('tab', { name: 'Review' }).click();
+    await expect(panel).toContainText('Review outdated');
+    await expect(panel.getByRole('button', { name: 'Run another review' })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Approve & commit' })).toHaveCount(0);
+    tracker.assertClean();
+  });
+
   test('commits only after a clean review and an explicit human approval', async ({ page }) => {
     const tracker = trackPageErrors(page);
     await installTauriMock(page, { openWorkspace: true });
@@ -178,12 +223,17 @@ test.describe('agents workspace and provider picker', () => {
 
     await page.getByRole('tab', { name: 'Review' }).click();
     const panel = page.getByRole('region', { name: 'Code review' });
-    await panel.getByRole('button', { name: 'Review changes' }).click();
+    await panel.getByRole('button', { name: 'Run review' }).click();
     await expect(panel).toContainText('Changes requested');
     // Open findings: no approval step yet.
     await expect(panel.getByRole('button', { name: 'Approve & commit' })).toHaveCount(0);
 
     await panel.getByRole('button', { name: 'Dismiss all' }).click();
+    // The reviewer's chat can't commit: the primary action sends you to the
+    // session that owns the changes, where approval happens.
+    await expect(panel).toContainText('Source session required');
+    await panel.getByRole('button', { name: 'Open source session' }).click();
+    await expect(panel).toContainText('Ready for approval');
     const message = panel.getByLabel('Commit message');
     await expect(message).toHaveValue(/Findings dismissed by the approver: 2\./);
     await message.fill('Bound the agent event queue');
@@ -237,8 +287,8 @@ test.describe('agents workspace and provider picker', () => {
     await panel.getByLabel('Reviewer model').blur();
     await expect(panel.getByLabel('Auto-fix and re-review')).toHaveCount(0);
     await expect(panel).toContainText("The reviewer uses your plan's quota");
-    await panel.getByRole('button', { name: 'Review changes' }).click();
-    await expect(panel).toContainText('Code review completed');
+    await panel.getByRole('button', { name: 'Run review' }).click();
+    await expect(panel).toContainText('Changes requested');
 
     const sent = await page.evaluate(
       () => (window as unknown as { __nostdSentPrompts: { provider: string; model: string | null; prompt: string }[] }).__nostdSentPrompts,

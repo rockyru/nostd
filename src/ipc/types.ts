@@ -1059,7 +1059,7 @@ export interface ReviewFinding {
 
 export interface ReviewCategorySummary {
   category: ReviewCategory;
-  status: 'passed' | 'findings' | 'notChecked';
+  status: 'passed' | 'findings' | 'notChecked' | 'notApplicable';
   count: number;
 }
 

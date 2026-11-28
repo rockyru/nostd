@@ -1,17 +1,32 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { AgentProviderId, ReviewDepth, ReviewDiffScope, ReviewFinding } from '../../ipc/types';
+import type { AgentProviderId, ReviewDepth, ReviewDiffScope } from '../../ipc/types';
 import type { ReviewRun } from '../../stores/review';
+import { REVIEW_DEPTH_LABELS, type ReviewerChoice } from '../../utils/codeReview';
 import {
-  REVIEW_DEPTH_LABELS,
-  SEVERITY_ORDER,
-  severityCounts,
-  type ReviewerChoice,
-} from '../../utils/codeReview';
+  coverageRows,
+  formatDuration,
+  groupFindings,
+  lifecycleMeta,
+  openSeverityCounts,
+  primaryReviewAction,
+  reviewLifecycle,
+  sourceSessionNotice,
+  type ReviewActionId,
+} from '../../utils/reviewLifecycle';
 
 const props = defineProps<{
   run: ReviewRun | null;
-  openFindings: ReviewFinding[];
+  /** The previous round of the same review chain (for resolved findings). */
+  previousRun: ReviewRun | null;
+  /** Fingerprint of the reviewed session's change set now; null when unknown. */
+  currentTreeId: string | null;
+  /** The open chat is the session whose changes were (or would be) reviewed. */
+  viewingSource: boolean;
+  /** The reviewed session is still open. */
+  sourceOpen: boolean;
+  /** The workspace folder is a Git repository (reviews diff with Git). */
+  gitAvailable: boolean;
   defaultDepth: ReviewDepth;
   strategyLabel: string;
   /** Resolved reviewer, e.g. "Claude · opus". */
@@ -31,7 +46,6 @@ const props = defineProps<{
   autoFixRounds: number;
   maxAutoFixRounds: number;
   loopActive: boolean;
-  belowThreshold: number;
   /** Why approval is unavailable; null when the user may approve and commit. */
   approvalBlocker: string | null;
   defaultCommitMessage: string;
@@ -43,9 +57,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   start: [scope: ReviewDiffScope, depth: ReviewDepth];
+  cancel: [reviewSessionId: string];
   openSession: [sessionId: string];
   openFile: [file: string, line: number | null];
-  dismiss: [findingIds: string[]];
+  dismiss: [findingIds: string[], reason: string];
   fix: [];
   setAutoFix: [enabled: boolean, rounds: number];
   stopLoop: [chainId: string];
@@ -55,18 +70,76 @@ const emit = defineEmits<{
   openUrl: [url: string];
 }>();
 
-const pullBase = ref(props.defaultPullBase);
-const pullTitle = ref('');
-const pullBody = ref(props.defaultPullBody);
-const pullDraft = ref(false);
+// --- Derived state -----------------------------------------------------------
+
+const groups = computed(() => groupFindings(props.run, props.previousRun));
+const state = computed(() =>
+  reviewLifecycle({ run: props.run, openCount: groups.value.open.length, currentTreeId: props.currentTreeId }),
+);
+const meta = computed(() => lifecycleMeta(state.value, props.run));
+const actionCtx = computed(() => ({
+  isPull: !!props.run?.pull,
+  viewingSource: props.viewingSource,
+  sourceOpen: props.sourceOpen,
+  pullUrl: props.run?.approval?.pullUrl ?? null,
+}));
+const primary = computed(() =>
+  state.value === 'notReviewed' && !props.gitAvailable ? null : primaryReviewAction(state.value, actionCtx.value),
+);
+const sourceNotice = computed(() => (props.run ? sourceSessionNotice(state.value, actionCtx.value) : null));
+const counts = computed(() => openSeverityCounts(groups.value.open));
+const report = computed(() => props.run?.report ?? null);
+const coverage = computed(() =>
+  report.value && !report.value.parseError
+    ? coverageRows(report.value.categories, report.value.findings, groups.value.open)
+    : [],
+);
+const elapsed = computed(() => {
+  const r = props.run;
+  return r?.finishedAt ? formatDuration(r.finishedAt - r.startedAt) : '';
+});
+const subline = computed(() => {
+  const r = props.run;
+  if (!r) return '';
+  const depth = `${REVIEW_DEPTH_LABELS[r.depth].label} review`;
+  return r.pull ? `${depth} · Pull request #${r.pull.number}` : `${depth} · Round ${r.round}`;
+});
+const hasReport = computed(() => !!report.value && !report.value.parseError);
+const showApproval = computed(
+  () => hasReport.value && !props.run?.pull && state.value !== 'changesRequested',
+);
+/** Commit message is editable only where "Approve & commit" is the action. */
+const showCommitForm = computed(() => primary.value?.id === 'approve');
+const primaryDisabled = computed(() => {
+  const id = primary.value?.id;
+  if (id === 'approve') return !!props.approvalBlocker || props.committing || !commitMessage.value.trim();
+  if (id === 'run' || id === 'rerun' || id === 'retry') return !props.canStart || props.starting;
+  return false;
+});
+const primaryLabel = computed(() => {
+  const p = primary.value;
+  if (!p) return '';
+  if (p.id === 'approve' && props.committing) return 'Committing…';
+  if ((p.id === 'run' || p.id === 'rerun' || p.id === 'retry') && props.starting) return 'Preparing review…';
+  return p.label;
+});
+const showReviewAgain = computed(
+  () =>
+    !!props.run &&
+    !props.run.pull &&
+    props.viewingSource &&
+    state.value !== 'reviewing' &&
+    primary.value?.id !== 'rerun' &&
+    primary.value?.id !== 'retry',
+);
+
+// --- Local form state --------------------------------------------------------
+
+const scope = ref<ReviewDiffScope>('workingTree');
+const depth = ref<ReviewDepth>(props.defaultDepth);
 watch(
-  () => [props.run?.reviewSessionId, props.run?.approval?.sha, props.defaultPullBase, props.defaultPullBody] as const,
-  () => {
-    pullBase.value = props.defaultPullBase;
-    pullBody.value = props.defaultPullBody;
-    pullTitle.value = (props.run?.approval?.message ?? '').split('\n')[0].slice(0, 256);
-  },
-  { immediate: true },
+  () => props.defaultDepth,
+  (d) => (depth.value = d),
 );
 
 const reviewerModel = ref(props.reviewerChoice.model === 'default' ? '' : props.reviewerChoice.model);
@@ -91,239 +164,273 @@ watch(
   ([, msg]) => (commitMessage.value = msg),
 );
 
-const scope = ref<ReviewDiffScope>('workingTree');
-const depth = ref<ReviewDepth>(props.defaultDepth);
+const pullBase = ref(props.defaultPullBase);
+const pullTitle = ref('');
+const pullBody = ref(props.defaultPullBody);
+const pullDraft = ref(false);
 watch(
-  () => props.defaultDepth,
-  (d) => (depth.value = d),
+  () => [props.run?.reviewSessionId, props.run?.approval?.sha, props.defaultPullBase, props.defaultPullBody] as const,
+  () => {
+    pullBase.value = props.defaultPullBase;
+    pullBody.value = props.defaultPullBody;
+    pullTitle.value = (props.run?.approval?.message ?? '').split('\n')[0].slice(0, 256);
+  },
+  { immediate: true },
 );
+
 const expanded = ref<string | null>(null);
+const dismissingId = ref<string | null>(null);
+const DISMISS_REASONS = ['False positive', "Won't fix", 'Out of scope'] as const;
 
-const counts = computed(() => severityCounts(props.openFindings));
-const report = computed(() => props.run?.report ?? null);
-const elapsed = computed(() => {
-  const r = props.run;
-  if (!r?.finishedAt) return '';
-  const s = Math.max(0, Math.round((r.finishedAt - r.startedAt) / 1000));
-  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-});
-
-const CATEGORY_LABELS: Record<string, string> = {
-  requirements: 'Requirements alignment',
-  quality: 'Code quality',
-  security: 'Security',
-  performance: 'Performance',
-  maintainability: 'Maintainability',
-  tests: 'Test coverage',
-};
-
-function categoryStatusText(status: string, count: number): string {
-  if (status === 'findings') return `${count} finding${count === 1 ? '' : 's'}`;
-  if (status === 'notChecked') return 'Not checked';
-  return 'Passed';
+function toggleFinding(id: string): void {
+  expanded.value = expanded.value === id ? null : id;
+  dismissingId.value = null;
 }
 
-function worstSeverityIn(category: string): string {
-  const fs = props.openFindings.filter((f) => f.category === category);
-  for (const s of SEVERITY_ORDER) if (fs.some((f) => f.severity === s)) return s;
-  return 'info';
+function dismissOne(id: string, reason: string): void {
+  dismissingId.value = null;
+  emit('dismiss', [id], reason);
 }
 
 function start(): void {
   emit('start', scope.value, depth.value);
 }
+
+/** Retry or re-review the same change set the same way it was reviewed. */
+function startAgain(): void {
+  const r = props.run;
+  if (r && r.scope !== 'branch') emit('start', r.scope, r.depth);
+  else start();
+}
+
+function runPrimary(id: ReviewActionId): void {
+  const r = props.run;
+  switch (id) {
+    case 'run':
+      start();
+      break;
+    case 'rerun':
+    case 'retry':
+      startAgain();
+      break;
+    case 'cancel':
+      if (r) emit('cancel', r.reviewSessionId);
+      break;
+    case 'fix':
+      emit('fix');
+      break;
+    case 'approve':
+      emit('approve', commitMessage.value);
+      break;
+    case 'openSource':
+      if (r) emit('openSession', r.sourceSessionId);
+      break;
+    case 'openReview':
+      if (r) emit('openSession', r.reviewSessionId);
+      break;
+    case 'openPull':
+      if (r?.approval?.pullUrl) emit('openUrl', r.approval.pullUrl);
+      break;
+  }
+}
 </script>
 
 <template>
-  <section class="rv" role="region" aria-label="Code review">
-    <!-- Idle / start -->
-    <div v-if="!run" class="rv-card">
-      <div class="rv-head">
-        <span class="rv-title"><span class="rv-shield" aria-hidden="true">◈</span> Independent code review</span>
-      </div>
-      <p class="rv-text">
-        Starts a separate, read-only {{ providerLabel }} session that reviews this session's changes
-        against your original request, project instructions and test results.
-        The reviewer {{ reviewerBillingNote }}<template v-if="!autoFixEligible"> and only runs when you click</template>.
-      </p>
-      <div class="rv-fields">
-        <label class="rv-field">
-          <span>Reviewer</span>
-          <select
-            :value="reviewerChoice.provider"
-            aria-label="Reviewer provider"
-            @change="setReviewerProvider(($event.target as HTMLSelectElement).value)"
-          >
-            <option value="same">Same as this session</option>
-            <option v-for="o in reviewerOptions" :key="o.id" :value="o.id">{{ o.label }}</option>
-          </select>
-        </label>
-        <label v-if="reviewerChoice.provider !== 'same'" class="rv-field">
-          <span>Model</span>
-          <input
-            v-model="reviewerModel"
-            type="text"
-            placeholder="Provider default"
-            aria-label="Reviewer model"
-            spellcheck="false"
-            @change="commitReviewerModel"
+  <section class="rv" role="region" aria-label="Code review" :data-state="state">
+    <!-- Status -->
+    <header class="rv-status" :class="`tone-${meta.tone}`">
+      <span class="rv-status-icon" aria-hidden="true">
+        <svg v-if="state === 'reviewing'" viewBox="0 0 16 16" width="14" height="14">
+          <path
+            d="M8 1.5v2.5M8 12v2.5M1.5 8H4M12 8h2.5M3.4 3.4l1.8 1.8M10.8 10.8l1.8 1.8M3.4 12.6l1.8-1.8M10.8 5.2l1.8-1.8"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.4"
+            stroke-linecap="round"
           />
-        </label>
-        <label class="rv-field">
-          <span>Changes</span>
-          <select v-model="scope" aria-label="Changes to review">
-            <option value="workingTree">All uncommitted</option>
-            <option value="staged">Staged only</option>
-          </select>
-        </label>
-        <label class="rv-field">
-          <span>Depth</span>
-          <select v-model="depth" aria-label="Review depth">
-            <option v-for="(meta, key) in REVIEW_DEPTH_LABELS" :key="key" :value="key">
-              {{ meta.label }} — {{ meta.hint }}
-            </option>
-          </select>
-        </label>
-      </div>
-      <p class="rv-muted">Reviewer and default depth are saved for the {{ strategyLabel }} strategy.</p>
-      <div v-if="autoFixEligible" class="rv-auto">
-        <label class="rv-check">
-          <input
-            type="checkbox"
-            :checked="autoFixEnabled"
-            aria-label="Auto-fix and re-review"
-            @change="emit('setAutoFix', ($event.target as HTMLInputElement).checked, autoFixRounds)"
-          />
-          Auto-fix and re-review
-        </label>
-        <select
-          :value="autoFixRounds"
-          :disabled="!autoFixEnabled"
-          aria-label="Maximum fix rounds"
-          @change="emit('setAutoFix', autoFixEnabled, Number(($event.target as HTMLSelectElement).value))"
-        >
-          <option v-for="n in maxAutoFixRounds" :key="n" :value="n">
-            up to {{ n }} round{{ n === 1 ? '' : 's' }}
-          </option>
-        </select>
-        <p class="rv-muted">
-          Metered API: each round sends the findings back for a fix, then reviews again. Every round
-          costs tokens; it stops when the review is clean or the cap is reached.
+        </svg>
+        <svg v-else-if="state === 'changesRequested'" viewBox="0 0 16 16" width="14" height="14">
+          <path d="M8 2.2l6 10.6H2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+          <path d="M8 6.5v3M8 11.2v.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <svg v-else-if="state === 'readyForApproval'" viewBox="0 0 16 16" width="14" height="14">
+          <path d="M8 1.8l5 2v4c0 3.1-2.1 5.3-5 6.4-2.9-1.1-5-3.3-5-6.4v-4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+          <path d="M5.7 8.1l1.6 1.6 3-3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <svg v-else-if="state === 'outdated'" viewBox="0 0 16 16" width="14" height="14">
+          <path d="M13 6.2A5.2 5.2 0 0 0 3.4 5M3 9.8A5.2 5.2 0 0 0 12.6 11M3.2 2.6V5h2.4M12.8 13.4V11h-2.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <svg v-else-if="state === 'committed'" viewBox="0 0 16 16" width="14" height="14">
+          <circle cx="8" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.4" />
+          <path d="M1.5 8h4.1M10.4 8h4.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <svg v-else-if="state === 'failed'" viewBox="0 0 16 16" width="14" height="14">
+          <circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.3" />
+          <path d="M8 4.8v3.8M8 11v.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <svg v-else viewBox="0 0 16 16" width="14" height="14">
+          <circle cx="8" cy="8" r="5.5" fill="currentColor" />
+        </svg>
+      </span>
+      <div class="rv-status-text">
+        <div class="rv-status-line">
+          <span class="rv-status-title">{{ meta.title }}</span>
+          <span v-if="elapsed" class="rv-time mono">{{ elapsed }}</span>
+        </div>
+        <div class="rv-status-sub">{{ run ? subline : 'Independent code review' }}</div>
+        <p class="rv-status-desc" :class="{ 'is-error': state === 'failed' && run?.outcome !== 'cancelled' }">
+          {{ meta.description }}
         </p>
       </div>
-      <p v-else class="rv-muted">
-        Fixes are sent one round per click. The automatic loop is available only for metered API
-        providers.
-      </p>
-      <p v-if="error" class="rv-error" role="alert">{{ error }}</p>
-      <button
-        type="button"
-        class="rv-btn primary"
-        :disabled="!canStart || starting"
-        @click="start"
-      >
-        {{ starting ? 'Preparing review…' : 'Review changes' }}
-      </button>
-      <p v-if="!canStart" class="rv-muted">Open an agent session with changes to review.</p>
-    </div>
+    </header>
 
-    <!-- Running -->
-    <div v-else-if="run.status === 'running'" class="rv-card">
-      <div class="rv-head">
-        <span class="rv-title"><span class="rv-dot running" aria-hidden="true" /> Review in progress</span>
-      </div>
-      <div v-if="run.autoFixRounds > 0" class="rv-loop">
-        <span>
-          Auto-fix · review {{ run.round }} of {{ run.autoFixRounds + 1 }}
-          <template v-if="run.loopEnded"> · {{ run.loopEnded }}</template>
-        </span>
-        <button v-if="loopActive" type="button" class="rv-link" @click="emit('stopLoop', run.chainId)">
-          Stop
-        </button>
-      </div>
-      <p class="rv-text">
-        Reviewing {{ run.files.length }} file{{ run.files.length === 1 ? '' : 's' }}
-        <template v-if="run.branch"> on <code>{{ run.branch }}</code></template>
-        ({{ REVIEW_DEPTH_LABELS[run.depth].label.toLowerCase() }}).
-        Any action the reviewer tries will ask for your approval.
-      </p>
-      <p v-if="!reviewerBusy" class="rv-muted">
-        Open the review session to collect its result.
-      </p>
-      <button type="button" class="rv-btn" @click="emit('openSession', run.reviewSessionId)">
-        Open review session
+    <p v-if="run?.policy && hasReport" class="rv-muted" data-testid="review-policy">
+      Repo policy:
+      <template v-if="run.policy.minSeverity">{{ run.policy.minSeverity }} and above</template>
+      <template v-else>all severities</template>
+      <template v-if="run.policy.exclude.length">
+        · {{ run.policy.exclude.length }} excluded path{{ run.policy.exclude.length === 1 ? '' : 's' }}</template>
+      <template v-if="run.policy.requireHumanApproval"> · human approval required</template>
+    </p>
+
+    <div v-if="run && run.autoFixRounds > 0" class="rv-loop">
+      <span>
+        Auto-fix · review {{ run.round }} of {{ run.autoFixRounds + 1 }}
+        <template v-if="run.loopEnded"> · {{ run.loopEnded }}</template>
+      </span>
+      <button v-if="loopActive" type="button" class="rv-link" @click="emit('stopLoop', run.chainId)">
+        Stop
       </button>
     </div>
 
-    <!-- Done -->
-    <div v-else class="rv-card">
-      <div class="rv-head">
-        <span class="rv-title">
-          <span class="rv-shield" aria-hidden="true">◈</span> Code review completed
-        </span>
-        <span class="rv-time mono">{{ elapsed }}</span>
-      </div>
-      <div v-if="run.autoFixRounds > 0" class="rv-loop">
-        <span>
-          Auto-fix · review {{ run.round }} of {{ run.autoFixRounds + 1 }}
-          <template v-if="run.loopEnded"> · {{ run.loopEnded }}</template>
-        </span>
-        <button v-if="loopActive" type="button" class="rv-link" @click="emit('stopLoop', run.chainId)">
-          Stop
-        </button>
-      </div>
-      <p v-if="run.policy" class="rv-muted">
-        Repo policy:
-        <template v-if="run.policy.minSeverity">{{ run.policy.minSeverity }} and above</template>
-        <template v-else>all severities</template>
-        <template v-if="run.policy.exclude.length"> · {{ run.policy.exclude.length }} excluded path{{ run.policy.exclude.length === 1 ? '' : 's' }}</template>
-        <template v-if="run.policy.requireHumanApproval"> · human approval required</template>
+    <!-- Not reviewed: set up a review -->
+    <section v-if="state === 'notReviewed'" class="rv-section" aria-label="Review setup">
+      <p v-if="!gitAvailable" class="rv-info" data-testid="review-no-git">
+        Reviews compare your changes with Git, and this folder isn't a Git repository.
       </p>
-
-      <template v-if="report?.parseError">
-        <p class="rv-error" role="alert">{{ report.parseError }}</p>
-        <button type="button" class="rv-btn" @click="emit('openSession', run.reviewSessionId)">
-          Open review session
-        </button>
+      <template v-else>
+        <p class="rv-text">
+          Starts a separate, read-only {{ providerLabel }} session that reviews this session's changes
+          against your original request, project instructions and test results. The reviewer
+          {{ reviewerBillingNote }}<template v-if="!autoFixEligible"> and only runs when you click</template>.
+        </p>
+        <div class="rv-fields">
+          <label class="rv-field">
+            <span>Reviewer</span>
+            <select
+              :value="reviewerChoice.provider"
+              aria-label="Reviewer provider"
+              @change="setReviewerProvider(($event.target as HTMLSelectElement).value)"
+            >
+              <option value="same">Same as this session</option>
+              <option v-for="o in reviewerOptions" :key="o.id" :value="o.id">{{ o.label }}</option>
+            </select>
+          </label>
+          <label v-if="reviewerChoice.provider !== 'same'" class="rv-field">
+            <span>Model</span>
+            <input
+              v-model="reviewerModel"
+              type="text"
+              placeholder="Provider default"
+              aria-label="Reviewer model"
+              spellcheck="false"
+              @change="commitReviewerModel"
+            />
+          </label>
+          <label class="rv-field">
+            <span>Changes</span>
+            <select v-model="scope" aria-label="Changes to review">
+              <option value="workingTree">All uncommitted</option>
+              <option value="staged">Staged only</option>
+            </select>
+          </label>
+          <label class="rv-field">
+            <span>Depth</span>
+            <select v-model="depth" aria-label="Review depth">
+              <option v-for="(m, key) in REVIEW_DEPTH_LABELS" :key="key" :value="key">
+                {{ m.label }} — {{ m.hint }}
+              </option>
+            </select>
+          </label>
+        </div>
+        <p class="rv-muted">Reviewer and default depth are saved for the {{ strategyLabel }} strategy.</p>
+        <div v-if="autoFixEligible" class="rv-auto">
+          <label class="rv-check">
+            <input
+              type="checkbox"
+              :checked="autoFixEnabled"
+              aria-label="Auto-fix and re-review"
+              @change="emit('setAutoFix', ($event.target as HTMLInputElement).checked, autoFixRounds)"
+            />
+            Auto-fix and re-review
+          </label>
+          <select
+            :value="autoFixRounds"
+            :disabled="!autoFixEnabled"
+            aria-label="Maximum fix rounds"
+            @change="emit('setAutoFix', autoFixEnabled, Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option v-for="n in maxAutoFixRounds" :key="n" :value="n">
+              up to {{ n }} round{{ n === 1 ? '' : 's' }}
+            </option>
+          </select>
+          <p class="rv-muted">
+            Metered API: each round sends the findings back for a fix, then reviews again. Every round
+            costs tokens; it stops when the review is clean or the cap is reached.
+          </p>
+        </div>
+        <p v-else class="rv-muted">
+          Fixes are sent one round per click. The automatic loop is available only for metered API
+          providers.
+        </p>
+        <p v-if="!canStart && viewingSource" class="rv-muted">Open an agent session with changes to review.</p>
       </template>
+    </section>
 
-      <template v-else-if="report">
-        <div class="rv-counts">
+    <!-- Reviewing -->
+    <p v-else-if="state === 'reviewing' && run" class="rv-text">
+      Reviewing {{ run.files.length }} file{{ run.files.length === 1 ? '' : 's' }}
+      <template v-if="run.branch"> on <code>{{ run.branch }}</code></template>.
+      Any action the reviewer tries will ask for your approval.
+      <template v-if="!reviewerBusy"> Open the review session to collect its result.</template>
+    </p>
+
+    <!-- Findings and coverage (any finished review with a readable report) -->
+    <template v-if="hasReport && report && run">
+      <section class="rv-section" aria-label="Findings">
+        <div class="rv-section-head">
+          <span class="rv-section-title">Open findings</span>
+          <span class="rv-muted">
+            <template v-if="groups.resolved.length">{{ groups.resolved.length }} resolved · </template>{{ groups.dismissed.length }} dismissed
+          </span>
+        </div>
+        <div class="rv-counts" aria-label="Open findings by severity">
           <div
             v-for="sev in ['critical', 'high', 'medium', 'low'] as const"
             :key="sev"
             class="rv-count"
-            :class="`sev-${sev}`"
+            :class="[`sev-${sev}`, { zero: counts[sev] === 0 }]"
           >
             <span class="rv-count-n">{{ counts[sev] }}</span>
             <span class="rv-count-l">{{ sev[0].toUpperCase() + sev.slice(1) }}</span>
           </div>
         </div>
+        <p v-if="!groups.open.length" class="rv-ok">
+          No open findings
+          <span class="rv-muted"> · no findings does not guarantee the absence of defects</span>
+        </p>
+        <p v-if="groups.belowThreshold.length" class="rv-muted">
+          {{ groups.belowThreshold.length }} finding{{ groups.belowThreshold.length === 1 ? '' : 's' }}
+          below the repo's minimum severity not counted.
+        </p>
 
-        <p v-if="report.summary" class="rv-text">{{ report.summary }}</p>
-
-        <ul class="rv-cats">
-          <li v-for="cat in report.categories" :key="cat.category" class="rv-cat">
-            <span
-              class="rv-cat-icon"
-              :class="cat.status === 'findings' ? `sev-${worstSeverityIn(cat.category)}` : cat.status"
-              aria-hidden="true"
-            >{{ cat.status === 'findings' ? '!' : cat.status === 'passed' ? '✓' : '–' }}</span>
-            <span class="rv-cat-name">{{ CATEGORY_LABELS[cat.category] ?? cat.category }}</span>
-            <span
-              class="rv-cat-status"
-              :class="cat.status === 'findings' ? `sev-${worstSeverityIn(cat.category)}` : cat.status"
-            >{{ categoryStatusText(cat.status, cat.count) }}</span>
-          </li>
-        </ul>
-
-        <ul v-if="openFindings.length" class="rv-findings">
-          <li v-for="f in openFindings" :key="f.id" class="rv-finding">
+        <ul v-if="groups.open.length" class="rv-findings">
+          <li v-for="f in groups.open" :key="f.id" class="rv-finding">
             <button
               type="button"
               class="rv-finding-head"
               :aria-expanded="expanded === f.id"
-              @click="expanded = expanded === f.id ? null : f.id"
+              @click="toggleFinding(f.id)"
             >
               <span class="rv-sev-dot" :class="`sev-${f.severity}`" aria-hidden="true" />
               <span class="rv-finding-title">{{ f.title }}</span>
@@ -341,314 +448,330 @@ function start(): void {
               </button>
               <p v-if="f.detail" class="rv-text">{{ f.detail }}</p>
               <p v-if="f.suggestion" class="rv-text"><strong>Fix:</strong> {{ f.suggestion }}</p>
-              <button type="button" class="rv-link" @click="emit('dismiss', [f.id])">Dismiss</button>
+              <div v-if="dismissingId === f.id" class="rv-reasons" role="group" aria-label="Dismiss reason">
+                <span class="rv-muted">Dismiss as</span>
+                <button
+                  v-for="reason in DISMISS_REASONS"
+                  :key="reason"
+                  type="button"
+                  class="rv-chip"
+                  @click="dismissOne(f.id, reason)"
+                >
+                  {{ reason }}
+                </button>
+              </div>
+              <button v-else type="button" class="rv-link" @click="dismissingId = f.id">Dismiss</button>
             </div>
           </li>
         </ul>
-        <p v-else class="rv-muted">No open findings. No findings does not guarantee the absence of defects.</p>
-        <p v-if="belowThreshold" class="rv-muted">
-          {{ belowThreshold }} finding{{ belowThreshold === 1 ? '' : 's' }} below the repo's minimum severity hidden.
-        </p>
+        <button
+          v-if="groups.open.length > 1"
+          type="button"
+          class="rv-link"
+          @click="emit('dismiss', groups.open.map((f) => f.id), 'Dismissed all at once')"
+        >
+          Dismiss all
+        </button>
+      </section>
 
-        <div class="rv-verdict" :class="openFindings.length ? 'changes' : 'approved'">
-          {{
-            openFindings.length
-              ? 'Changes requested'
-              : run.policy?.requireHumanApproval
-                ? 'Approved by reviewer — your approval is required before commit'
-                : 'Approved by reviewer — ready for your approval'
-          }}
-        </div>
+      <section class="rv-section" aria-label="Review summary">
+        <span class="rv-section-title">Review summary</span>
+        <p v-if="report.summary" class="rv-text">{{ report.summary }}</p>
 
-        <div v-if="run.approval" class="rv-approval done" data-testid="review-approved">
-          <strong>Approved and committed</strong>
-          <span>
-            <code>{{ run.approval.sha.slice(0, 8) }}</code>
-            <template v-if="run.approval.branch"> on {{ run.approval.branch }}</template>
-            · {{ new Date(run.approval.approvedAt).toLocaleString() }}
-          </span>
-          <template v-if="run.approval.pullUrl">
-            <button
-              v-if="run.approval.pullUrl.startsWith('https://')"
-              type="button"
-              class="rv-link"
-              @click="emit('openUrl', run.approval.pullUrl)"
-            >
-              Pull request opened: {{ run.approval.pullUrl }}
-            </button>
-            <span v-else class="rv-muted">Pull request {{ run.approval.pullUrl }}.</span>
-          </template>
-          <div v-else class="rv-publish" role="group" aria-label="Open pull request">
-            <label class="rv-field">
-              <span>Base branch</span>
-              <input v-model="pullBase" type="text" aria-label="Base branch" spellcheck="false" />
-            </label>
-            <label class="rv-field">
-              <span>Title</span>
-              <input v-model="pullTitle" type="text" aria-label="Pull request title" maxlength="256" />
-            </label>
-            <label class="rv-field">
-              <span>Description</span>
-              <textarea v-model="pullBody" rows="5" aria-label="Pull request description" />
-            </label>
-            <label class="rv-check">
-              <input v-model="pullDraft" type="checkbox" />
-              Open as draft
-            </label>
-            <p class="rv-muted">
-              Pushes {{ run.approval.branch ?? 'this branch' }} to origin (never forced) and opens a pull
-              request on GitHub with your GitHub CLI login.
-            </p>
-            <button
-              type="button"
-              class="rv-btn primary"
-              :disabled="publishing || !pullBase.trim() || !pullTitle.trim()"
-              @click="emit('publish', { base: pullBase.trim(), title: pullTitle.trim(), body: pullBody, draft: pullDraft })"
-            >
-              {{ publishing ? 'Pushing…' : 'Push & open PR' }}
-            </button>
-          </div>
-        </div>
-        <div v-else-if="run.pull" class="rv-muted">
-          Pull request review: advisory only. Merge or comment on GitHub.
-        </div>
-        <div v-else-if="!openFindings.length && !report.parseError" class="rv-approval">
-          <strong>Your approval</strong>
-          <ul class="rv-approval-facts">
-            <li>{{ run.files.length }} file{{ run.files.length === 1 ? '' : 's' }}{{ run.branch ? ` on ${run.branch}` : '' }}</li>
-            <li>Review round {{ run.round }} · {{ run.dismissedIds.length }} dismissed</li>
-            <li>Commits exactly the reviewed changes; any later edit needs a new review.</li>
+        <details class="rv-disclosure">
+          <summary class="rv-row-btn">
+            <span class="rv-row-label">Review coverage</span>
+            <span class="rv-muted">{{ coverage.filter((c) => c.status === 'passed').length }}/{{ coverage.length }} passed</span>
+            <svg class="rv-chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </summary>
+          <ul class="rv-cats">
+            <li v-for="c in coverage" :key="c.category" class="rv-cat" :class="`cov-${c.status}`">
+              <span class="rv-cat-icon" aria-hidden="true">{{
+                c.status === 'passed' ? '✓' : c.status === 'findings' ? '!' : '–'
+              }}</span>
+              <span class="rv-cat-name">{{ c.label }}</span>
+              <span class="rv-cat-status">{{ c.detail }}</span>
+            </li>
           </ul>
+          <p class="rv-muted">Passed only where the reviewer said it checked the category.</p>
+        </details>
+
+        <details v-if="groups.resolved.length" class="rv-disclosure">
+          <summary class="rv-row-btn">
+            <span class="rv-row-label">Resolved findings</span>
+            <span class="rv-muted">{{ groups.resolved.length }}</span>
+            <svg class="rv-chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </summary>
+          <ul class="rv-plain-list">
+            <li v-for="f in groups.resolved" :key="f.id">
+              <span class="rv-sev-dot" :class="`sev-${f.severity}`" aria-hidden="true" />
+              <span class="rv-plain-title">{{ f.title }}</span>
+            </li>
+          </ul>
+          <p class="rv-muted">Reported in round {{ run.round - 1 }}, no longer reported in round {{ run.round }}.</p>
+        </details>
+
+        <details v-if="groups.dismissed.length" class="rv-disclosure" data-testid="review-dismissed">
+          <summary class="rv-row-btn">
+            <span class="rv-row-label">Dismissed findings</span>
+            <span class="rv-muted">{{ groups.dismissed.length }}</span>
+            <svg class="rv-chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </summary>
+          <ul class="rv-plain-list">
+            <li v-for="d in groups.dismissed" :key="d.finding.id">
+              <span class="rv-sev-dot" :class="`sev-${d.finding.severity}`" aria-hidden="true" />
+              <span class="rv-plain-title">{{ d.finding.title }}</span>
+              <span class="rv-muted">{{ d.reason ?? 'No reason given' }}</span>
+            </li>
+          </ul>
+        </details>
+      </section>
+    </template>
+
+    <!-- Approval -->
+    <section v-if="showApproval && run" class="rv-section" aria-label="Approval">
+      <span class="rv-section-title">Approval</span>
+      <dl class="rv-facts">
+        <div>
+          <dt>Reviewed entries</dt>
+          <dd>{{ run.files.length }}</dd>
+        </div>
+        <div v-if="run.branch">
+          <dt>Branch</dt>
+          <dd class="mono">{{ run.branch }}</dd>
+        </div>
+        <div>
+          <dt>Review round</dt>
+          <dd>{{ run.round }}</dd>
+        </div>
+        <div v-if="run.treeId">
+          <dt>Change set</dt>
+          <dd class="mono" :title="run.treeId">{{ run.treeId.slice(0, 10) }}</dd>
+        </div>
+      </dl>
+
+      <div v-if="run.approval" class="rv-approved" data-testid="review-approved">
+        <strong>Approved and committed</strong>
+        <span>
+          <code>{{ run.approval.sha.slice(0, 8) }}</code>
+          <template v-if="run.approval.branch"> on {{ run.approval.branch }}</template>
+          · {{ new Date(run.approval.approvedAt).toLocaleString() }}
+        </span>
+        <span v-if="run.approval.pullUrl" class="rv-muted">
+          <template v-if="run.approval.pullUrl.startsWith('https://')">
+            Pull request opened: {{ run.approval.pullUrl }}
+          </template>
+          <template v-else>Pull request {{ run.approval.pullUrl }}.</template>
+        </span>
+        <div v-if="!run.approval.pullUrl" class="rv-publish" role="group" aria-label="Open pull request">
           <label class="rv-field">
-            <span>Commit message</span>
-            <textarea v-model="commitMessage" rows="4" aria-label="Commit message" />
+            <span>Base branch</span>
+            <input v-model="pullBase" type="text" aria-label="Base branch" spellcheck="false" />
           </label>
-          <p v-if="approvalBlocker" class="rv-muted">{{ approvalBlocker }}</p>
+          <label class="rv-field">
+            <span>Title</span>
+            <input v-model="pullTitle" type="text" aria-label="Pull request title" maxlength="256" />
+          </label>
+          <label class="rv-field">
+            <span>Description</span>
+            <textarea v-model="pullBody" rows="5" aria-label="Pull request description" />
+          </label>
+          <label class="rv-check">
+            <input v-model="pullDraft" type="checkbox" />
+            Open as draft
+          </label>
+          <p class="rv-muted">
+            Pushes {{ run.approval.branch ?? 'this branch' }} to origin (never forced) and opens a pull
+            request on GitHub with your GitHub CLI login.
+          </p>
           <button
             type="button"
             class="rv-btn primary"
-            :disabled="!!approvalBlocker || committing || !commitMessage.trim()"
-            @click="emit('approve', commitMessage)"
+            :disabled="publishing || !pullBase.trim() || !pullTitle.trim()"
+            @click="emit('publish', { base: pullBase.trim(), title: pullTitle.trim(), body: pullBody, draft: pullDraft })"
           >
-            {{ committing ? 'Committing…' : 'Approve & commit' }}
+            {{ publishing ? 'Pushing…' : 'Push & open PR' }}
           </button>
         </div>
+      </div>
 
-        <div class="rv-actions">
-          <button type="button" class="rv-btn" @click="emit('openSession', run.reviewSessionId)">
-            Open review
-          </button>
-          <button
-            type="button"
-            class="rv-btn"
-            :disabled="!openFindings.length"
-            @click="emit('dismiss', openFindings.map((f) => f.id))"
-          >
-            Dismiss all
-          </button>
-          <button
-            v-if="!run.pull"
-            type="button"
-            class="rv-btn primary"
-            :disabled="!openFindings.length"
-            @click="emit('fix')"
-          >
-            Fix findings
-          </button>
-        </div>
-      </template>
+      <label v-if="showCommitForm" class="rv-field">
+        <span>Commit message</span>
+        <textarea v-model="commitMessage" rows="4" aria-label="Commit message" />
+      </label>
+      <p v-if="showCommitForm && approvalBlocker" class="rv-muted">{{ approvalBlocker }}</p>
+    </section>
 
-      <button type="button" class="rv-link" :disabled="!canStart || starting" @click="start">
-        Run another review
+    <p v-if="run?.pull && hasReport" class="rv-muted">
+      Pull request review: advisory only. Merge or comment on GitHub.
+    </p>
+
+    <div v-if="sourceNotice" class="rv-notice" role="status">
+      <span class="rv-notice-title">{{ sourceNotice.title }}</span>
+      <span>{{ sourceNotice.text }}</span>
+    </div>
+
+    <p v-if="error" class="rv-error" role="alert">{{ error }}</p>
+
+    <!-- Actions -->
+    <div class="rv-actions">
+      <button
+        v-if="primary"
+        type="button"
+        class="rv-btn primary"
+        :class="{ quiet: primary.id === 'cancel' }"
+        :disabled="primaryDisabled"
+        data-testid="review-primary"
+        @click="runPrimary(primary.id)"
+      >
+        {{ primaryLabel }}
       </button>
+      <div v-if="run" class="rv-actions-row">
+        <button
+          v-if="primary?.id !== 'openReview'"
+          type="button"
+          class="rv-btn"
+          @click="emit('openSession', run.reviewSessionId)"
+        >
+          Open review
+        </button>
+        <button
+          v-if="showReviewAgain"
+          type="button"
+          class="rv-btn"
+          :disabled="!canStart || starting"
+          @click="startAgain"
+        >
+          Review again
+        </button>
+      </div>
+      <p v-if="run && !run.pull && state !== 'reviewing'" class="rv-muted">
+        Approval applies only to the reviewed change set. Later edits require another review.
+      </p>
     </div>
   </section>
 </template>
 
 <style scoped>
-.rv-approval {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  border-radius: 8px;
-}
-
-.rv-approval.done {
-  gap: 6px;
-}
-
-.rv-publish {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.rv-approval-facts {
-  margin: 0;
-  padding-left: 16px;
-  font-size: 12px;
-}
-
-.rv-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-}
-
-.rv-field input[type='text'] {
-  font: inherit;
-  font-size: 12px;
-  padding: 4px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  background: transparent;
-  color: inherit;
-}
-
-.rv-field textarea {
-  resize: vertical;
-  font: inherit;
-  font-family: var(--font-mono, monospace);
-  font-size: 12px;
-  padding: 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  background: transparent;
-  color: inherit;
-}
-
 .rv {
   display: flex;
   flex-direction: column;
+  gap: 16px;
+  font-size: 13px;
+  color: var(--text-primary);
 }
 
-.rv-card {
+.rv-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.rv-head {
+.rv-section-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
 }
 
-.rv-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 600;
+.rv-section-title {
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-primary);
 }
 
-.rv-shield {
-  color: var(--accent);
-}
-
-.rv-time {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.rv-text {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-
-.rv-text code {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-}
-
-.rv-muted {
-  margin: 0;
-  font-size: 10.5px;
-  color: var(--text-muted);
-}
-
-.rv-error {
-  margin: 0;
-  font-size: 11px;
-  color: var(--status-failed);
-}
-
-.rv-fields {
+/* Status header */
+.rv-status {
   display: flex;
-  flex-direction: column;
   gap: 8px;
 }
 
-.rv-field {
+.rv-status-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--status-ready);
+}
+
+.tone-running .rv-status-icon,
+.tone-running .rv-status-title {
+  color: var(--status-running);
+}
+
+.tone-warn .rv-status-icon,
+.tone-warn .rv-status-title {
+  color: var(--status-awaiting);
+}
+
+.tone-ok .rv-status-icon,
+.tone-ok .rv-status-title {
+  color: var(--status-completed);
+}
+
+.tone-danger .rv-status-icon,
+.tone-danger .rv-status-title {
+  color: var(--status-failed);
+}
+
+.rv-status-text {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 10.5px;
+  gap: 2px;
+}
+
+.rv-status-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rv-status-title {
+  font-weight: 600;
+}
+
+.rv-status-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.rv-status-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rv-status-desc.is-error {
+  color: var(--status-failed);
+}
+
+.rv-time {
+  flex: none;
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
-.rv-field select {
-  padding: 5px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
+.rv-loop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 11.5px;
+  color: var(--text-secondary);
 }
 
-.rv-btn {
-  padding: 6px 10px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.rv-btn.primary {
-  border-color: transparent;
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.rv-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.rv-link {
-  align-self: flex-start;
-  padding: 0;
-  border: none;
-  background: transparent;
-  font-size: 11px;
-  color: var(--text-muted);
-  cursor: pointer;
-  text-decoration: underline;
-}
-
-.rv-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--status-running);
-}
-
+/* Counters */
 .rv-counts {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -659,70 +782,99 @@ function start(): void {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 7px 8px;
-  border-radius: 7px;
-  background: var(--bg-canvas);
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
 }
 
 .rv-count-n {
   font-size: 15px;
   font-weight: 600;
-  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .rv-count-l {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
-.rv-count.sev-critical .rv-count-n,
-.rv-count.sev-high .rv-count-n {
+.rv-count.zero .rv-count-n {
+  color: var(--text-muted);
+}
+
+.rv-count.sev-critical:not(.zero) .rv-count-n,
+.rv-count.sev-high:not(.zero) .rv-count-n {
   color: var(--status-failed);
 }
 
-.rv-count.sev-medium .rv-count-n {
+.rv-count.sev-medium:not(.zero) .rv-count-n {
   color: var(--status-awaiting);
 }
 
-.rv-cats,
+.rv-ok {
+  margin: 0;
+  font-size: 12px;
+  color: var(--status-completed);
+}
+
+/* Findings */
 .rv-findings {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
-.rv-cat {
+.rv-finding {
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+}
+
+.rv-finding-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
-}
-
-.rv-cat-icon {
-  width: 14px;
-  text-align: center;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.rv-cat-name {
-  flex: 1;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
   color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
 }
 
-.rv-cat-status {
+.rv-finding-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rv-finding-sev {
+  flex: none;
   font-size: 11px;
+  text-transform: capitalize;
 }
 
-.passed {
-  color: var(--status-completed);
+.rv-finding-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 8px 23px;
 }
 
-.notChecked {
-  color: var(--text-muted);
+.rv-sev-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .sev-critical,
@@ -739,136 +891,344 @@ function start(): void {
   color: var(--text-muted);
 }
 
-.rv-finding {
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-}
-
-.rv-finding-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 9px;
-  border: none;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-
-.rv-sev-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-  flex-shrink: 0;
-}
-
-.rv-finding-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rv-finding-sev {
-  font-size: 10.5px;
-  text-transform: capitalize;
-}
-
-.rv-finding-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 0 9px 9px;
-}
-
 .rv-loc {
   align-self: flex-start;
   padding: 0;
   border: none;
   background: transparent;
-  font-size: 10.5px;
-  color: var(--text-muted);
-  cursor: pointer;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-
-.rv-loc:hover {
-  color: var(--text-primary);
-  text-decoration: underline;
-}
-
-.rv-verdict {
   font-size: 11.5px;
-  font-weight: 500;
+  color: var(--info);
+  cursor: pointer;
 }
 
-.rv-verdict.changes {
+.rv-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rv-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.rv-chip:hover {
+  border-color: var(--border-strong);
+}
+
+/* Disclosures */
+.rv-disclosure {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.rv-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.rv-row-btn::-webkit-details-marker {
+  display: none;
+}
+
+.rv-row-label {
+  flex: 1;
+}
+
+.rv-chevron {
+  color: var(--text-muted);
+  transition: transform 0.12s ease;
+}
+
+.rv-disclosure[open] .rv-chevron {
+  transform: rotate(180deg);
+}
+
+.rv-cats,
+.rv-plain-list {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.rv-cat,
+.rv-plain-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rv-cat-icon {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.rv-cat-name,
+.rv-plain-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rv-cat-status {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.cov-passed .rv-cat-icon,
+.cov-passed .rv-cat-status {
+  color: var(--status-completed);
+}
+
+.cov-findings .rv-cat-icon,
+.cov-findings .rv-cat-status {
   color: var(--status-awaiting);
 }
 
-.rv-verdict.approved {
-  color: var(--status-completed);
+/* Approval */
+.rv-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.rv-facts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rv-facts dt {
+  color: var(--text-secondary);
+}
+
+.rv-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rv-approved {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.rv-publish {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.rv-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rv-notice-title {
+  font-weight: 500;
+  color: var(--status-awaiting);
+}
+
+/* Form */
+.rv-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rv-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rv-field select,
+.rv-field input[type='text'],
+.rv-field textarea {
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-primary);
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+}
+
+.rv-field select,
+.rv-field input[type='text'] {
+  height: 30px;
+  padding: 0 8px;
+}
+
+.rv-field textarea {
+  resize: vertical;
+  padding: 6px 8px;
+  font-family: var(--font-mono);
 }
 
 .rv-auto {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 8px;
-  border-radius: 7px;
-  background: var(--bg-canvas);
-}
-
-.rv-auto select {
-  padding: 3px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-size: 11px;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .rv-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.rv-loop {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 7px;
-  background: var(--accent-muted);
-  font-size: 11px;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.rv-check input {
+  accent-color: var(--accent);
+}
+
+/* Text */
+.rv-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: var(--text-secondary);
 }
 
-.rv-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.rv-muted {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
 }
 
-.rv-actions .rv-btn {
-  flex: 1 1 auto;
+.rv-info {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rv-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--status-failed);
+}
+
+/* Buttons */
+.rv-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rv-actions-row {
+  display: flex;
+  gap: 8px;
+}
+
+.rv-actions-row .rv-btn {
+  flex: 1 1 0;
+}
+
+.rv-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.rv-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.rv-btn.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.rv-btn.primary:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.05);
+}
+
+.rv-btn.primary.quiet {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.rv-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.rv-btn:focus-visible,
+.rv-link:focus-visible,
+.rv-chip:focus-visible,
+.rv-row-btn:focus-visible,
+.rv-finding-head:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 1px;
+}
+
+.rv-link {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .mono {
   font-family: var(--font-mono);
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
 }
 </style>

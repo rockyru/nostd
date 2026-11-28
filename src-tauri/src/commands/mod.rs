@@ -2494,6 +2494,27 @@ pub async fn agent_review_diffstat(
     .map_err(|e| AppError::AgentError(format!("Diffstat task failed: {e}")))?
 }
 
+/// The current change-set fingerprint of a session's directory, the same
+/// value a review records as `treeId`. The UI compares the two to show a
+/// review as outdated once files change. Read-only (uses a temporary index).
+#[tauri::command]
+pub async fn agent_review_tree_id(
+    state: State<'_, AppState>,
+    source_session_id: String,
+    scope: git::ReviewDiffScope,
+) -> Result<String, AppError> {
+    let roots = agent_repo_roots(&state)?;
+    let dir = PathBuf::from(state.agents.session_workdir(&source_session_id)?);
+    tauri::async_runtime::spawn_blocking(move || {
+        if agent_root_for(&roots, &dir)?.is_none() {
+            return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
+        }
+        git::review_tree_id(&dir, scope)
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Fingerprint task failed: {e}")))?
+}
+
 /// Commits the reviewed changes after the user clicks "Approve & commit".
 /// Never called automatically; refuses if the files changed since the review.
 #[tauri::command]
