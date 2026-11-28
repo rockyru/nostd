@@ -70,12 +70,12 @@ Each row is one requirement from the specs, mapped to its current state, what is
 
 | Requirement | State | Reuse | Slice |
 |---|---|---|---|
-| Spec create/edit/archive with stable ids and revisions | Missing | atomic write (`workspace` service) | SC-04 |
-| Markdown artifacts in `.nostd/specs/`, SQLite derived index | Missing | `.nostd/` convention (W12) | SC-04 |
-| REQ / AC extraction, unknown sections preserved | Missing | — | SC-04 |
-| Clarifications, blockers, approved assumptions | Missing | — | SC-04 (records), SC-06 (gates) |
+| Spec create/edit/archive with stable ids and revisions | Exists (SC-04; duplicate later) | atomic write (`workspace` service) | SC-04 |
+| Markdown artifacts in `.nostd/specs/`, SQLite derived index | Exists (SC-04) | `.nostd/` convention (W12) | SC-04 |
+| REQ / AC extraction, unknown sections preserved | Exists (SC-04) | — | SC-04 |
+| Clarifications, blockers, approved assumptions | Partial (SC-04 records) | — | SC-04 (records), SC-06 (gates) |
 | Approval bound to revision hash | Missing | review `tree_id` binding pattern | SC-06 |
-| Portable export without secrets / absolute paths | Partial | W12 export rules and secret refusal | SC-04 |
+| Portable export without secrets / absolute paths | Exists (SC-04) | W12 export rules and secret refusal | SC-04 |
 | SDD-013 views: Specs list/detail, task list, inspector links | Missing | Agents sidebar, inspector tabs | SC-02 (tasks), SC-04 (specs), SC-16 (board, polish) |
 | Spec list responsive at 1,000 specs (proposed 150 ms p95, unmeasured) | Missing | — | SC-04 builds it, SC-17 measures it |
 

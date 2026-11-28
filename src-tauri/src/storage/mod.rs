@@ -30,6 +30,12 @@ pub use review::{
     ApprovalClaim, ApprovalDecision, FindingStatus, LegacyImportCounts, ReviewApprovalRow,
     ReviewFindingRow, ReviewRunRecord,
 };
+mod specs;
+pub use specs::{
+    check_spec_transition, spec_manual_targets, validate_spec_title, BindingStat,
+    ClarificationStatus, IndexedFile, SpecClarificationRecord, SpecIndexInput, SpecListFilter,
+    SpecPage, SpecRevision, SpecState, SpecSummary, SpecTaskRef,
+};
 mod templates;
 pub use templates::{StructureEntry, WorkspaceTemplate};
 
@@ -1832,10 +1838,19 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 14;
+const LATEST_SCHEMA_VERSION: u32 = 15;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
+}
+
+/// Test hook for other modules' upgrade tests.
+#[cfg(test)]
+pub(crate) fn apply_migrations_through_for_tests(
+    conn: &mut Connection,
+    max_version: u32,
+) -> Result<(), AppError> {
+    apply_migrations_through(conn, max_version)
 }
 
 /// Applies every migration up to and including `max_version` (tests build
@@ -2477,6 +2492,108 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (14, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v15: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 15",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 15 && has_v15.is_none() {
+        // Native specifications (SC-04, ADR 0003 decision 4): a derived index
+        // of `<repo>/.nostd/specs/SPEC-NNN-slug/`. Content hashes per revision,
+        // never bodies; requirements / criteria of the current spec.md
+        // revision; local clarification records; artifact bindings.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS specifications (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL REFERENCES workspace_groups(id) ON DELETE CASCADE,
+                home_repo_id TEXT NOT NULL,
+                spec_key TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN ('draft', 'clarifying',
+                    'awaiting_approval', 'approved', 'superseded', 'archived')),
+                current_revision INTEGER NOT NULL DEFAULT 0,
+                rel_dir TEXT NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0,
+                missing INTEGER NOT NULL DEFAULT 0,
+                requirement_count INTEGER NOT NULL DEFAULT 0,
+                created_ms INTEGER NOT NULL,
+                updated_ms INTEGER NOT NULL,
+                UNIQUE (workspace_id, home_repo_id, rel_dir)
+            );
+            CREATE INDEX IF NOT EXISTS idx_specifications_workspace
+                ON specifications(workspace_id, archived, updated_ms DESC);
+            CREATE TABLE IF NOT EXISTS spec_revisions (
+                id TEXT PRIMARY KEY,
+                spec_id TEXT NOT NULL REFERENCES specifications(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL,
+                file TEXT NOT NULL CHECK (file IN ('spec.md', 'plan.md', 'tasks.md',
+                    'acceptance.md', 'decisions.md')),
+                sha256 TEXT NOT NULL,
+                parent_revision INTEGER,
+                created_ms INTEGER NOT NULL,
+                note TEXT,
+                UNIQUE (spec_id, revision)
+            );
+            CREATE TABLE IF NOT EXISTS requirements (
+                revision_id TEXT NOT NULL REFERENCES spec_revisions(id) ON DELETE CASCADE,
+                stable_key TEXT NOT NULL,
+                text TEXT NOT NULL,
+                priority TEXT,
+                applicable INTEGER NOT NULL DEFAULT 1,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (revision_id, stable_key)
+            );
+            CREATE TABLE IF NOT EXISTS acceptance_criteria (
+                revision_id TEXT NOT NULL REFERENCES spec_revisions(id) ON DELETE CASCADE,
+                stable_key TEXT NOT NULL,
+                requirement_key TEXT,
+                text TEXT NOT NULL,
+                mandatory INTEGER NOT NULL DEFAULT 1,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (revision_id, stable_key)
+            );
+            CREATE TABLE IF NOT EXISTS spec_clarifications (
+                spec_id TEXT NOT NULL REFERENCES specifications(id) ON DELETE CASCADE,
+                key TEXT NOT NULL,
+                question TEXT NOT NULL,
+                options TEXT NOT NULL DEFAULT '[]',
+                answer TEXT,
+                status TEXT NOT NULL CHECK (status IN ('open', 'answered', 'assumed', 'blocking')),
+                answer_source TEXT CHECK (answer_source IN ('file', 'local')),
+                updated_ms INTEGER NOT NULL,
+                PRIMARY KEY (spec_id, key)
+            );
+            CREATE TABLE IF NOT EXISTS artifact_bindings (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL REFERENCES workspace_groups(id) ON DELETE CASCADE,
+                repo_id TEXT NOT NULL,
+                source_kind TEXT NOT NULL CHECK (source_kind IN ('native', 'speckit')),
+                rel_path TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                modified_ms INTEGER NOT NULL DEFAULT 0,
+                parser_version INTEGER NOT NULL,
+                spec_id TEXT REFERENCES specifications(id) ON DELETE CASCADE,
+                updated_ms INTEGER NOT NULL,
+                UNIQUE (workspace_id, repo_id, rel_path)
+            );
+            CREATE INDEX IF NOT EXISTS idx_artifact_bindings_spec ON artifact_bindings(spec_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_spec ON tasks(spec_id);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

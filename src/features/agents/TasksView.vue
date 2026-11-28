@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import type { TaskRun, TaskState } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useTasksStore } from '../../stores/tasks';
+import { useSpecsStore } from '../../stores/specs';
 import { useWorkspaceStore } from '../../stores/workspace';
 import {
   TASK_RUN_STATE_LABEL,
@@ -19,6 +20,7 @@ import { providerShortLabel } from './providerInstall';
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 const store = useTasksStore();
+const specs = useSpecsStore();
 
 const repos = computed(() => workspace.activeGroup?.repos ?? []);
 const detail = computed(() => store.detail);
@@ -147,6 +149,20 @@ function sessionLabel(id: string): string {
   return t || (s ? providerShortLabel(s.provider) : id);
 }
 
+// Optional spec link (SC-04); Rust checks the spec is in this workspace.
+const specChoice = ref('');
+watch(
+  () => [detail.value?.id, detail.value?.specId],
+  () => {
+    specChoice.value = detail.value?.specId ?? '';
+    if (detail.value && !specs.specs.length) void specs.load();
+  },
+  { immediate: true },
+);
+function saveSpecLink(): void {
+  void run(() => store.setSpec(specChoice.value || null));
+}
+
 function when(ms: number): string {
   return new Date(ms).toLocaleString();
 }
@@ -187,6 +203,25 @@ function when(ms: number): string {
         <p v-if="detail.blockedBy.length" class="tasks-hint" data-testid="task-blocked-by">
           Waiting for {{ detail.blockedBy.join(', ') }} to complete.
         </p>
+
+        <section class="td-section">
+          <div class="td-section-head"><span>Spec</span></div>
+          <div class="tasks-row">
+            <select v-model="specChoice" aria-label="Linked spec" data-testid="task-spec-picker">
+              <option value="">No spec</option>
+              <option v-for="sp in specs.specs" :key="sp.id" :value="sp.id">{{ sp.specKey }} {{ sp.title }}</option>
+            </select>
+            <button
+              type="button"
+              class="tasks-btn"
+              :disabled="busy || specChoice === (detail.specId ?? '')"
+              data-testid="task-spec-save"
+              @click="saveSpecLink"
+            >
+              Link
+            </button>
+          </div>
+        </section>
 
         <section class="td-section">
           <div class="td-section-head">

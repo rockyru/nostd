@@ -1,0 +1,727 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue';
+import type { ClarificationStatus, SpecState } from '../../ipc/types';
+import { exportSpec, formatIpcError, getSpec, saveSpecFile } from '../../ipc/client';
+import { useSpecsStore } from '../../stores/specs';
+import { useWorkspaceStore } from '../../stores/workspace';
+import { renderMarkdownHtml } from '../../utils/markdown';
+import { handleExternalLinkClick } from '../../utils/externalLinks';
+import {
+  SPEC_STATE_LABEL,
+  exportFileName,
+  isArtifactConflict,
+  primarySpecLabel,
+  primarySpecTransition,
+  requirementRows,
+  shortHash,
+  specRepoName,
+  specSlug,
+  specStateTone,
+  specTransitionLabel,
+} from '../../utils/specs';
+
+const workspace = useWorkspaceStore();
+const store = useSpecsStore();
+
+const repos = computed(() => workspace.activeGroup?.repos ?? []);
+const detail = computed(() => store.detail);
+
+onMounted(() => void store.load());
+watch(
+  () => workspace.activeGroupId,
+  () => {
+    composing.value = false;
+    void store.load();
+  },
+);
+
+let searchTimer: number | undefined;
+watch([() => store.query, () => store.stateFilter], () => {
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => void store.load(), 200);
+});
+
+// New spec form.
+const composing = ref(false);
+const title = ref('');
+const homeRepo = ref('');
+const busy = ref(false);
+
+function openComposer(): void {
+  store.detail = null;
+  composing.value = true;
+  title.value = '';
+  homeRepo.value = workspace.focusedRepoId ?? repos.value[0]?.workspaceId ?? '';
+}
+defineExpose({ openComposer });
+
+async function run(op: () => Promise<unknown>): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    await op();
+  } finally {
+    busy.value = false;
+  }
+}
+
+function submit(): void {
+  if (!title.value.trim() || !homeRepo.value) return;
+  void run(async () => {
+    const d = await store.create(homeRepo.value, title.value);
+    if (d) {
+      composing.value = false;
+      tab.value = 'overview';
+    }
+  });
+}
+
+// Detail.
+type Tab = 'overview' | 'requirements' | 'spec' | 'history';
+const tab = ref<Tab>('overview');
+const specFile = computed(() => detail.value?.files.find((f) => f.file === 'spec.md') ?? null);
+const rows = computed(() => (detail.value ? requirementRows(detail.value) : []));
+const openQuestions = computed(
+  () => detail.value?.clarifications.filter((q) => q.status === 'open' || q.status === 'blocking') ?? [],
+);
+const primary = computed(() =>
+  detail.value ? primarySpecTransition(detail.value.state, detail.value.allowedTransitions) : null,
+);
+const secondary = computed(
+  () => detail.value?.allowedTransitions.filter((t) => t !== primary.value && t !== 'archived') ?? [],
+);
+
+function onTransition(to: SpecState): void {
+  void run(() => (to === 'archived' ? store.archive() : detail.value?.state === 'archived' ? store.restore() : store.transition(to)));
+}
+
+// Editor (plain textarea + sanitized preview). The draft stays local.
+const draft = ref('');
+const baseHash = ref<string | null>(null);
+const preview = ref(false);
+const conflictHash = ref<string | null | undefined>(undefined);
+const confirmOverwrite = ref(false);
+const dirty = computed(() => specFile.value !== null && draft.value !== (specFile.value?.content ?? ''));
+const previewHtml = computed(() => (preview.value ? renderMarkdownHtml(draft.value) : ''));
+
+function resetDraft(): void {
+  draft.value = specFile.value?.content ?? '';
+  baseHash.value = specFile.value?.hash ?? null;
+  conflictHash.value = undefined;
+  confirmOverwrite.value = false;
+}
+
+watch(
+  () => detail.value?.id,
+  () => {
+    resetDraft();
+    preview.value = false;
+  },
+  { immediate: true },
+);
+
+async function save(expected: string | null): Promise<void> {
+  const ws = store.workspaceId;
+  const d = detail.value;
+  if (!ws || !d) return;
+  await run(async () => {
+    try {
+      const next = await saveSpecFile(ws, d.id, 'spec.md', draft.value, expected);
+      store.put(next);
+      draft.value = next.files.find((f) => f.file === 'spec.md')?.content ?? draft.value;
+      baseHash.value = next.files.find((f) => f.file === 'spec.md')?.hash ?? null;
+      conflictHash.value = undefined;
+      confirmOverwrite.value = false;
+      store.error = null;
+    } catch (err) {
+      if (isArtifactConflict(err)) conflictHash.value = err.currentHash ?? null;
+      else store.error = formatIpcError(err);
+    }
+  });
+}
+
+async function reloadFromDisk(): Promise<void> {
+  const ws = store.workspaceId;
+  const d = detail.value;
+  if (!ws || !d) return;
+  await run(async () => {
+    store.put(await getSpec(ws, d.id));
+    resetDraft();
+  });
+}
+
+// Clarifications (answers are stored in nostd, not written to spec.md).
+const answers = ref<Record<string, string>>({});
+function setQuestion(key: string, status: ClarificationStatus): void {
+  const a = answers.value[key]?.trim() || null;
+  void run(() => store.setClarification(key, a, status));
+}
+
+async function doExport(): Promise<void> {
+  const ws = store.workspaceId;
+  const d = detail.value;
+  if (!ws || !d) return;
+  try {
+    const x = await exportSpec(ws, d.id);
+    for (const f of x.files) {
+      const blob = new Blob([f.content], {
+        type: f.name.endsWith('.json') ? 'application/json' : 'text/markdown;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = exportFileName(x.dirName, f.name);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+    store.error = null;
+  } catch (err) {
+    store.error = formatIpcError(err);
+  }
+}
+
+function when(ms: number): string {
+  return new Date(ms).toLocaleString();
+}
+</script>
+
+<template>
+  <div class="specs" data-testid="specs-view">
+    <div v-if="!workspace.activeGroupId" class="sp-hint">Open a workspace to manage specifications.</div>
+
+    <template v-else-if="detail">
+      <div class="sd" data-testid="spec-detail">
+        <button type="button" class="sp-link" @click="store.clearSelection()">‹ All specs</button>
+        <div class="sd-head">
+          <span class="sp-key">{{ detail.specKey }}</span>
+          <span class="sp-chip" :data-tone="specStateTone(detail.state)" data-testid="spec-detail-state">
+            {{ SPEC_STATE_LABEL[detail.state] }}
+          </span>
+        </div>
+        <div class="sd-title">{{ detail.title }}</div>
+        <div class="sp-meta">
+          Revision {{ detail.currentRevision }} · {{ detail.homeRepoName ?? specRepoName(detail, repos) }} ·
+          {{ detail.relDir }}
+        </div>
+
+        <div class="sd-actions" role="group" aria-label="Specification state">
+          <button
+            v-if="primary"
+            type="button"
+            class="sp-btn primary"
+            :disabled="busy"
+            :data-testid="`spec-transition-${primary}`"
+            @click="onTransition(primary)"
+          >
+            {{ primarySpecLabel(detail.state, primary) }}
+          </button>
+          <button
+            v-for="to in secondary"
+            :key="to"
+            type="button"
+            class="sp-btn"
+            :disabled="busy"
+            :data-testid="`spec-transition-${to}`"
+            @click="onTransition(to)"
+          >
+            {{ specTransitionLabel(to) }}
+          </button>
+          <button
+            v-if="detail.allowedTransitions.includes('archived')"
+            type="button"
+            class="sp-btn"
+            :disabled="busy"
+            data-testid="spec-archive"
+            @click="onTransition('archived')"
+          >
+            Archive
+          </button>
+          <button type="button" class="sp-btn" :disabled="busy" data-testid="spec-export" @click="doExport">
+            Export
+          </button>
+        </div>
+        <p v-if="detail.state === 'awaiting_approval'" class="sp-hint">
+          Approval is not available in this version yet.
+        </p>
+
+        <div class="sd-tabs" role="tablist" aria-label="Specification">
+          <button
+            v-for="t in (['overview', 'requirements', 'spec', 'history'] as const)"
+            :key="t"
+            type="button"
+            role="tab"
+            class="sd-tab"
+            :class="{ active: tab === t }"
+            :aria-selected="tab === t"
+            :data-testid="`spec-tab-${t}`"
+            @click="tab = t"
+          >
+            {{ t === 'spec' ? 'Spec' : t[0].toUpperCase() + t.slice(1) }}
+          </button>
+        </div>
+
+        <section v-if="tab === 'overview'" class="sd-section" data-testid="spec-overview">
+          <div class="sp-meta">
+            {{ detail.requirements.length }} requirements · {{ detail.acceptanceCriteria.length }} acceptance
+            criteria · {{ openQuestions.length }} open questions
+          </div>
+          <div v-if="detail.linkedTasks.length" class="sp-meta">
+            Tasks: {{ detail.linkedTasks.map((t) => t.stableKey).join(', ') }}
+          </div>
+          <div class="sd-sub">Diagnostics</div>
+          <ul v-if="detail.diagnostics.length" class="sp-list" data-testid="spec-diagnostics">
+            <li v-for="(d, i) in detail.diagnostics" :key="i" class="sd-diag">
+              <span class="sp-chip" :data-tone="d.severity === 'warning' ? 'attention' : 'neutral'">
+                {{ d.severity === 'warning' ? 'Warning' : 'Info' }}
+              </span>
+              <span class="sd-diag-text">
+                <template v-if="d.line">Line {{ d.line }}: </template>{{ d.message }}
+              </span>
+            </li>
+          </ul>
+          <div v-else class="sp-hint">No problems found.</div>
+          <div class="sd-sub">Open questions</div>
+          <ul v-if="detail.clarifications.length" class="sp-list">
+            <li v-for="q in detail.clarifications" :key="q.key" class="sd-q">
+              <div class="sd-item">
+                <span class="sp-key">{{ q.key }}</span>
+                <span class="sd-item-text">{{ q.question }}</span>
+                <span class="sp-chip">{{ q.status }}</span>
+              </div>
+              <div v-if="q.answer" class="sp-meta">
+                Answer ({{ q.answerSource === 'file' ? 'in spec.md' : 'recorded in nostd' }}): {{ q.answer }}
+              </div>
+              <div v-if="!detail.archived" class="sd-q-edit">
+                <input
+                  v-if="q.answerSource !== 'file'"
+                  v-model="answers[q.key]"
+                  class="sp-input"
+                  type="text"
+                  maxlength="2000"
+                  :aria-label="`Answer to ${q.key}`"
+                  placeholder="Answer"
+                />
+                <div class="sp-row">
+                  <button v-if="q.answerSource !== 'file'" type="button" class="sp-btn" :disabled="busy" @click="setQuestion(q.key, 'answered')">
+                    Answer
+                  </button>
+                  <button type="button" class="sp-btn" :disabled="busy" @click="setQuestion(q.key, 'assumed')">
+                    Assume
+                  </button>
+                  <button
+                    v-if="q.answerSource !== 'file'"
+                    type="button"
+                    class="sp-btn"
+                    :disabled="busy"
+                    @click="setQuestion(q.key, q.status === 'blocking' ? 'open' : 'blocking')"
+                  >
+                    {{ q.status === 'blocking' ? 'Not blocking' : 'Blocking' }}
+                  </button>
+                </div>
+              </div>
+            </li>
+          </ul>
+          <div v-else class="sp-hint">No questions. Add `- Q-001: …` under "Assumptions and open questions".</div>
+        </section>
+
+        <section v-else-if="tab === 'requirements'" class="sd-section" data-testid="spec-requirements">
+          <div v-if="!rows.length" class="sp-hint">No requirements. Add `- REQ-001: …` items in the Spec tab.</div>
+          <div v-for="r in rows" :key="r.key" class="sd-req" data-testid="spec-req-row">
+            <div class="sd-item">
+              <span class="sp-key">{{ r.key }}</span>
+              <span class="sd-item-text">{{ r.requirement?.text ?? 'Criteria without a known requirement' }}</span>
+            </div>
+            <ul v-if="r.criteria.length" class="sp-list sd-acs">
+              <li v-for="a in r.criteria" :key="a.key" class="sd-item">
+                <span class="sp-key">{{ a.key }}</span>
+                <span class="sd-item-text">{{ a.text }}</span>
+              </li>
+            </ul>
+            <div v-else-if="r.requirement" class="sp-meta">No acceptance criteria.</div>
+          </div>
+        </section>
+
+        <section v-else-if="tab === 'spec'" class="sd-section" data-testid="spec-editor">
+          <div v-if="conflictHash !== undefined" class="sd-banner" role="alert" data-testid="spec-conflict">
+            <span>spec.md changed on disk since it was loaded.</span>
+            <div class="sp-row">
+              <button type="button" class="sp-btn" :disabled="busy" @click="reloadFromDisk">Reload from disk</button>
+              <button v-if="!confirmOverwrite" type="button" class="sp-btn" @click="confirmOverwrite = true">
+                Keep mine (overwrite)
+              </button>
+              <template v-else>
+                <span>Overwrite the file on disk with your version?</span>
+                <button type="button" class="sp-btn danger" :disabled="busy" data-testid="spec-overwrite-confirm" @click="save(conflictHash ?? null)">
+                  Overwrite
+                </button>
+                <button type="button" class="sp-btn" @click="confirmOverwrite = false">Cancel</button>
+              </template>
+            </div>
+          </div>
+          <div v-if="!specFile" class="sp-hint">spec.md is not available.</div>
+          <template v-else>
+            <div class="sp-row">
+              <button type="button" class="sp-btn" :aria-pressed="!preview" @click="preview = false">Edit</button>
+              <button type="button" class="sp-btn" :aria-pressed="preview" @click="preview = true">Preview</button>
+              <button
+                type="button"
+                class="sp-btn primary"
+                :disabled="busy || !dirty || detail.archived"
+                data-testid="spec-save"
+                @click="save(baseHash)"
+              >
+                Save
+              </button>
+              <span v-if="dirty" class="sp-meta">Unsaved changes</span>
+            </div>
+            <textarea
+              v-if="!preview"
+              v-model="draft"
+              class="sp-input sd-editor"
+              rows="22"
+              spellcheck="false"
+              aria-label="spec.md"
+              data-testid="spec-textarea"
+              :readonly="detail.archived"
+            />
+            <!-- renderMarkdownHtml escapes all HTML; links open externally. -->
+            <div v-else class="md-body sd-preview" @click="handleExternalLinkClick" v-html="previewHtml" />
+          </template>
+        </section>
+
+        <section v-else class="sd-section" data-testid="spec-history">
+          <ul v-if="detail.revisions.length" class="sp-list">
+            <li v-for="r in detail.revisions" :key="r.revision" class="sd-rev">
+              <div class="sd-item">
+                <span class="sp-key">r{{ r.revision }}</span>
+                <span class="sd-item-text">{{ r.file }} · {{ r.note ?? '' }}</span>
+              </div>
+              <div class="sp-meta">
+                <code :title="r.sha256">{{ shortHash(r.sha256) }}</code> · {{ when(r.createdMs) }}
+              </div>
+            </li>
+          </ul>
+          <div v-else class="sp-hint">No revisions yet.</div>
+        </section>
+      </div>
+    </template>
+
+    <template v-else>
+      <div v-if="composing" class="sp-form" data-testid="spec-new-form">
+        <input
+          v-model="title"
+          class="sp-input"
+          type="text"
+          maxlength="200"
+          placeholder="Title"
+          aria-label="Spec title"
+          @keydown.enter.prevent="submit"
+        />
+        <select v-model="homeRepo" class="sp-input" aria-label="Home repository">
+          <option v-for="r in repos" :key="r.workspaceId" :value="r.workspaceId">{{ r.name }}</option>
+        </select>
+        <div class="sp-meta">Folder: .nostd/specs/SPEC-NNN-{{ specSlug(title) }}</div>
+        <div class="sp-row">
+          <button
+            type="button"
+            class="sp-btn primary"
+            :disabled="busy || !title.trim() || !homeRepo"
+            data-testid="spec-create"
+            @click="submit"
+          >
+            Create spec
+          </button>
+          <button type="button" class="sp-btn" @click="composing = false">Cancel</button>
+        </div>
+      </div>
+      <button v-else type="button" class="sp-new" data-testid="spec-new" @click="openComposer">+ New spec</button>
+
+      <div class="sp-row sp-filters">
+        <input v-model="store.query" class="sp-input" type="search" placeholder="Search specs" aria-label="Search specs" />
+        <select v-model="store.stateFilter" class="sp-input" aria-label="State filter">
+          <option value="">All active</option>
+          <option v-for="(label, s) in SPEC_STATE_LABEL" :key="s" :value="s">{{ label }}</option>
+        </select>
+      </div>
+
+      <ul v-if="store.specs.length" class="sp-list" aria-label="Specifications">
+        <li v-for="s in store.specs" :key="s.id">
+          <button type="button" class="sp-rowbtn" data-testid="spec-row" @click="store.select(s.id); tab = 'overview'">
+            <span class="sd-item">
+              <span class="sp-key">{{ s.specKey }}</span>
+              <span class="sd-item-text">{{ s.title }}</span>
+              <span class="sp-chip" :data-tone="specStateTone(s.state)" data-testid="spec-state">
+                {{ SPEC_STATE_LABEL[s.state] }}
+              </span>
+            </span>
+            <span class="sp-meta">
+              {{ specRepoName(s, repos) }} · {{ s.requirementCount }} req · {{ s.openQuestionCount }} open
+              <template v-if="s.missing"> · folder missing</template>
+            </span>
+          </button>
+        </li>
+      </ul>
+      <div v-else-if="!store.loading && !composing" class="sp-hint">No specifications found.</div>
+      <button v-if="store.nextOffset !== null" type="button" class="sp-link" @click="store.loadMore()">
+        Show more ({{ store.total - store.specs.length }})
+      </button>
+    </template>
+
+    <p v-if="store.error" class="sp-error" role="alert">{{ store.error }}</p>
+  </div>
+</template>
+
+<style scoped>
+.specs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-primary);
+  min-width: 0;
+}
+.sp-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.sp-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 11.5px;
+}
+.sp-new,
+.sp-btn {
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.sp-new {
+  text-align: left;
+  color: var(--text-secondary);
+}
+.sp-new:hover,
+.sp-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.sp-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sp-btn[aria-pressed='true'] {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.sp-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.sp-btn.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.sp-link {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.sp-form,
+.sd-q-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sp-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+  padding: 4px 6px;
+}
+.sp-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.sp-filters {
+  flex-wrap: nowrap;
+}
+.sp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sp-rowbtn {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.sp-rowbtn:hover,
+.sp-rowbtn:focus-visible {
+  background: var(--bg-hover);
+}
+.sd-item,
+.sd-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.sd-head {
+  justify-content: space-between;
+}
+.sp-key {
+  flex: none;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.sd-item-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sp-meta {
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.sp-chip {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.sp-chip[data-tone='active'] {
+  color: var(--status-running);
+  border-color: color-mix(in srgb, var(--status-running) 40%, transparent);
+}
+.sp-chip[data-tone='attention'] {
+  color: var(--status-awaiting);
+  border-color: color-mix(in srgb, var(--status-awaiting) 40%, transparent);
+}
+.sp-chip[data-tone='done'] {
+  color: var(--status-completed);
+  border-color: color-mix(in srgb, var(--status-completed) 40%, transparent);
+}
+.sd {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.sd-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.sd-tabs {
+  display: flex;
+  gap: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.sd-tab {
+  padding: 4px 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.sd-tab.active,
+.sd-tab:hover {
+  color: var(--text-primary);
+}
+.sd-tab.active {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.sd-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.sd-sub {
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  padding-top: 4px;
+}
+.sd-diag,
+.sd-q,
+.sd-rev,
+.sd-req {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px 0;
+}
+.sd-diag {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 6px;
+}
+.sd-diag-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sd-acs {
+  padding-left: 12px;
+}
+.sd-editor {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  resize: vertical;
+}
+.sd-preview {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sd-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--warn);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+</style>

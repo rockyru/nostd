@@ -1974,6 +1974,6 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(v, 14);
+        assert_eq!(v, super::super::LATEST_SCHEMA_VERSION as i64);
     }
 }

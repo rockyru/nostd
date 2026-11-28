@@ -588,6 +588,8 @@ export interface PtyExitPayload {
 export interface AppErrorPayload {
   code: string;
   message: string;
+  /** ARTIFACT_CONFLICT only: hash of the file on disk (null when it is gone). */
+  currentHash?: string | null;
 }
 
 export interface AgentAccountProfile {
@@ -1415,4 +1417,105 @@ export interface ContextPackageSummary {
   budget: number;
   evidenceCount: number;
   warningCount: number;
+}
+
+// Native specifications (SC-04).
+export type SpecState = 'draft' | 'clarifying' | 'awaiting_approval' | 'approved' | 'superseded' | 'archived';
+export type SpecFileKind = 'spec.md' | 'plan.md' | 'tasks.md' | 'acceptance.md' | 'decisions.md';
+export type ClarificationStatus = 'open' | 'answered' | 'assumed' | 'blocking';
+
+export interface SpecSummary {
+  id: string;
+  workspaceId: string;
+  homeRepoId: string;
+  specKey: string;
+  title: string;
+  state: SpecState;
+  currentRevision: number;
+  relDir: string;
+  archived: boolean;
+  missing: boolean;
+  requirementCount: number;
+  openQuestionCount: number;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface SpecPage {
+  specs: SpecSummary[];
+  total: number;
+  nextOffset: number | null;
+}
+
+export interface SpecListFilter {
+  query?: string | null;
+  state?: SpecState | null;
+  includeArchived?: boolean;
+  homeRepoId?: string | null;
+}
+
+export interface SpecFileContent {
+  file: SpecFileKind;
+  content: string;
+  hash: string;
+  sizeBytes: number;
+  utf8: boolean;
+}
+
+export interface SpecDiagnostic {
+  severity: 'info' | 'warning';
+  code: string;
+  message: string;
+  line: number | null;
+}
+
+export interface SpecRequirement {
+  key: string;
+  text: string;
+  line: number;
+}
+
+export interface SpecAcceptanceCriterion {
+  key: string;
+  requirementKey: string | null;
+  text: string;
+  mandatory: boolean;
+  line: number;
+}
+
+export interface SpecClarification {
+  key: string;
+  question: string;
+  options: string[];
+  answer: string | null;
+  status: ClarificationStatus;
+  answerSource: 'file' | 'local' | null;
+  updatedMs: number;
+}
+
+export interface SpecRevision {
+  revision: number;
+  file: SpecFileKind;
+  sha256: string;
+  parentRevision: number | null;
+  createdMs: number;
+  note: string | null;
+}
+
+export interface SpecDetail extends SpecSummary {
+  homeRepoName: string | null;
+  files: SpecFileContent[];
+  sections: Array<{ heading: string; known: boolean; line: number }>;
+  requirements: SpecRequirement[];
+  acceptanceCriteria: SpecAcceptanceCriterion[];
+  clarifications: SpecClarification[];
+  diagnostics: SpecDiagnostic[];
+  revisions: SpecRevision[];
+  allowedTransitions: SpecState[];
+  linkedTasks: Array<{ id: string; stableKey: string; title: string }>;
+}
+
+export interface SpecExport {
+  dirName: string;
+  files: Array<{ name: string; content: string }>;
 }

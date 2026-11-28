@@ -2,6 +2,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  ClarificationStatus,
+  SpecDetail,
+  SpecExport,
+  SpecFileKind,
+  SpecListFilter,
+  SpecPage,
+  SpecState,
   MediaFile,
   ReviewReport,
   ReviewRequest,
@@ -1518,4 +1525,72 @@ export async function contextPackageRender(workspaceId: string, packageId: strin
 
 export async function contextPackageList(workspaceId: string): Promise<ContextPackageSummary[]> {
   return invoke<ContextPackageSummary[]>('context_package_list', { workspaceId });
+}
+
+// Native specifications (SC-04).
+export async function listSpecs(
+  workspaceId: string,
+  filter: SpecListFilter | null = null,
+  limit: number | null = null,
+  offset: number | null = null,
+): Promise<SpecPage> {
+  return invoke<SpecPage>('spec_list', { workspaceId, filter, limit, offset });
+}
+
+export async function createSpec(workspaceId: string, homeRepoId: string, title: string): Promise<SpecDetail> {
+  return invoke<SpecDetail>('spec_create', { workspaceId, homeRepoId, title });
+}
+
+export async function getSpec(workspaceId: string, specId: string): Promise<SpecDetail> {
+  return invoke<SpecDetail>('spec_get', { workspaceId, specId });
+}
+
+export async function saveSpecFile(
+  workspaceId: string,
+  specId: string,
+  file: SpecFileKind,
+  content: string,
+  expectedHash: string | null,
+): Promise<SpecDetail> {
+  return invoke<SpecDetail>('spec_save_file', { workspaceId, specId, file, content, expectedHash });
+}
+
+export async function transitionSpec(
+  workspaceId: string,
+  specId: string,
+  to: SpecState,
+  expectedRevision: number,
+): Promise<SpecDetail> {
+  return invoke<SpecDetail>('spec_transition', { workspaceId, specId, to, expectedRevision });
+}
+
+export async function archiveSpec(workspaceId: string, specId: string, expectedRevision: number): Promise<SpecDetail> {
+  return invoke<SpecDetail>('spec_archive', { workspaceId, specId, expectedRevision });
+}
+
+export async function restoreSpec(workspaceId: string, specId: string, expectedRevision: number): Promise<SpecDetail> {
+  return invoke<SpecDetail>('spec_restore', { workspaceId, specId, expectedRevision });
+}
+
+export async function setSpecClarification(
+  workspaceId: string,
+  specId: string,
+  key: string,
+  answer: string | null,
+  status: ClarificationStatus,
+): Promise<SpecDetail> {
+  return invoke<SpecDetail>('spec_set_clarification', { workspaceId, specId, key, answer, status });
+}
+
+export async function exportSpec(workspaceId: string, specId: string): Promise<SpecExport> {
+  return invoke<SpecExport>('spec_export', { workspaceId, specId });
+}
+
+export async function setTaskSpec(
+  workspaceId: string,
+  taskId: string,
+  expectedRevision: number,
+  specId: string | null,
+): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_set_spec', { workspaceId, taskId, expectedRevision, specId });
 }

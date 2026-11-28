@@ -8,6 +8,7 @@ import {
   getTask,
   listTasks,
   setTaskDependencies,
+  setTaskSpec,
   startTaskRun,
   transitionTask,
 } from '../ipc/client';
@@ -162,6 +163,7 @@ export const useTasksStore = defineStore('tasks', () => {
   const archive = () => mutate((ws, d) => archiveTask(ws, d.id, d.revision));
   const setDependencies = (ids: string[]) =>
     mutate((ws, d) => setTaskDependencies(ws, d.id, d.revision, ids));
+  const setSpec = (specId: string | null) => mutate((ws, d) => setTaskSpec(ws, d.id, d.revision, specId));
   const startRun = (repoId: string, sessionId: string | null = null) =>
     mutate((ws, d) =>
       startTaskRun({ workspaceId: ws, taskId: d.id, expectedRevision: d.revision, repoId, sessionId }),
@@ -187,6 +189,7 @@ export const useTasksStore = defineStore('tasks', () => {
     transition,
     archive,
     setDependencies,
+    setSpec,
     startRun,
     finishRun,
   };
