@@ -102,3 +102,91 @@ test.describe('Spec Kit import (SC-05)', () => {
     tracker.assertClean();
   });
 });
+
+test.describe('plans, approvals and workflow gates (SC-06)', () => {
+  test('approve spec and plan, gate a spec-driven run, then refuse it after an edit', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+
+    // Two tasks; the first one stays Direct.
+    await page.getByTestId('agents-tab-tasks').click();
+    const tasks = page.getByTestId('tasks-view');
+    for (const t of ['Gated work', 'Gated later']) {
+      await tasks.getByTestId('task-new').click();
+      await tasks.getByTestId('task-new-form').getByLabel('Task title').fill(t);
+      await tasks.getByTestId('task-create').click();
+    }
+
+    // Draft -> awaiting approval -> approved.
+    await page.getByTestId('agents-tab-specs').click();
+    const view = page.getByTestId('specs-view');
+    await view.getByTestId('spec-new').click();
+    await view.getByTestId('spec-new-form').getByLabel('Spec title').fill('Login gates');
+    await view.getByTestId('spec-create').click();
+    const detail = view.getByTestId('spec-detail');
+    await expect(detail.getByTestId('spec-approve')).toHaveCount(0);
+    await detail.getByTestId('spec-transition-awaiting_approval').click();
+    await detail.getByTestId('spec-approve').click();
+    await expect(detail.getByTestId('spec-detail-state')).toHaveText('Approved');
+
+    // Create plan from the template, then approve it.
+    await expect(detail.getByTestId('spec-tab-plan')).toHaveCount(0);
+    await detail.getByTestId('plan-create').click();
+    await expect(detail.getByTestId('spec-tab-plan')).toBeVisible();
+    await detail.getByTestId('spec-tab-plan').click();
+    await expect(detail.getByTestId('plan-textarea')).toHaveValue(/## Validation matrix/);
+    await expect(detail.getByTestId('plan-state')).toContainText('Draft');
+    await detail.getByTestId('plan-approve').click();
+    await expect(detail.getByTestId('plan-state')).toContainText('Approved');
+    await detail.getByTestId('spec-tab-history').click();
+    await expect(detail.getByTestId('spec-approvals')).toContainText('Spec approved');
+    await expect(detail.getByTestId('spec-approvals')).toContainText('Plan approved');
+
+    // Link both tasks to the spec in spec-driven (lean) mode.
+    await page.getByTestId('agents-tab-tasks').click();
+    for (const t of ['Gated work', 'Gated later']) {
+      await tasks.getByTestId('task-row').filter({ hasText: t }).click();
+      const td = tasks.getByTestId('task-detail');
+      await td.getByTestId('task-spec-picker').selectOption({ label: 'SPEC-001 Login gates' });
+      await td.getByTestId('task-spec-save').click();
+      await td.getByTestId('task-mode-picker').selectOption({ label: 'Spec-driven (lean)' });
+      await td.getByTestId('task-mode-save').click();
+      await expect(td.getByTestId('task-gates-summary')).toHaveText('All gates met.');
+      await expect(td.getByTestId('task-gates')).toContainText('Met');
+      await td.getByTestId('task-transition-ready').click();
+      await expect(td.getByTestId('task-detail-state')).toHaveText('Ready');
+      await td.getByRole('button', { name: 'All tasks' }).click();
+    }
+    await tasks.getByTestId('task-row').filter({ hasText: 'Gated work' }).click();
+    let td = tasks.getByTestId('task-detail');
+    await td.getByTestId('task-start-run').click();
+    await expect(td.getByTestId('task-detail-state')).toHaveText('Running');
+    await expect(td.getByTestId('task-stages')).toContainText('Implement');
+    await td.getByRole('button', { name: 'All tasks' }).click();
+
+    // Edit the approved spec: approval superseded, plan stale.
+    await page.getByTestId('agents-tab-specs').click();
+    // The spec detail is still open.
+    await detail.getByTestId('spec-tab-spec').click();
+    const area = detail.getByTestId('spec-textarea');
+    await area.fill((await area.inputValue()) + '\n- REQ-002: Changed after approval.\n');
+    await detail.getByTestId('spec-save').click();
+    await expect(detail.getByTestId('spec-detail-state')).toHaveText('Clarifying');
+    await expect(detail.getByTestId('spec-stale')).toContainText('spec.md changed after approval');
+    await expect(detail.getByTestId('plan-stale')).toBeVisible();
+
+    // The second task's run is refused with the unmet gates as text.
+    await page.getByTestId('agents-tab-tasks').click();
+    await tasks.getByTestId('task-row').filter({ hasText: 'Gated later' }).click();
+    td = tasks.getByTestId('task-detail');
+    await td.getByTestId('task-start-run').click();
+    await expect(tasks.getByRole('alert')).toContainText('The run was refused');
+    await expect(tasks.getByRole('alert')).toContainText('Spec approved for the current files');
+    await expect(td.getByTestId('task-detail-state')).toHaveText('Ready');
+    await expect(td.getByTestId('task-gates')).toContainText('Not met');
+
+    tracker.assertClean();
+  });
+});

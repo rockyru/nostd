@@ -8,12 +8,22 @@ import {
   getTask,
   listTasks,
   setTaskDependencies,
+  linkTaskPlan,
   setTaskSpec,
+  setTaskWorkflowMode,
   startTaskRun,
   transitionTask,
 } from '../ipc/client';
-import type { AppErrorPayload, TaskDetail, TaskRunFinishInput, TaskState, TaskSummary } from '../ipc/types';
+import type {
+  AppErrorPayload,
+  TaskDetail,
+  TaskRunFinishInput,
+  TaskState,
+  TaskSummary,
+  WorkflowMode,
+} from '../ipc/types';
 import { toSummary, upsertSummary } from '../utils/tasks';
+import { gatesErrorText, isGatesUnmet } from '../utils/workflow';
 import { useWorkspaceStore } from './workspace';
 
 const PAGE = 100;
@@ -126,6 +136,8 @@ export const useTasksStore = defineStore('tasks', () => {
       if (isConflict(err)) {
         await select(d.id);
         error.value = 'This task changed since it was loaded; it has been reloaded.';
+      } else if (isGatesUnmet(err)) {
+        error.value = gatesErrorText(err);
       } else {
         error.value = formatIpcError(err);
       }
@@ -164,7 +176,10 @@ export const useTasksStore = defineStore('tasks', () => {
   const setDependencies = (ids: string[]) =>
     mutate((ws, d) => setTaskDependencies(ws, d.id, d.revision, ids));
   const setSpec = (specId: string | null) => mutate((ws, d) => setTaskSpec(ws, d.id, d.revision, specId));
-  const startRun = (repoId: string, sessionId: string | null = null) =>
+  const setWorkflowMode = (mode: WorkflowMode) =>
+    mutate((ws, d) => setTaskWorkflowMode(ws, d.id, mode, d.revision));
+  const linkPlan = (planId: string | null) => mutate((ws, d) => linkTaskPlan(ws, d.id, d.revision, planId));
+  const startRun =(repoId: string, sessionId: string | null = null) =>
     mutate((ws, d) =>
       startTaskRun({ workspaceId: ws, taskId: d.id, expectedRevision: d.revision, repoId, sessionId }),
     );
@@ -190,6 +205,8 @@ export const useTasksStore = defineStore('tasks', () => {
     archive,
     setDependencies,
     setSpec,
+    setWorkflowMode,
+    linkPlan,
     startRun,
     finishRun,
   };

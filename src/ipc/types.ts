@@ -590,6 +590,8 @@ export interface AppErrorPayload {
   message: string;
   /** ARTIFACT_CONFLICT only: hash of the file on disk (null when it is gone). */
   currentHash?: string | null;
+  /** GATES_UNMET only: the unmet workflow gates, one line each. */
+  gates?: string[];
 }
 
 export interface AgentAccountProfile {
@@ -1518,6 +1520,84 @@ export interface SpecDetail extends SpecSummary {
   allowedTransitions: SpecState[];
   linkedTasks: Array<{ id: string; stableKey: string; title: string }>;
   speckit: SpeckitSpecInfo | null;
+  /** Current plan revision (SC-06), when plan.md was ever indexed. */
+  plan: Plan | null;
+  /** Spec and plan approvals, newest first (superseded ones included). */
+  approvals: ApprovalRecord[];
+  /** Why an earlier approval of this spec no longer applies. */
+  staleReason: string | null;
+}
+
+// Plans, approvals, workflow modes, gates and stages (SC-06).
+export type PlanState = 'draft' | 'analyzing' | 'awaiting_approval' | 'approved' | 'stale' | 'superseded';
+export type WorkflowMode = 'direct' | 'plan_first' | 'spec_lean' | 'spec_full';
+export type StageName =
+  | 'specify'
+  | 'clarify'
+  | 'plan'
+  | 'tasks'
+  | 'analyze'
+  | 'implement'
+  | 'validate'
+  | 'review'
+  | 'converge';
+export type StageState = 'pending' | 'running' | 'completed' | 'skipped' | 'failed';
+
+export interface Plan {
+  id: string;
+  specId: string;
+  revision: number;
+  contentHash: string;
+  /** The spec.md hash this revision was written against. */
+  specRevisionHash: string;
+  state: PlanState;
+  stateReason: string | null;
+  createdMs: number;
+}
+
+export interface PlanView {
+  specId: string;
+  current: Plan | null;
+  revisions: Plan[];
+  content: string | null;
+  hash: string | null;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  targetKind: 'spec' | 'plan';
+  targetId: string;
+  fingerprint: string;
+  specFingerprint: string | null;
+  decision: 'approved' | 'rejected';
+  note: string | null;
+  decidedMs: number;
+  supersededMs: number | null;
+  supersededReason: string | null;
+}
+
+export interface WorkflowGate {
+  key: string;
+  label: string;
+  met: boolean;
+  detail: string;
+}
+
+export interface TaskGates {
+  mode: WorkflowMode;
+  gates: WorkflowGate[];
+}
+
+export interface StageRun {
+  id: string;
+  taskId: string;
+  runId: string | null;
+  stage: StageName;
+  state: StageState;
+  skippedReason: string | null;
+  sequence: number;
+  startedMs: number;
+  endedMs: number | null;
 }
 
 export interface SpeckitSpecInfo {

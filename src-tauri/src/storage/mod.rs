@@ -37,6 +37,11 @@ pub use specs::{
     SpecPage, SpecRevision, SpecSourceKind, SpecState, SpecSummary, SpecTaskRef, SpeckitBinding,
     SpeckitIndexFile, SpeckitIndexInput,
 };
+mod plans;
+pub use plans::{
+    evaluate_gates, unmet_lines, ApprovalRecord, ApprovalTargetKind, Gate, Plan, PlanState,
+    SpecGateFacts, Stage, StageRun, StageState, TaskGates, WorkflowMode,
+};
 mod templates;
 pub use templates::{StructureEntry, WorkspaceTemplate};
 
@@ -1839,7 +1844,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 16;
+const LATEST_SCHEMA_VERSION: u32 = 17;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2621,6 +2626,75 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (16, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v17: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 17",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 17 && has_v17.is_none() {
+        // Plans, revision-bound approvals and persisted stages (SC-06, ADR
+        // 0003 decision 7). A plan row is one revision of a spec's plan.md
+        // (hash only), written against a spec.md hash. An approval binds to
+        // the exact content hash (plans: also the spec hash) and is
+        // superseded, never deleted, when the file changes. Stage runs are
+        // recorded from real events only.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS plans (
+                id TEXT PRIMARY KEY,
+                spec_id TEXT NOT NULL REFERENCES specifications(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL,
+                content_hash TEXT NOT NULL,
+                spec_revision_hash TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL CHECK (state IN ('draft', 'analyzing', 'awaiting_approval',
+                    'approved', 'stale', 'superseded')),
+                state_reason TEXT,
+                created_ms INTEGER NOT NULL,
+                UNIQUE (spec_id, revision)
+            );
+            CREATE TABLE IF NOT EXISTS approvals (
+                id TEXT PRIMARY KEY,
+                target_kind TEXT NOT NULL CHECK (target_kind IN ('spec', 'plan')),
+                target_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                spec_fingerprint TEXT,
+                decision TEXT NOT NULL CHECK (decision IN ('approved', 'rejected')),
+                note TEXT,
+                decided_ms INTEGER NOT NULL,
+                superseded_ms INTEGER,
+                superseded_reason TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_approvals_target
+                ON approvals(target_kind, target_id, decided_ms DESC);
+            CREATE TABLE IF NOT EXISTS stage_runs (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                run_id TEXT REFERENCES task_runs(id) ON DELETE SET NULL,
+                stage TEXT NOT NULL CHECK (stage IN ('specify', 'clarify', 'plan', 'tasks',
+                    'analyze', 'implement', 'validate', 'review', 'converge')),
+                state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'completed',
+                    'skipped', 'failed')),
+                skipped_reason TEXT,
+                sequence INTEGER NOT NULL,
+                started_ms INTEGER NOT NULL,
+                ended_ms INTEGER,
+                UNIQUE (task_id, sequence)
+            );
+            CREATE INDEX IF NOT EXISTS idx_stage_runs_run ON stage_runs(run_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_plan ON tasks(plan_id);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (17, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

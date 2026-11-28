@@ -262,7 +262,7 @@ fn transitions_archive_restore_and_approval_gate() {
     let id = a.summary.id.clone();
     assert!(!a.allowed_transitions.contains(&SpecState::Approved));
     let err = transition_spec(&f.svc, &f.ws, &id, SpecState::Approved, 1).unwrap_err();
-    assert!(err.to_string().contains("SC-06"));
+    assert!(err.to_string().contains("Approve spec"));
     assert!(matches!(
         transition_spec(&f.svc, &f.ws, &id, SpecState::Clarifying, 7),
         Err(AppError::Conflict(_))

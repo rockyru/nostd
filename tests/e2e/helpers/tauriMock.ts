@@ -254,6 +254,10 @@ export async function installTauriMock(
         revision: number;
         createdMs: number;
         updatedMs: number;
+        specId?: string | null;
+        planId?: string | null;
+        workflowMode?: string;
+        stages?: Array<Record<string, unknown>>;
       };
       const mockTasks: MockTask[] = [];
 
@@ -282,7 +286,7 @@ export async function installTauriMock(
         title: t.title,
         state: t.state,
         stateReason: t.stateReason,
-        workflowMode: 'direct',
+        workflowMode: t.workflowMode ?? 'direct',
         primaryRepoId: t.primaryRepoId,
         repoIds: [...t.repoIds],
         revision: t.revision,
@@ -294,8 +298,8 @@ export async function installTauriMock(
         return {
           ...taskSummary(t),
           description: t.description,
-          specId: null,
-          planId: null,
+          specId: t.specId ?? null,
+          planId: t.planId ?? null,
           createdMs: t.createdMs,
           repos: t.repoIds.map((repoId) => ({ repoId, baseRef: null })),
           dependencies: deps.map(taskRef),
@@ -329,8 +333,60 @@ export async function installTauriMock(
         currentRevision: number; relDir: string; content: string; hash: string;
         revisions: Array<{ revision: number; file: string; sha256: string; parentRevision: number | null; createdMs: number; note: string }>;
         createdMs: number; updatedMs: number; sourceKind?: string;
+        // SC-06: plan.md, approvals bound to hashes, drift reason.
+        plan?: { id: string; revision: number; content: string; hash: string; state: string; stateReason: string | null; specRevisionHash: string; createdMs: number };
+        approvals?: Array<Record<string, unknown> & { targetKind: string; fingerprint: string; supersededMs: number | null }>;
+        staleReason?: string | null;
       };
       const mockSpecs: MockSpec[] = [];
+      let approvalSeq = 0;
+      const activeApproval = (sp: MockSpec, kind: string) =>
+        (sp.approvals ?? []).find((a) => a.targetKind === kind && a.supersededMs === null && (kind === 'spec' || a.targetId === sp.plan?.id));
+      const supersedeApprovals = (sp: MockSpec, kind: string, reason: string) => {
+        for (const a of sp.approvals ?? []) {
+          if (a.targetKind === kind && a.supersededMs === null) {
+            a.supersededMs = Date.now();
+            a.supersededReason = reason;
+          }
+        }
+      };
+      /** Mirrors storage::plans::reconcile_artifacts for the mock. */
+      const reconcileSpec = (sp: MockSpec) => {
+        const a = activeApproval(sp, 'spec');
+        if (a && a.fingerprint !== sp.hash) supersedeApprovals(sp, 'spec', 'spec.md changed after approval');
+        if (sp.state === 'approved' && !activeApproval(sp, 'spec')) {
+          sp.state = 'clarifying';
+          sp.staleReason = 'spec.md changed after approval';
+        }
+        const p = sp.plan;
+        if (p && p.state !== 'stale' && p.state !== 'superseded' && p.specRevisionHash !== sp.hash) {
+          supersedeApprovals(sp, 'plan', 'spec.md changed since this plan revision was written');
+          p.state = 'stale';
+          p.stateReason = 'spec.md changed since this plan revision was written';
+        }
+      };
+      const mockPlan = (sp: MockSpec) =>
+        sp.plan
+          ? { id: sp.plan.id, specId: sp.id, revision: sp.plan.revision, contentHash: sp.plan.hash, specRevisionHash: sp.plan.specRevisionHash, state: sp.plan.state, stateReason: sp.plan.stateReason, createdMs: sp.plan.createdMs }
+          : null;
+      const mockGates = (t: MockTask) => {
+        const mode = t.workflowMode ?? 'direct';
+        if (mode === 'direct') return { mode, gates: [] };
+        const sp = mockSpecs.find((x) => x.id === (mode === 'plan_first' ? mockSpecs.find((s) => s.plan?.id === t.planId)?.id : t.specId));
+        const g = (key: string, label: string, met: boolean, detail: string) => ({ key, label, met, detail });
+        const planOk = !!sp?.plan && sp.plan.state === 'approved' && !!activeApproval(sp, 'plan');
+        const planGate = g('plan_approved', 'Plan approved for the current files', planOk,
+          !sp?.plan ? 'No plan to check' : planOk ? `${sp.specKey} plan r${sp.plan.revision}: approved` : `${sp.specKey} plan r${sp.plan.revision}: ${sp.plan.stateReason ?? `state is ${sp.plan.state}`}`);
+        if (mode === 'plan_first') return { mode, gates: [g('plan_linked', 'Plan linked', !!sp, sp ? 'A plan is linked' : 'Link a plan to this task'), planGate] };
+        const specOk = !!sp && sp.state === 'approved' && activeApproval(sp, 'spec')?.fingerprint === sp.hash;
+        const gates = [
+          g('spec_linked', 'Spec linked', !!sp, sp ? 'A spec is linked' : 'Link a spec to this task'),
+          g('spec_approved', 'Spec approved for the current files', specOk, !sp ? 'No spec to check' : specOk ? `${sp.specKey} approved` : `${sp.specKey} is ${sp.state.replace('_', ' ')}`),
+          planGate,
+        ];
+        if (mode === 'spec_full') gates.push(g('no_blocking_questions', 'No blocking questions open', !!sp, sp ? 'No blocking questions' : 'No spec to check'));
+        return { mode, gates };
+      };
       // Spec Kit discovery (SC-05): one repo with two features, one without spec.md.
       const speckitFile = (dir: string, name: string, sha: string) => ({
         name, relPath: `${dir}/${name}`, sizeBytes: 100, sha256: sha, status: 'ok',
@@ -383,7 +439,13 @@ export async function installTauriMock(
       const specDetail = (sp: MockSpec) => ({
         ...specSummary(sp),
         homeRepoName: 'demo-repo',
-        files: [{ file: 'spec.md', content: sp.content, hash: sp.hash, sizeBytes: sp.content.length, utf8: true }],
+        files: [
+          { file: 'spec.md', content: sp.content, hash: sp.hash, sizeBytes: sp.content.length, utf8: true },
+          ...(sp.plan ? [{ file: 'plan.md', content: sp.plan.content, hash: sp.plan.hash, sizeBytes: sp.plan.content.length, utf8: true }] : []),
+        ],
+        plan: mockPlan(sp),
+        approvals: [...(sp.approvals ?? [])].reverse(),
+        staleReason: sp.state === 'approved' ? null : (sp.staleReason ?? null),
         sections: [],
         ...specParse(sp.content),
         clarifications: [],
@@ -689,6 +751,10 @@ export async function installTauriMock(
             if (t.state !== 'running' && !(taskNext[t.state] ?? []).includes('running')) {
               throw { code: 'INVALID_INPUT', message: `Invalid input: A task cannot move from ${t.state} to running` };
             }
+            {
+              const unmet = mockGates(t).gates.filter((g) => !g.met).map((g) => `${g.label}: ${g.detail}`);
+              if (unmet.length) throw { code: 'GATES_UNMET', message: `Workflow gates not met: ${unmet.join('; ')}`, gates: unmet };
+            }
             t.runs.push({
               id: `run-${t.runs.length + 1}`,
               taskId: t.id,
@@ -705,6 +771,9 @@ export async function installTauriMock(
             });
             t.state = 'running';
             t.stateReason = null;
+            if ((t.workflowMode ?? 'direct') !== 'direct') {
+              t.stages = [...(t.stages ?? []), { id: `st-${t.runs.length}-implement`, taskId: t.id, runId: `run-${t.runs.length}`, stage: 'implement', state: 'running', skippedReason: null, sequence: (t.stages?.length ?? 0) + 1, startedMs: Date.now(), endedMs: null }];
+            }
             touchTask(t);
             return taskDetail(t);
           }
@@ -796,6 +865,26 @@ export async function installTauriMock(
           }
           case 'spec_save_file': {
             const sp = findSpec(args);
+            if (args.file === 'plan.md') {
+              const current = sp.plan?.hash ?? null;
+              if ((args.expectedHash ?? null) !== current) {
+                throw { code: 'ARTIFACT_CONFLICT', message: 'plan.md changed on disk since it was loaded', currentHash: current };
+              }
+              const content = String(args.content);
+              if (!sp.plan || sp.plan.content !== content) {
+                const wasApproved = sp.plan?.state === 'approved';
+                if (sp.plan) supersedeApprovals(sp, 'plan', 'plan.md changed after approval');
+                sp.plan = {
+                  id: `plan-${sp.id}-${(sp.plan?.revision ?? 0) + 1}`, revision: (sp.plan?.revision ?? 0) + 1, content,
+                  hash: specHash(content), state: 'draft', stateReason: wasApproved ? 'plan.md changed after approval' : null,
+                  specRevisionHash: sp.hash, createdMs: Date.now(),
+                };
+                sp.currentRevision += 1;
+                sp.revisions.push({ revision: sp.currentRevision, file: 'plan.md', sha256: sp.plan.hash, parentRevision: sp.currentRevision - 1, createdMs: Date.now(), note: 'Saved in nostd' });
+                sp.updatedMs = ++taskClock;
+              }
+              return specDetail(sp);
+            }
             if (args.expectedHash !== sp.hash) {
               throw { code: 'ARTIFACT_CONFLICT', message: 'spec.md changed on disk since it was loaded', currentHash: sp.hash };
             }
@@ -808,9 +897,73 @@ export async function installTauriMock(
               sp.revisions.push({ revision: sp.currentRevision, file: 'spec.md', sha256: sp.hash, parentRevision: sp.currentRevision - 1, createdMs: Date.now(), note: 'Saved in nostd' });
               sp.title = /^# (.+)$/m.exec(content)?.[1]?.trim() ?? sp.title;
               sp.updatedMs = ++taskClock;
+              reconcileSpec(sp);
             }
             return specDetail(sp);
           }
+          case 'spec_approve': {
+            const sp = findSpec(args);
+            if (args.expectedHash !== sp.hash) throw { code: 'CONFLICT', message: 'Conflict: spec.md changed on disk since it was loaded' };
+            if (sp.state !== 'awaiting_approval') throw { code: 'INVALID_INPUT', message: `Invalid input: A specification in state ${sp.state} cannot be approved` };
+            supersedeApprovals(sp, 'spec', 'Approved again');
+            sp.approvals = [...(sp.approvals ?? []), { id: `appr-${++approvalSeq}`, targetKind: 'spec', targetId: sp.id, fingerprint: sp.hash, specFingerprint: null, decision: 'approved', note: (args.note as string | null) ?? null, decidedMs: Date.now(), supersededMs: null, supersededReason: null }];
+            sp.state = 'approved';
+            sp.staleReason = null;
+            for (const t of mockTasks) {
+              if (t.specId === sp.id && (t.workflowMode ?? 'direct') !== 'direct') {
+                t.stages = [...(t.stages ?? []), { id: `st-${Date.now()}-specify`, taskId: t.id, runId: null, stage: 'specify', state: 'completed', skippedReason: null, sequence: (t.stages?.length ?? 0) + 1, startedMs: Date.now(), endedMs: Date.now() }];
+              }
+            }
+            return specDetail(sp);
+          }
+          case 'plan_approve': {
+            const sp = findSpec(args);
+            if (!sp.plan || args.expectedHash !== sp.plan.hash) throw { code: 'CONFLICT', message: 'Conflict: plan.md changed on disk since it was loaded' };
+            const sa = activeApproval(sp, 'spec');
+            if (sp.state !== 'approved' || !sa || sa.fingerprint !== sp.hash) {
+              throw { code: 'INVALID_INPUT', message: 'Invalid input: Approve the specification (for the spec.md now on disk) before its plan' };
+            }
+            if (sp.plan.specRevisionHash !== sa.fingerprint || !['draft', 'analyzing', 'awaiting_approval'].includes(sp.plan.state)) {
+              throw { code: 'INVALID_INPUT', message: `Invalid input: This plan revision is ${sp.plan.state}; edit and save plan.md to revise it` };
+            }
+            sp.approvals = [...(sp.approvals ?? []), { id: `appr-${++approvalSeq}`, targetKind: 'plan', targetId: sp.plan.id, fingerprint: sp.plan.hash, specFingerprint: sa.fingerprint, decision: 'approved', note: (args.note as string | null) ?? null, decidedMs: Date.now(), supersededMs: null, supersededReason: null }];
+            sp.plan.state = 'approved';
+            sp.plan.stateReason = null;
+            return specDetail(sp);
+          }
+          case 'plan_get': {
+            const sp = findSpec(args);
+            const p = mockPlan(sp);
+            return { specId: sp.id, current: p, revisions: p ? [p] : [], content: sp.plan?.content ?? null, hash: sp.plan?.hash ?? null };
+          }
+          case 'approval_list': {
+            const sp = mockSpecs.find((x) => x.id === args.targetId || x.plan?.id === args.targetId);
+            return [...(sp?.approvals ?? [])].filter((a) => a.targetKind === args.targetKind).reverse();
+          }
+          case 'task_set_workflow_mode': {
+            const t = findTask(args);
+            if (t.runs.some((r) => r.state === 'running')) {
+              throw { code: 'INVALID_INPUT', message: "Invalid input: Finish or cancel the task's active runs before changing its workflow mode" };
+            }
+            t.workflowMode = String(args.mode);
+            touchTask(t);
+            return taskDetail(t);
+          }
+          case 'task_link_plan': {
+            const t = findTask(args);
+            t.planId = (args.planId as string | null) ?? null;
+            touchTask(t);
+            return taskDetail(t);
+          }
+          case 'task_gates':
+            return mockGates(findTask(args));
+          case 'task_stages':
+            return structuredClone(findTask(args).stages ?? []);
+          case 'task_for_session':
+            return (() => {
+              const t = mockTasks.find((x) => x.runs.some((r) => r.sessionId === args.sessionId));
+              return t ? taskDetail(t) : null;
+            })();
           case 'spec_transition':
           case 'spec_archive':
           case 'spec_restore': {

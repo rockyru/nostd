@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
-import type { ProviderDescriptor, RepoReviewPolicy } from '../../../ipc/types';
-import { projectConfigLoad } from '../../../ipc/client';
+import { computed, nextTick, ref, shallowRef, watch } from 'vue';
+import type { ProviderDescriptor, RepoReviewPolicy, TaskDetail, WorkflowMode } from '../../../ipc/types';
+import { formatIpcError, projectConfigLoad, setTaskWorkflowMode, taskForSession } from '../../../ipc/client';
+import { isActiveRunState } from '../../../utils/tasks';
+import { WORKFLOW_MODES, WORKFLOW_MODE_HINT, WORKFLOW_MODE_LABEL, isWorkflowMode } from '../../../utils/workflow';
 import { activeConfirm } from '../../../utils/confirm';
 import ProviderIcon from '../../../components/ProviderIcon.vue';
 import { useAgentsStore } from '../../../stores/agents';
@@ -138,7 +140,36 @@ async function loadPolicy(): Promise<void> {
   }
 }
 
+// Workflow mode (SC-06): shown only when this session is linked to a task
+// (a task run with this session id). Applies to the task's next run.
+const linkedTask = shallowRef<TaskDetail | null>(null);
+const modeDraft = ref<WorkflowMode>('direct');
+const modeError = ref<string | null>(null);
+const linkedMode = computed<WorkflowMode>(() =>
+  isWorkflowMode(linkedTask.value?.workflowMode) ? linkedTask.value.workflowMode : 'direct',
+);
+const modeDirty = computed(() => linkedTask.value !== null && modeDraft.value !== linkedMode.value);
+const linkedHasActiveRun = computed(
+  () => linkedTask.value?.runs.some((r) => isActiveRunState(r.state)) ?? false,
+);
+
+async function loadLinkedTask(): Promise<void> {
+  linkedTask.value = null;
+  modeError.value = null;
+  const sid = agents.activeSessionId;
+  if (!sid) return;
+  try {
+    const t = await taskForSession(sid);
+    if (agents.activeSessionId !== sid) return;
+    linkedTask.value = t ?? null;
+    modeDraft.value = isWorkflowMode(t?.workflowMode) ? t.workflowMode : 'direct';
+  } catch {
+    linkedTask.value = null;
+  }
+}
+
 function openDialog(): void {
+  void loadLinkedTask();
   baseline.value = snapshot();
   draft.value = snapshot();
   accountsOpen.value = false;
@@ -158,6 +189,16 @@ async function apply(): Promise<void> {
   const c = changes.value;
   applying.value = true;
   try {
+    const t = linkedTask.value;
+    if (t && modeDirty.value) {
+      try {
+        await setTaskWorkflowMode(t.workspaceId, t.id, modeDraft.value, t.revision);
+      } catch (err) {
+        // Keep the dialog open so the refusal (e.g. an active run) is read.
+        modeError.value = formatIpcError(err);
+        return;
+      }
+    }
     if (c.workflow) await workspace.updateSettings({ agentWorkflow: c.workflow });
     if (c.effort !== undefined) {
       if (isClaude.value) agents.claudeEffort = c.effort;
@@ -447,6 +488,33 @@ const STRATEGY_IDS: CanonicalExecutionStrategyId[] = ['performance', 'balanced',
             </select>
           </section>
 
+          <section
+            v-if="linkedTask"
+            class="xs-section"
+            aria-labelledby="xs-mode"
+            data-testid="execution-workflow-mode"
+          >
+            <h3 id="xs-mode" class="xs-label">Workflow mode · {{ linkedTask.stableKey }}</h3>
+            <select
+              class="xs-native-select"
+              aria-labelledby="xs-mode"
+              data-testid="execution-workflow-mode-select"
+              :value="modeDraft"
+              :disabled="linkedHasActiveRun"
+              @change="modeDraft = ($event.target as HTMLSelectElement).value as WorkflowMode"
+            >
+              <option v-for="m in WORKFLOW_MODES" :key="m" :value="m">{{ WORKFLOW_MODE_LABEL[m] }}</option>
+            </select>
+            <p class="xs-hint">{{ WORKFLOW_MODE_HINT[modeDraft] }}</p>
+            <p class="xs-hint" data-testid="execution-workflow-mode-note">
+              <template v-if="linkedHasActiveRun">
+                The task has an active run, so its mode cannot change now. A running session is never altered.
+              </template>
+              <template v-else>Changes apply to the task's next run, not the current one.</template>
+            </p>
+            <p v-if="modeError" class="xs-hint" role="alert">{{ modeError }}</p>
+          </section>
+
           <section v-if="showWorkflow" class="xs-section" aria-labelledby="xs-workflow">
             <h3 id="xs-workflow" class="xs-label">Workflow</h3>
             <ul class="xs-rows">
@@ -541,7 +609,7 @@ const STRATEGY_IDS: CanonicalExecutionStrategyId[] = ['performance', 'balanced',
           <button
             type="button"
             class="xs-btn primary"
-            :disabled="!dirty || applying"
+            :disabled="!(dirty || modeDirty) || applying"
             data-testid="execution-apply"
             @click="apply"
           >

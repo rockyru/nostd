@@ -699,3 +699,72 @@ fn absolute_and_dotdot_feature_dirs_are_rejected_before_canonicalizing() {
         Some("specs/001-user-login")
     );
 }
+
+#[test]
+fn speckit_spec_and_plan_approval_write_no_files() {
+    use crate::specs::workflow::{approve_plan, approve_spec};
+    let f = fx("basic");
+    let chosen = dirs(&["specs/001-user-login"]);
+    let p = import_preview(&f.svc, &f.ws, &f.repo, &chosen, None).unwrap();
+    let out = import(
+        &f.svc,
+        &f.ws,
+        &f.repo,
+        &chosen,
+        &hashes(&p),
+        None,
+        &p.patterns_digest,
+    )
+    .unwrap();
+    let id = out[0].spec_id.clone();
+    let before = tree_hash(&f.root);
+    let d = get_spec(&f.svc, &f.ws, &id).unwrap();
+    let h = |d: &crate::specs::SpecDetail, k: SpecFileKind| {
+        d.files.iter().find(|x| x.file == k).unwrap().hash.clone()
+    };
+    let d = approve_spec(&f.svc, &f.ws, &id, &h(&d, SpecFileKind::Spec), None).unwrap();
+    assert_eq!(d.summary.state, SpecState::Approved);
+    // The fingerprint is the external file's hash.
+    assert_eq!(d.approvals[0].fingerprint, h(&d, SpecFileKind::Spec));
+    assert!(d.plan.is_some());
+    let d = approve_plan(&f.svc, &f.ws, &id, &h(&d, SpecFileKind::Plan), None).unwrap();
+    assert_eq!(d.plan.unwrap().state, crate::storage::PlanState::Approved);
+    assert_eq!(tree_hash(&f.root), before);
+    // An edit outside nostd supersedes the approval on the next get.
+    let spec = f.root.join("specs/001-user-login/spec.md");
+    let text = fs::read_to_string(&spec).unwrap();
+    fs::write(&spec, format!("{text}\nEdited.\n")).unwrap();
+    let d = get_spec(&f.svc, &f.ws, &id).unwrap();
+    assert_eq!(d.summary.state, SpecState::Clarifying);
+    assert!(d.stale_reason.is_some());
+}
+
+#[test]
+fn upgrades_a_v16_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v16.db");
+    {
+        let mut conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        crate::storage::apply_migrations_through_for_tests(&mut conn, 16).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspace_groups (id, name, active_repo_id, last_opened_ms, created_ms)
+                 VALUES ('g1', 'Old', NULL, 1, 1);
+             INSERT INTO specifications (id, workspace_id, home_repo_id, spec_key, seq, title,
+                 state, rel_dir, created_ms, updated_ms)
+                 VALUES ('s1', 'g1', 'r1', 'SPEC-001', 1, 'Old', 'approved',
+                 '.nostd/specs/SPEC-001-old', 1, 1);
+             INSERT INTO tasks (id, workspace_id, seq, stable_key, title, state, created_ms,
+                 updated_ms) VALUES ('t1', 'g1', 1, 'TASK-0001', 'Old', 'backlog', 1, 1);",
+        )
+        .unwrap();
+    }
+    let svc = StorageService::open_path(&db).unwrap();
+    assert!(svc.current_plan("s1").unwrap().is_none());
+    assert!(svc.spec_approvals("s1").unwrap().is_empty());
+    assert!(svc.task_stages("g1", "t1").unwrap().is_empty());
+    assert_eq!(
+        svc.get_task("g1", "t1").unwrap().summary.workflow_mode,
+        "direct"
+    );
+}

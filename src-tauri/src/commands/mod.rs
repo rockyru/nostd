@@ -702,6 +702,7 @@ pub async fn task_transition(
         if to == TaskState::Running {
             let task = state.storage.get_task(&workspace_id, &task_id)?;
             resolve_task_scope(state, &task)?;
+            crate::specs::workflow::require_gates(&state.storage, &task)?;
         }
         state.storage.transition_task(
             &workspace_id,
@@ -759,6 +760,9 @@ pub async fn task_run_start(
             .storage
             .get_task(&input.workspace_id, &input.task_id)?;
         let resolved = resolve_task_scope(state, &task)?;
+        // Workflow gates (SC-06), checked against the files on disk. Direct
+        // mode has none and reads nothing.
+        crate::specs::workflow::require_gates(&state.storage, &task)?;
         let repo = resolved
             .repos
             .iter()

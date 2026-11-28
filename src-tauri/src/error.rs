@@ -91,6 +91,11 @@ pub enum AppError {
         file: String,
         current_hash: Option<String>,
     },
+
+    /// A task's workflow gates are not met (SC-06). `gates` lists the unmet
+    /// gates as short human-readable lines.
+    #[error("Workflow gates not met: {}", gates.join("; "))]
+    GatesUnmet { gates: Vec<String> },
 }
 
 impl AppError {
@@ -121,6 +126,7 @@ impl AppError {
             Self::Conflict(_) => "CONFLICT",
             Self::Io(_) => "IO_ERROR",
             Self::ArtifactConflict { .. } => "ARTIFACT_CONFLICT",
+            Self::GatesUnmet { .. } => "GATES_UNMET",
         }
     }
 }
@@ -131,7 +137,10 @@ impl Serialize for AppError {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let fields = if matches!(self, Self::ArtifactConflict { .. }) {
+        let fields = if matches!(
+            self,
+            Self::ArtifactConflict { .. } | Self::GatesUnmet { .. }
+        ) {
             3
         } else {
             2
@@ -141,6 +150,9 @@ impl Serialize for AppError {
         state.serialize_field("message", &self.to_string())?;
         if let Self::ArtifactConflict { current_hash, .. } = self {
             state.serialize_field("currentHash", current_hash)?;
+        }
+        if let Self::GatesUnmet { gates } = self {
+            state.serialize_field("gates", gates)?;
         }
         state.end()
     }

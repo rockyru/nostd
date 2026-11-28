@@ -108,7 +108,7 @@ pub fn spec_manual_targets(from: SpecState) -> Vec<SpecState> {
 pub fn check_spec_transition(from: SpecState, to: SpecState) -> Result<(), AppError> {
     if to == SpecState::Approved {
         return Err(AppError::InvalidInput(
-            "Approving a specification requires the SC-06 approval gate, which is not available yet"
+            "Approve a specification with Approve spec (bound to the spec.md hash), not a state change"
                 .into(),
         ));
     }
@@ -772,6 +772,20 @@ impl StorageService {
             params![spec_id, title, revision, changed, now],
         )
         .map_err(map_sqlite_err)?;
+        // Approvals and plans follow the hashes just read (SC-06).
+        let hash_of = |k: SpecFileKind| {
+            input
+                .files
+                .iter()
+                .find(|f| f.kind == k)
+                .map(|f| f.hash.as_str())
+        };
+        super::plans::reconcile_artifacts(
+            &tx,
+            &spec_id,
+            hash_of(SpecFileKind::Spec),
+            hash_of(SpecFileKind::Plan),
+        )?;
         if changed {
             tx.execute(
                 "DELETE FROM spec_revisions WHERE spec_id = ?1 AND revision <= ?2
@@ -1391,6 +1405,13 @@ impl StorageService {
                     .get(&f.rel_path)
                     .is_some_and(|(h, v)| h == &f.hash && *v == PARSER_VERSION)
             });
+        let plan_rel = format!("{}/plan.md", input.rel_dir);
+        let plan_hash = input
+            .files
+            .iter()
+            .find(|f| f.rel_path == plan_rel)
+            .map(|f| f.hash.as_str());
+        super::plans::reconcile_artifacts(&tx, &spec_id, Some(input.spec_hash), plan_hash)?;
         if same {
             tx.commit().map_err(map_sqlite_err)?;
             return Ok((spec_id, false));

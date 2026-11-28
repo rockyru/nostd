@@ -1438,6 +1438,31 @@ pub struct SpeckitSpecInfo {
     pub files: Vec<SpeckitFileState>,
 }
 
+/// Hashes of an imported feature's spec.md and plan.md as on disk now
+/// (read-only; `None` = missing). Errors when the folder cannot be read.
+pub(crate) fn disk_hashes(
+    storage: &StorageService,
+    workspace_id: &str,
+    summary: &SpecSummary,
+) -> Result<(Option<String>, Option<String>), AppError> {
+    let home = resolve_home(storage, workspace_id, &summary.home_repo_id)?;
+    let name = summary
+        .rel_dir
+        .strip_prefix(&format!("{SPECS_DIR}/"))
+        .filter(|n| valid_feature_name(n))
+        .ok_or_else(|| AppError::PathEscape(format!("Not a feature folder: {}", summary.rel_dir)))?
+        .to_string();
+    let read = read_feature(&home.root, &summary.rel_dir, &name)?;
+    let hash = |file: &str| {
+        let rel = format!("{}/{file}", summary.rel_dir);
+        read.index_files
+            .iter()
+            .find(|f| f.rel_path == rel)
+            .map(|f| f.hash.clone())
+    };
+    Ok((hash("spec.md"), hash("plan.md")))
+}
+
 /// Detail of an imported spec: raw Markdown read fresh, the indexed ids,
 /// and a hash recheck. Read-only (no transitions offered).
 pub(crate) fn get_imported(
@@ -1519,6 +1544,18 @@ pub(crate) fn get_imported(
             rel_path: p,
         })
         .collect();
+    // On-disk edits supersede approvals bound to other hashes (SC-06).
+    let summary = if readable {
+        let h = |file: &str| current.get(&format!("{}/{file}", summary.rel_dir)).cloned();
+        storage.reconcile_spec_artifacts(
+            &summary.id,
+            h("spec.md").as_deref(),
+            h("plan.md").as_deref(),
+        )?;
+        storage.spec_summary(workspace_id, &summary.id)?
+    } else {
+        summary
+    };
     let changed = readable && states.iter().any(|s| s.current_hash != s.indexed_hash);
     if changed {
         diagnostics.push(diag(
@@ -1552,6 +1589,9 @@ pub(crate) fn get_imported(
             changed_on_disk: changed,
             files: states,
         }),
+        plan: storage.current_plan(&summary.id)?,
+        approvals: storage.spec_approvals(&summary.id)?,
+        stale_reason: super::workflow::spec_stale_reason(storage, &summary)?,
         summary,
     })
 }

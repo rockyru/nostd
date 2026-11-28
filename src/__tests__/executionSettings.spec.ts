@@ -224,4 +224,71 @@ describe('ExecutionSettings', () => {
     expect(buttons[0].classes()).toContain('quiet');
     expect(buttons[1].classes()).toContain('prominent');
   });
+
+  describe('workflow mode (SC-06)', () => {
+    const linked = {
+      id: 'task-1',
+      workspaceId: 'ws-1',
+      stableKey: 'TASK-0001',
+      workflowMode: 'direct',
+      revision: 3,
+      runs: [{ id: 'run-1', state: 'completed' }],
+    };
+
+    async function invokeMock() {
+      const core = await import('@tauri-apps/api/core');
+      return vi.mocked(core.invoke);
+    }
+
+    it('is hidden when the session is not linked to a task', async () => {
+      const invoke = await invokeMock();
+      invoke.mockImplementation(async () => null);
+      const { wrapper, agents } = await setup(claude);
+      agents.activeSessionId = 'sess-1';
+      await wrapper.find('[data-testid="composer-execution-settings"]').trigger('click');
+      await flushPromises();
+      expect(invoke).toHaveBeenCalledWith('task_for_session', { sessionId: 'sess-1' });
+      expect(wrapper.find('[data-testid="execution-workflow-mode"]').exists()).toBe(false);
+    });
+
+    it('shows and changes the linked task mode for the next run', async () => {
+      const invoke = await invokeMock();
+      invoke.mockImplementation(async (cmd: string) => (cmd === 'task_for_session' ? structuredClone(linked) : null));
+      const { wrapper, agents } = await setup(claude);
+      agents.activeSessionId = 'sess-1';
+      await wrapper.find('[data-testid="composer-execution-settings"]').trigger('click');
+      await flushPromises();
+      const section = wrapper.find('[data-testid="execution-workflow-mode"]');
+      expect(section.exists()).toBe(true);
+      expect(section.text()).toContain('TASK-0001');
+      expect(section.find('[data-testid="execution-workflow-mode-note"]').text()).toContain('next run');
+      const apply = wrapper.find('[data-testid="execution-apply"]');
+      expect(apply.attributes('disabled')).toBeDefined();
+      await section.find('select').setValue('spec_lean');
+      expect(wrapper.find('[data-testid="execution-workflow-mode"]').text()).toContain('linked spec and its plan');
+      const applyNow = wrapper.find('[data-testid="execution-apply"]');
+      expect(applyNow.attributes('disabled')).toBeUndefined();
+      await applyNow.trigger('click');
+      await flushPromises();
+      expect(invoke).toHaveBeenCalledWith('task_set_workflow_mode', {
+        workspaceId: 'ws-1',
+        taskId: 'task-1',
+        mode: 'spec_lean',
+        expectedRevision: 3,
+      });
+    });
+
+    it('cannot change the mode while the linked task has an active run', async () => {
+      const invoke = await invokeMock();
+      const active = { ...linked, runs: [{ id: 'run-1', state: 'running' }] };
+      invoke.mockImplementation(async (cmd: string) => (cmd === 'task_for_session' ? structuredClone(active) : null));
+      const { wrapper, agents } = await setup(claude);
+      agents.activeSessionId = 'sess-1';
+      await wrapper.find('[data-testid="composer-execution-settings"]').trigger('click');
+      await flushPromises();
+      const select = wrapper.find('[data-testid="execution-workflow-mode-select"]');
+      expect(select.attributes('disabled')).toBeDefined();
+      expect(wrapper.find('[data-testid="execution-workflow-mode-note"]').text()).toContain('never altered');
+    });
+  });
 });
