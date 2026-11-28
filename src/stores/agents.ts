@@ -330,13 +330,21 @@ export const useAgentsStore = defineStore('agents', () => {
     }
   }
 
-  async function closeProviderSessions(provider: AgentProviderId): Promise<void> {
-    const matching = sessions.value.filter((s) => s.provider === provider).map((s) => s.id);
+  /** Ends the live sessions that run on one account profile. */
+  async function closeProfileSessions(provider: AgentProviderId, profileId: string): Promise<void> {
+    const stored = profileId !== 'default' ? profileId : null;
+    const matching = sessions.value
+      .filter((s) => s.provider === provider && (sessionProfiles.get(s.id) ?? null) === stored)
+      .map((s) => s.id);
     for (const sid of matching) {
       await closeSession(sid);
     }
   }
 
+  /**
+   * Picks the account new sessions of this provider start with. Open sessions
+   * keep running on the account they started with.
+   */
   async function selectProfile(provider: AgentProviderId, profileId: string): Promise<void> {
     if (getActiveProfileId(provider) === profileId) return;
     activeProfileByProvider.value = {
@@ -344,7 +352,11 @@ export const useAgentsStore = defineStore('agents', () => {
       [provider]: profileId,
     };
     saveStoredActiveProfiles(activeProfileByProvider.value);
-    await closeProviderSessions(provider);
+    const label =
+      profilesByProvider.value[provider]?.find((p) => p.id === profileId)?.label ?? 'Default';
+    if (sessions.value.some((s) => s.provider === provider)) {
+      notice.value = `New chats use ${label}. Open chats keep the account they started with.`;
+    }
   }
 
   function signInProfile(provider: AgentProviderId, profileId: string, label?: string): boolean {
@@ -389,6 +401,8 @@ export const useAgentsStore = defineStore('agents', () => {
     try {
       clearError();
       const wasActive = getActiveProfileId(provider) === profileId;
+      // Its config directory is about to be removed.
+      await closeProfileSessions(provider, profileId);
       await agentDeleteProfile(provider, profileId);
       await loadProfiles(provider);
       if (wasActive) {
