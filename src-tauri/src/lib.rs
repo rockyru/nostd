@@ -257,6 +257,13 @@ pub fn run() {
             commands::context::context_index_cancel,
             commands::context::context_index_clear,
             commands::context::context_search,
+            // SC-03 review persistence
+            commands::review_run_save,
+            commands::review_run_list,
+            commands::review_run_delete,
+            commands::review_finding_set_status,
+            commands::review_approval_record,
+            commands::review_import_legacy,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

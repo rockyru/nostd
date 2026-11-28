@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import * as ipc from '../ipc/client';
 import type { AgentSessionSummary, ReviewReport } from '../ipc/types';
 import { useAgentsStore } from '../stores/agents';
-import { useReviewStore, type ReviewRun } from '../stores/review';
+import { LEGACY_RUNS_KEY, RUNS_MIGRATED_KEY, useReviewStore, type ReviewRun } from '../stores/review';
 
 vi.mock('../ipc/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ipc/client')>();
@@ -12,6 +12,11 @@ vi.mock('../ipc/client', async (importOriginal) => {
     agentParseReview: vi.fn(),
     agentReviewTreeId: vi.fn(),
     agentCancelPrompt: vi.fn(async () => ({})),
+    agentReviewCommit: vi.fn(),
+    reviewRunSave: vi.fn(async (run: unknown) => ({ run, taskRunId: null, findings: [] })),
+    reviewRunList: vi.fn(async () => []),
+    reviewImportLegacy: vi.fn(async () => ({ imported: 0, skipped: 0, rejected: 0 })),
+    reviewApprovalRecord: vi.fn(),
     onAgentPermissionRequest: vi.fn(async () => () => {}),
     onAgentStateChanged: vi.fn(async () => () => {}),
   };
@@ -76,6 +81,9 @@ describe('review store lifecycle actions', () => {
     setActivePinia(createPinia());
     vi.mocked(ipc.agentParseReview).mockReset();
     vi.mocked(ipc.agentReviewTreeId).mockReset();
+    vi.mocked(ipc.reviewRunSave).mockClear();
+    vi.mocked(ipc.reviewRunList).mockReset().mockResolvedValue([]);
+    vi.mocked(ipc.reviewImportLegacy).mockReset().mockResolvedValue({ imported: 0, skipped: 0, rejected: 0 });
   });
 
   it('cancels a running review so it cannot be approved', async () => {
@@ -160,7 +168,7 @@ describe('review store lifecycle actions', () => {
     expect(ipc.agentReviewTreeId).toHaveBeenCalledTimes(2);
   });
 
-  it('shows old saved reports without unproven "Passed" categories', () => {
+  it('shows old saved reports without unproven "Passed" categories', async () => {
     const legacy = run({
       report: {
         ...cleanReport,
@@ -175,9 +183,14 @@ describe('review store lifecycle actions', () => {
       reportSchema: 2,
       report: { ...cleanReport, categories: [{ category: 'security', status: 'passed', count: 0 }] },
     });
-    localStorage.setItem('nostd.review.runs', JSON.stringify([legacy, current]));
+    // Newest first, as the backend lists them.
+    vi.mocked(ipc.reviewRunList).mockResolvedValue([
+      { run: current, taskRunId: null, findings: [] },
+      { run: legacy, taskRunId: null, findings: [] },
+    ]);
     setActivePinia(createPinia());
     const review = useReviewStore();
+    await review.ready;
     expect(review.runs[0].report?.categories.map((c) => c.status)).toEqual(['notChecked', 'findings']);
     expect(review.runs[1].report?.categories[0].status).toBe('passed');
   });
@@ -205,5 +218,105 @@ describe('review store lifecycle actions', () => {
     review.runs = [first, second];
     expect(review.previousRound(review.runs[1])?.reviewSessionId).toBe('r1');
     expect(review.previousRound(review.runs[0])).toBeNull();
+  });
+});
+
+describe('review store persistence (SC-03)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(ipc.reviewRunSave).mockClear();
+    vi.mocked(ipc.reviewRunList).mockReset().mockResolvedValue([]);
+    vi.mocked(ipc.reviewImportLegacy).mockReset().mockResolvedValue({ imported: 1, skipped: 0, rejected: 0 });
+    vi.mocked(ipc.reviewApprovalRecord).mockReset();
+    vi.mocked(ipc.agentReviewCommit).mockReset();
+    setActivePinia(createPinia());
+  });
+
+  it('imports the legacy runs once and only then removes the key', async () => {
+    const legacy = [run()];
+    localStorage.setItem(LEGACY_RUNS_KEY, JSON.stringify(legacy));
+    const review = useReviewStore();
+    await review.ready;
+    expect(ipc.reviewImportLegacy).toHaveBeenCalledWith(legacy);
+    expect(localStorage.getItem(LEGACY_RUNS_KEY)).toBeNull();
+    expect(localStorage.getItem(RUNS_MIGRATED_KEY)).not.toBeNull();
+    expect(ipc.reviewRunList).toHaveBeenCalled();
+  });
+
+  it('keeps the legacy key when the import fails, with only a console warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(ipc.reviewImportLegacy).mockRejectedValue({ code: 'STORAGE_ERROR', message: 'disk full' });
+    localStorage.setItem(LEGACY_RUNS_KEY, JSON.stringify([run()]));
+    const review = useReviewStore();
+    await review.ready;
+    expect(localStorage.getItem(LEGACY_RUNS_KEY)).not.toBeNull();
+    expect(localStorage.getItem(RUNS_MIGRATED_KEY)).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('disk full'));
+    expect(review.error).toBeNull();
+    warn.mockRestore();
+  });
+
+  it('does not import or remove anything without a legacy key', async () => {
+    const review = useReviewStore();
+    await review.ready;
+    expect(ipc.reviewImportLegacy).not.toHaveBeenCalled();
+    expect(localStorage.getItem(RUNS_MIGRATED_KEY)).toBeNull();
+  });
+
+  it('saves dismissals with the run so they become dismissed findings', async () => {
+    const review = useReviewStore();
+    await review.ready;
+    review.runs = [run()];
+    review.dismiss('rev', ['f1'], 'False positive');
+    await review.flushSaves();
+    const saved = vi.mocked(ipc.reviewRunSave).mock.calls.map((c) => c[0] as ReviewRun);
+    const last = saved.at(-1);
+    expect(last?.dismissedIds).toEqual(['f1']);
+    expect(last?.dismissals?.f1.reason).toBe('False positive');
+    // Only changed runs are written, and only their latest version.
+    const before = saved.length;
+    await review.flushSaves();
+    expect(vi.mocked(ipc.reviewRunSave).mock.calls.length).toBe(before);
+  });
+
+  it('loads dismissed findings from the stored run and saves interrupted runs back as finished', async () => {
+    vi.mocked(ipc.reviewRunList).mockResolvedValue([
+      { run: run({ reviewSessionId: 'live', status: 'running', report: null, finishedAt: null }), taskRunId: null, findings: [] },
+      { run: run({ dismissedIds: ['f1'] }), taskRunId: null, findings: [] },
+    ]);
+    const review = useReviewStore();
+    await review.ready;
+    await review.flushSaves();
+    expect(review.runs.map((r) => r.reviewSessionId)).toEqual(['rev', 'live']);
+    expect(review.runs[0].dismissedIds).toEqual(['f1']);
+    expect(review.runs[1].status).toBe('done');
+    const saved = vi.mocked(ipc.reviewRunSave).mock.calls.map((c) => (c[0] as ReviewRun).reviewSessionId);
+    expect(saved).toEqual(['live']);
+  });
+
+  it('records the approval of the saved run before committing against it', async () => {
+    const agents = useAgentsStore();
+    agents.sessions = [session('src')];
+    const review = useReviewStore();
+    await review.ready;
+    review.runs = [run()];
+    const order: string[] = [];
+    vi.mocked(ipc.reviewRunSave).mockImplementation(async (r) => {
+      order.push('save');
+      return { run: r, taskRunId: null, findings: [] };
+    });
+    vi.mocked(ipc.reviewApprovalRecord).mockImplementation(async () => {
+      order.push('approve');
+      return { id: 'a1', runId: 'rev', treeId: 'tree-1', decision: 'approved', decidedMs: 1, consumedMs: null, targetRef: null };
+    });
+    vi.mocked(ipc.agentReviewCommit).mockImplementation(async () => {
+      order.push('commit');
+      return { sha: 'c0ffee', branch: 'main' };
+    });
+    expect(await review.approveAndCommit('rev', 'Ship it')).toBe(true);
+    expect(order.slice(0, 3)).toEqual(['save', 'approve', 'commit']);
+    expect(ipc.reviewApprovalRecord).toHaveBeenCalledWith('rev', 'tree-1', 'approved');
+    expect(vi.mocked(ipc.agentReviewCommit).mock.calls[0][0]).toMatchObject({ reviewRunId: 'rev', approvedTree: 'tree-1' });
+    expect(review.runs[0].approval?.sha).toBe('c0ffee');
   });
 });
