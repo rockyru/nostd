@@ -537,4 +537,11 @@ function cancelAction(): void {
   padding: 4px 0;
   border-top: 1px solid var(--border-subtle);
 }
+
+.sk-btn:focus-visible,
+.sk-input:focus-visible,
+.sk-feature:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
 </style>

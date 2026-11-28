@@ -225,7 +225,7 @@ pub fn preview_with_memory(
     ContextPackagePreview { manifest: m, items }
 }
 
-fn fence_for(body: &str) -> String {
+pub fn fence_for(body: &str) -> String {
     let mut longest = 0usize;
     let mut run = 0usize;
     for c in body.chars() {
@@ -338,6 +338,27 @@ pub fn render(p: &ContextPackagePreview, repo_names: &HashMap<String, String>) -
     out
 }
 
+/// Adds task provenance to a retrieved body (SC-09): spec-home
+/// repositories, extra warnings first, and the task meta.
+pub fn task_body(
+    mut body: Assembled,
+    spec_heads: &[(String, Option<String>)],
+    meta: TaskContextMeta,
+    warnings: Vec<String>,
+) -> Assembled {
+    for (id, head) in spec_heads {
+        if !body.repo_ids.contains(id) {
+            body.repo_ids.push(id.clone());
+            body.heads.insert(id.clone(), head.clone());
+        }
+    }
+    let mut all = warnings;
+    all.append(&mut body.warnings);
+    body.warnings = all;
+    body.task_context = Some(meta);
+    body
+}
+
 impl ContextService {
     /// Retrieval with a time bound and cancellation (`req.opId` via
     /// [`ContextService::cancel`]); the manifest (no bodies) is persisted.
@@ -384,18 +405,7 @@ impl ContextService {
         let memory = self.memory_items(roots, req);
         let res = retrieve_full(self.db(), roots, req, spec_items, &memory, &flag, deadline);
         self.finish_retrieval(&op, &flag);
-        let mut body = res?;
-        for (id, head) in spec_heads {
-            if !body.repo_ids.contains(id) {
-                body.repo_ids.push(id.clone());
-                body.heads.insert(id.clone(), head.clone());
-            }
-        }
-        let mut all = warnings;
-        all.append(&mut body.warnings);
-        body.warnings = all;
-        body.task_context = Some(meta);
-        let m = new_manifest(body);
+        let m = new_manifest(task_body(res?, spec_heads, meta, warnings));
         persist(self.db(), &m)?;
         Ok(m)
     }

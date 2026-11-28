@@ -122,10 +122,10 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Item | State | Slice |
 |---|---|---|
 | CE-07 engineering memory and checkpoints | Exists (SC-14) | SC-14 |
-| CE-09 CLI / MCP | Missing | SC-15 |
-| SDD-016 PR / CI links to specs and tasks | Partial (Ops data exists, no links) | SC-16 |
-| SDD-12 slice / CE-10 benchmarks and hardening | Missing | SC-17 |
-| CE-11 semantic retrieval | Missing (opt-in only) | SC-18 |
+| CE-09 CLI / MCP | Exists (SC-15: read-only `nostd-context` CLI + stdio MCP; `get_symbol` not built) | SC-15 |
+| SDD-016 PR / CI links to specs and tasks | Exists (SC-16: `task_links`, Ops chips, user-clicked CI evidence) | SC-16 |
+| SDD-12 slice / CE-10 benchmarks and hardening | Exists (SC-17: `docs/benchmarks/sc17-report.md`, `sc_hardening_tests`) | SC-17 |
+| CE-11 semantic retrieval | Deferred (SC-18 not built) | SC-18 |
 | CE-12 standalone release / SDD-017 custom workflows | Missing | after SC-18, on demand |
 
 ## 3. Reusable components and conflicts resolved
@@ -172,6 +172,8 @@ Order follows the owner's priorities, adjusted for dependencies: shared workspac
 | SC-16 | SDD-016, SDD-11 | Ops links (PRs, CI) and UI polish | Both themes, narrow layouts | SC-10 |
 | SC-17 | SDD-12, CE-10 | Benchmarks and hardening, incl. spec-list and retrieval latency targets | Reproducible fixtures, raw data, negative results reported | SC-11 |
 | SC-18 | CE-11 | Optional local semantic retrieval | Opt-in, measured benefit only | SC-17 |
+
+SC-18 optional semantic retrieval: deferred — not built; revisit only if SC-17 shows lexical retrieval falls short (CE §6).
 
 ## 5. Resource and compatibility constraints
 

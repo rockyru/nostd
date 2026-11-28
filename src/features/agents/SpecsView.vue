@@ -1056,4 +1056,14 @@ function when(ms: number): string {
   border-radius: 5px;
   background: color-mix(in srgb, var(--warn) 10%, transparent);
 }
+
+/* SC-16: visible keyboard focus on every control. */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
 </style>

@@ -371,4 +371,10 @@ defineExpose({ load });
   border-color: var(--accent);
   color: var(--on-accent);
 }
+
+.mem-btn:focus-visible,
+.mem-input:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
 </style>

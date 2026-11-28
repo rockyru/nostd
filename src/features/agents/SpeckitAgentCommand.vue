@@ -152,4 +152,10 @@ function insert(): void {
   border-color: var(--accent);
   color: var(--on-accent);
 }
+
+.sac-btn:focus-visible,
+.sac-input:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
 </style>

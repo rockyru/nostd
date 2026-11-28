@@ -131,4 +131,26 @@ test.describe('ops workspace and settings panel', () => {
 
     tracker.assertClean();
   });
+
+  test('narrow layout: a linked PR shows its task chip and records CI only on click (SC-16)', async ({
+    page,
+  }) => {
+    const tracker = trackPageErrors(page);
+    await page.setViewportSize({ width: 900, height: 720 });
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Ops' }).click();
+    await page.locator('.ops-sidebar, aside[aria-label="Operations navigation"]').getByRole('button', { name: /Pull requests/ }).click();
+    const prRow = page.getByRole('option', { name: /verify pull request inspector/ });
+    await expect(prRow.getByTestId('pr-task-chip')).toHaveText('Task TASK-0001 · SPEC-002');
+    await prRow.click();
+    const inspector = page.getByRole('complementary', { name: 'Pull request details' });
+    await expect(inspector.getByRole('button', { name: 'Open task TASK-0001 in Agents' })).toBeVisible();
+    const record = inspector.getByTestId('pr-record-ci');
+    await record.focus();
+    await expect(record).toBeFocused();
+    await record.press('Enter');
+    await expect(inspector).toContainText('CI passed (1 run); recorded as evidence.');
+    tracker.assertClean();
+  });
 });

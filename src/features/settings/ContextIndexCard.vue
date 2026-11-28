@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import {
   contextIndexCancel,
@@ -21,7 +21,28 @@ import {
   formatContextCounts,
   formatContextIndexState,
   isTerminalContextPhase,
+  mcpServeCommand,
 } from '../../utils/contextIndex';
+
+// SC-15: read-only MCP server command line (nothing is configured here).
+const mcpCommand = computed(() =>
+  store.activeGroup ? mcpServeCommand(store.activeGroup.id, repos.value) : null,
+);
+const mcpNotice = ref<string | null>(null);
+
+async function copyMcpCommand(): Promise<void> {
+  const cmd = mcpCommand.value;
+  if (!cmd) return;
+  try {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      throw new Error('unavailable');
+    }
+    await navigator.clipboard.writeText(cmd);
+    mcpNotice.value = 'Command copied.';
+  } catch {
+    mcpNotice.value = 'Clipboard unavailable; select the command and copy it.';
+  }
+}
 
 const store = useWorkspaceStore();
 const repos = ref<ContextRepoIndexStatus[]>([]);
@@ -264,6 +285,34 @@ watch(
       </div>
       <div v-if="memoryNotice" class="repo-msg" role="status">{{ memoryNotice }}</div>
     </div>
+
+    <div v-if="store.activeGroup" class="repo-row" data-testid="mcp-server-panel">
+      <div class="repo-top">
+        <span class="repo-name">MCP server</span>
+        <span class="state">read-only, stdio</span>
+      </div>
+      <div class="repo-meta">
+        Agents that support MCP can read this index through the separate
+        <code>nostd-context</code> binary. nostd does not change provider settings; see
+        docs/context/mcp.md.
+      </div>
+      <template v-if="mcpCommand">
+        <code class="cmd" data-testid="mcp-command" tabindex="0" aria-label="MCP server command line">{{ mcpCommand }}</code>
+        <div class="repo-actions">
+          <button
+            type="button"
+            class="mini-btn"
+            data-testid="mcp-copy"
+            aria-label="Copy MCP server command line"
+            @click="copyMcpCommand"
+          >
+            Copy
+          </button>
+        </div>
+      </template>
+      <div v-else class="repo-meta">Enable and index a repository to get a command line.</div>
+      <div v-if="mcpNotice" class="repo-msg" role="status">{{ mcpNotice }}</div>
+    </div>
   </section>
 </template>
 
@@ -363,6 +412,24 @@ watch(
 .warn-line {
   font-size: 11px;
   color: var(--warn);
+}
+
+.cmd {
+  display: block;
+  padding: 4px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background: var(--bg-base, var(--bg-surface));
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.cmd:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .repo-actions {

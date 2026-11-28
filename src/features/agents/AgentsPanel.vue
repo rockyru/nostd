@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import type { AgentSessionSummary, ProviderDescriptor } from '../../ipc/types';
 import { resolveSessionStatus, type SessionStatus } from '../../utils/sessionStatus';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useSpecsStore } from '../../stores/specs';
+import { useTasksStore } from '../../stores/tasks';
 import RepoScopePicker from '../../components/RepoScopePicker.vue';
 import WorkspaceTaskPanel from './WorkspaceTaskPanel.vue';
 import TasksView from './TasksView.vue';
@@ -22,6 +23,19 @@ const workspace = useWorkspaceStore();
 const view = ref<'sessions' | 'tasks' | 'specs'>('sessions');
 const tasksView = ref<InstanceType<typeof TasksView> | null>(null);
 const specsView = ref<InstanceType<typeof SpecsView> | null>(null);
+
+/** SC-16: an Ops link chip opens its task or spec here. */
+const tasksStore = useTasksStore();
+watch(
+  () => tasksStore.agentsFocus,
+  async (f) => {
+    if (!f) return;
+    view.value = f.view;
+    if (f.view === 'tasks') await tasksStore.select(f.id);
+    else await useSpecsStore().select(f.id);
+  },
+  { immediate: true },
+);
 
 /** A task's drift action opens its spec (overview or evidence tab). */
 async function openSpecFromTask(specId: string, tab: 'overview' | 'evidence'): Promise<void> {

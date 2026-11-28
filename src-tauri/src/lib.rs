@@ -14,6 +14,9 @@ pub mod storage;
 pub mod terminal;
 pub mod workspace;
 
+#[cfg(test)]
+mod sc_hardening_tests;
+
 use std::sync::Arc;
 
 use tauri::{Manager, RunEvent};
@@ -240,6 +243,9 @@ pub fn run() {
             commands::agent_parse_review,
             commands::agent_review_commit,
             commands::agent_review_publish,
+            commands::task_links_for_pulls,
+            commands::task_links_list,
+            commands::task_link_record_ci,
             commands::runtime_get_budget_snapshot,
             commands::runtime_list_lsp_servers,
             commands::runtime_validate_preview_url,

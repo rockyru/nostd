@@ -43,6 +43,8 @@ pub use plans::{
     SpecGateFacts, Stage, StageRun, StageState, TaskGates, WorkflowMode,
 };
 mod evidence;
+mod links;
+pub use links::{pull_slug, validate_github_url, TaskLink, TaskLinkKind};
 mod templates;
 mod traceability;
 pub use evidence::{
@@ -385,6 +387,40 @@ impl StorageService {
             ))
         })?;
         Self::init(conn)
+    }
+
+    /// Opens an existing `nostd.db` read-only for the context CLI (SC-15):
+    /// no migrations, no startup reconciliation, `query_only` set. The
+    /// schema must be exactly the one this build migrates to (the app
+    /// owns upgrades), otherwise the CLI refuses to read it.
+    pub fn open_read_only(db_path: &Path) -> Result<Self, AppError> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| {
+            AppError::StorageError(format!(
+                "Failed opening SQLite DB {} read-only: {e}",
+                db_path.display()
+            ))
+        })?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;")
+            .map_err(map_sqlite_err)?;
+        let version: Option<u32> = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })
+            .map_err(map_sqlite_err)?;
+        if version != Some(LATEST_SCHEMA_VERSION) {
+            return Err(AppError::StorageError(format!(
+                "nostd.db schema {} does not match this build ({LATEST_SCHEMA_VERSION}); open the app first",
+                version.map(|v| v.to_string()).unwrap_or_else(|| "none".into())
+            )));
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     pub fn open_in_memory() -> Result<Self, AppError> {
@@ -1859,7 +1895,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 21;
+const LATEST_SCHEMA_VERSION: u32 = 22;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2868,6 +2904,41 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (21, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v22: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 22",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 22 && has_v22.is_none() {
+        // Ops links (SC-16): a pull request opened, a commit made or a CI
+        // run recorded from an approved review of a task run. `url` holds
+        // the commit sha for `commit` rows.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_links (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK (kind IN ('pull_request', 'ci_run', 'commit')),
+                url TEXT NOT NULL,
+                repo_id TEXT NOT NULL,
+                review_run_id TEXT,
+                created_ms INTEGER NOT NULL,
+                UNIQUE (task_id, kind, url)
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_links_url ON task_links(url);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (22, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

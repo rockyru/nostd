@@ -66,3 +66,28 @@ export function applyContextProgress(
 export function isTerminalContextPhase(phase: ContextIndexProgress['phase']): boolean {
   return phase !== 'indexing';
 }
+
+/** POSIX shell single-quoting (ids are plain, but never rely on that). */
+export function shellQuote(value: string): string {
+  return /^[A-Za-z0-9._\-/:=@]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The read-only `nostd-context serve --mcp` command line for a workspace's
+ * enabled repositories (SC-15). `null` when none is enabled.
+ */
+export function mcpServeCommand(
+  workspaceId: string,
+  repos: Pick<ContextRepoIndexStatus, 'repoId' | 'enabled'>[],
+): string | null {
+  const enabled = repos.filter((r) => r.enabled).map((r) => r.repoId);
+  if (enabled.length === 0) return null;
+  return [
+    'nostd-context',
+    'serve',
+    '--mcp',
+    '--workspace',
+    shellQuote(workspaceId),
+    ...enabled.flatMap((id) => ['--repo', shellQuote(id)]),
+  ].join(' ');
+}

@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import type { AgentProviderId, GitHubPullRequest, GitWorktreeInfo } from '../../ipc/types';
-import { formatIpcError, gitWorktreeForPull, openGithubUrl } from '../../ipc/client';
+import type { AgentProviderId, GitHubPullRequest, GitWorktreeInfo, TaskLink } from '../../ipc/types';
+import {
+  formatIpcError,
+  gitWorktreeForPull,
+  openGithubUrl,
+  taskLinkRecordCi,
+  taskLinksForPulls,
+} from '../../ipc/client';
+import { useTasksStore } from '../../stores/tasks';
+import { ciResultText, pullLinksByUrl, taskLinkChipLabel } from '../../utils/taskLinks';
 import { useAgentsStore } from '../../stores/agents';
 import { useGitHubStore } from '../../stores/github';
 import { useOpsStore } from '../../stores/ops';
@@ -55,6 +63,66 @@ function openPullReview(): void {
   workspace.setMode('agents');
 }
 
+// SC-16: task links of the listed PRs (read-only chips).
+const tasksStore = useTasksStore();
+const pullLinks = ref<Map<string, TaskLink>>(new Map());
+const ciBusy = ref(false);
+const ciNote = ref<string | null>(null);
+let linksSeq = 0;
+
+async function loadPullLinks(): Promise<void> {
+  const ws = workspace.activeGroup?.id;
+  const urls = github.pulls.map((p) => p.htmlUrl).slice(0, 200);
+  const seq = ++linksSeq;
+  if (!ws || urls.length === 0) {
+    pullLinks.value = new Map();
+    return;
+  }
+  try {
+    const links = await taskLinksForPulls(ws, urls);
+    if (seq === linksSeq) pullLinks.value = pullLinksByUrl(links);
+  } catch {
+    // Chips are optional: the list works without them.
+    if (seq === linksSeq) pullLinks.value = new Map();
+  }
+}
+
+watch(
+  () => [workspace.activeGroup?.id, github.pulls.map((p) => p.htmlUrl).join('\n')],
+  () => void loadPullLinks(),
+  { immediate: true },
+);
+
+const selectedLink = computed(() => (selected.value ? (pullLinks.value.get(selected.value.htmlUrl) ?? null) : null));
+
+function openLinkedTask(link: TaskLink): void {
+  tasksStore.focusInAgents('tasks', link.taskId);
+  workspace.setMode('agents');
+}
+
+function openLinkedSpec(link: TaskLink): void {
+  if (!link.specId) return;
+  tasksStore.focusInAgents('specs', link.specId);
+  workspace.setMode('agents');
+}
+
+async function onRecordCi(): Promise<void> {
+  const link = selectedLink.value;
+  const ws = workspace.activeGroup?.id;
+  if (!link || !ws || ciBusy.value) return;
+  ciBusy.value = true;
+  ciNote.value = null;
+  actionError.value = null;
+  try {
+    const res = await taskLinkRecordCi(ws, link.taskId, link.url);
+    ciNote.value = ciResultText(res.result, res.runCount);
+  } catch (err) {
+    actionError.value = formatIpcError(err);
+  } finally {
+    ciBusy.value = false;
+  }
+}
+
 const query = ref('');
 const showFiles = ref(false);
 const actionError = ref<string | null>(null);
@@ -83,6 +151,7 @@ watch(
     showFiles.value = false;
     actionError.value = null;
     actionNote.value = null;
+    ciNote.value = null;
   },
 );
 
@@ -260,6 +329,11 @@ function fileStatusLetter(status: string): string {
           </span>
           <span class="pr-main">
             <span class="pr-title">{{ pr.title }}</span>
+            <span
+              v-if="pullLinks.get(pr.htmlUrl)"
+              class="task-chip"
+              data-testid="pr-task-chip"
+            >{{ taskLinkChipLabel(pullLinks.get(pr.htmlUrl)!) }}</span>
             <span class="pr-meta">
               #{{ pr.number }} ·
               <span class="mono" :title="pr.headRef">{{ truncateMiddle(pr.headRef) }}</span>
@@ -310,6 +384,26 @@ function fileStatusLetter(status: string): string {
           <span class="state-pill" :class="selectedState">
             <i aria-hidden="true" />{{ PULL_STATE_LABEL[selectedState] }}
           </span>
+
+          <div v-if="selectedLink" class="link-chips" data-testid="pr-detail-links">
+            <button
+              type="button"
+              class="task-chip"
+              :aria-label="`Open task ${selectedLink.taskKey} in Agents`"
+              @click="openLinkedTask(selectedLink)"
+            >
+              Task {{ selectedLink.taskKey }}
+            </button>
+            <button
+              v-if="selectedLink.specKey && selectedLink.specId"
+              type="button"
+              class="task-chip"
+              :aria-label="`Open spec ${selectedLink.specKey} in Agents`"
+              @click="openLinkedSpec(selectedLink)"
+            >
+              {{ selectedLink.specKey }}
+            </button>
+          </div>
 
           <dl class="meta">
             <dt>Author</dt>
@@ -374,6 +468,19 @@ function fileStatusLetter(status: string): string {
             <span>{{ checkoutBusy ? 'Checking out…' : 'Checkout as worktree' }}</span>
             <OpsIcon name="chevron" :size="12" class="action-chevron" />
           </button>
+          <button
+            v-if="selectedLink"
+            type="button"
+            class="action-row"
+            data-testid="pr-record-ci"
+            :disabled="ciBusy"
+            @click="onRecordCi"
+          >
+            <OpsIcon name="actions" />
+            <span>{{ ciBusy ? 'Reading CI…' : 'Record CI result' }}</span>
+            <OpsIcon name="chevron" :size="12" class="action-chevron" />
+          </button>
+          <p v-if="ciNote" class="note" role="status">{{ ciNote }}</p>
           <button type="button" class="action-row" @click="onOpenOnGitHub">
             <OpsIcon name="external" />
             <span>Open on GitHub</span>
@@ -397,6 +504,36 @@ function fileStatusLetter(status: string): string {
 </template>
 
 <style scoped>
+.task-chip {
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+button.task-chip {
+  cursor: pointer;
+}
+button.task-chip:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+button.task-chip:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.link-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0;
+}
 .gate {
   display: flex;
   flex-direction: column;

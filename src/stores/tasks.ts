@@ -191,7 +191,15 @@ export const useTasksStore = defineStore('tasks', () => {
       finishTaskRun({ workspaceId: ws, taskId: d.id, runId, expectedRevision: d.revision, state }),
     );
 
+  /** SC-16: Ops asks the Agents sidebar to show a task or a spec. */
+  const agentsFocus = ref<{ view: 'tasks' | 'specs'; id: string; seq: number } | null>(null);
+  function focusInAgents(view: 'tasks' | 'specs', id: string): void {
+    agentsFocus.value = { view, id, seq: (agentsFocus.value?.seq ?? 0) + 1 };
+  }
+
   return {
+    agentsFocus,
+    focusInAgents,
     tasks,
     total,
     nextOffset,

@@ -127,4 +127,36 @@ describe('ContextIndexCard', () => {
     expect(ipcClient.contextIndexClear).toHaveBeenCalledWith('g1', 'r1');
     wrapper.unmount();
   });
+
+  it('shows the read-only MCP command line for enabled repositories', async () => {
+    vi.mocked(ipcClient.contextIndexStatus).mockResolvedValue({
+      workspaceId: 'g1',
+      repos: [row({ enabled: true, status: 'ready', fileCount: 3 })],
+      storageWarning: null,
+    });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const wrapper = mount(ContextIndexCard);
+    await flushPromises();
+    const cmd = 'nostd-context serve --mcp --workspace g1 --repo r1';
+    expect(wrapper.get('[data-testid="mcp-command"]').text()).toBe(cmd);
+    await wrapper.get('[data-testid="mcp-copy"]').trigger('click');
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith(cmd);
+    expect(wrapper.text()).toContain('Command copied.');
+    wrapper.unmount();
+  });
+
+  it('has no MCP command line until a repository is enabled', async () => {
+    vi.mocked(ipcClient.contextIndexStatus).mockResolvedValue({
+      workspaceId: 'g1',
+      repos: [row({})],
+      storageWarning: null,
+    });
+    const wrapper = mount(ContextIndexCard);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="mcp-command"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Enable and index a repository');
+    wrapper.unmount();
+  });
 });

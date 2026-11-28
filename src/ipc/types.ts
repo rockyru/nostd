@@ -1210,6 +1210,31 @@ export interface ReviewPublishResult {
   url: string;
 }
 
+/** SC-16: a PR, commit or CI run recorded from an approved task review. */
+export type TaskLinkKind = 'pull_request' | 'ci_run' | 'commit';
+
+export interface TaskLink {
+  id: string;
+  taskId: string;
+  taskKey: string;
+  taskTitle: string;
+  specId: string | null;
+  specKey: string | null;
+  kind: TaskLinkKind;
+  /** The URL, or the commit sha for `commit`. */
+  url: string;
+  repoId: string;
+  reviewRunId: string | null;
+  createdMs: number;
+}
+
+export interface CiRecordResult {
+  result: 'pass' | 'fail' | 'error';
+  commitSha: string;
+  runCount: number;
+  evidence: EvidenceRow[];
+}
+
 export interface ReviewCommitResult {
   sha: string;
   branch: string | null;

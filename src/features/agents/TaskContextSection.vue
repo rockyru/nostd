@@ -357,13 +357,17 @@ async function attach(): Promise<void> {
 .td-item-title {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .td-meta {
   color: var(--text-muted);
   font-size: 11px;
   overflow-wrap: anywhere;
+}
+
+.tasks-btn:focus-visible,
+.tasks-link:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
 }
 </style>
