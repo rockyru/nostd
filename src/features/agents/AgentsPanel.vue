@@ -59,6 +59,27 @@ function groupActivity(items: { session: AgentSessionSummary }[]): { running: nu
   return { running, awaiting };
 }
 
+/**
+ * Opens a new chat in a group's workspace or folder. The editor moves there
+ * first (running sessions elsewhere keep running), so the composer's
+ * "Run in" picker and worktree toggle apply to that location.
+ */
+async function startSessionInGroup(key: string): Promise<void> {
+  if (key.startsWith('ws:')) {
+    const groupId = key.slice(3);
+    if (workspace.activeGroupId !== groupId) await workspace.switchWorkspaceGroup(groupId);
+    if (workspace.activeGroupId !== groupId) return; // workspace failed to open
+  } else if (key.startsWith('dir:')) {
+    const folder = key.slice(4);
+    if (workspace.workspace?.canonicalPath !== folder) await workspace.openWorkspacePath(folder);
+    if (workspace.workspace?.canonicalPath !== folder) return; // folder failed to open
+  } else {
+    return;
+  }
+  agents.setNewSessionRepoId(null);
+  agents.startNewChat();
+}
+
 /** Position of a session in the overall list, for the "Claude #2" fallback title. */
 function sessionIndex(id: string): number {
   return agents.sessions.findIndex((s) => s.id === id);
@@ -158,6 +179,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
           class="session-group"
           data-testid="session-group"
         >
+          <div class="session-group-head-row">
           <button
             type="button"
             class="session-group-head"
@@ -182,7 +204,25 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
                 stroke-linejoin="round"
               />
             </svg>
-            <span class="group-kind" aria-hidden="true">{{ group.kind === 'workspace' ? '▦' : '▢' }}</span>
+            <svg class="group-kind" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path
+                v-if="group.kind === 'workspace'"
+                d="M2.5 5.5h11v7a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM4 3.5h8M5.5 1.75h5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <path
+                v-else
+                d="M1.75 4.25a1 1 0 0 1 1-1h3.2l1.5 1.5h5.8a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                stroke-linejoin="round"
+              />
+            </svg>
             <span class="group-label">{{ group.label }}</span>
             <span
               v-if="groupActivity(group.items).awaiting"
@@ -200,6 +240,27 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
             </span>
             <span class="group-count">{{ group.items.length }}</span>
           </button>
+          <button
+            v-if="group.kind !== 'other'"
+            type="button"
+            class="group-new-btn"
+            :title="`New agent session in ${group.label}`"
+            :aria-label="`New agent session in ${group.label}`"
+            data-testid="session-group-new"
+            @click="startSessionInGroup(group.key)"
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path
+                d="M8.5 2.5H4A1.5 1.5 0 0 0 2.5 4v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V7.5M6.5 9.5l.4-2L12.4 2a1 1 0 0 1 1.5 1.5L8.4 9z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+          </div>
         <template v-if="!isGroupCollapsed(group.key)">
         <div
           v-for="{ session: s, location } in group.items"
@@ -488,7 +549,34 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   gap: 4px;
 }
 
+.session-group-head-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.group-new-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.group-new-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
 .session-group-head {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -521,8 +609,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 
 .group-kind {
   flex: none;
-  color: var(--text-muted);
-  font-size: 10px;
+  color: var(--text-secondary);
 }
 
 .group-label {
