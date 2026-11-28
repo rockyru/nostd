@@ -429,7 +429,15 @@ fn review_facts(storage: &StorageService, task: &TaskDetail) -> Result<Vec<TreeF
         if rec.run.approval.is_some() || rec.run.pull.is_some() || rec.run.status != "done" {
             continue;
         }
-        let current = current_location_tree(storage, ws, &run.repo_id, rec.run.workdir.as_deref());
+        // The reviewed scope (staged / working tree) in the run's session
+        // worktree; the root only when no workdir was recorded.
+        let current = super::traceability::current_location_tree_scoped(
+            storage,
+            ws,
+            &run.repo_id,
+            rec.run.workdir.as_deref(),
+            rec.run.scope,
+        );
         out.push(TreeFact {
             id: rec.run.review_session_id.clone(),
             label: format!("Review of {} (round {})", run.repo_id, rec.run.round),

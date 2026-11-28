@@ -1110,6 +1110,26 @@ impl StorageService {
         input: &TaskRunStartInput,
         checkpoint_base: Option<&str>,
     ) -> Result<TaskDetail, AppError> {
+        self.start_task_run_inner(input, checkpoint_base, true)
+    }
+
+    /// [`Self::start_task_run`] for nostd's own callers (W8 orchestration,
+    /// SC-12): the revision is read in the same transaction as the start,
+    /// so concurrent starts of one task never conflict.
+    pub fn start_task_run_latest(
+        &self,
+        input: &TaskRunStartInput,
+        checkpoint_base: Option<&str>,
+    ) -> Result<TaskDetail, AppError> {
+        self.start_task_run_inner(input, checkpoint_base, false)
+    }
+
+    fn start_task_run_inner(
+        &self,
+        input: &TaskRunStartInput,
+        checkpoint_base: Option<&str>,
+        check: bool,
+    ) -> Result<TaskDetail, AppError> {
         let session_id = validate_session_id(input.session_id.as_deref())?;
         let profile_id = validate_opt_id("profile", input.profile_id.as_deref())?;
         let checkpoint_base = validate_checkpoint(checkpoint_base)?;
@@ -1118,7 +1138,9 @@ impl StorageService {
             let mut conn = self.lock_conn()?;
             let tx = conn.transaction().map_err(map_sqlite_err)?;
             let head = task_head(&tx, &input.workspace_id, &input.task_id)?;
-            check_revision(head.revision, input.expected_revision)?;
+            if check {
+                check_revision(head.revision, input.expected_revision)?;
+            }
             let scope_row: Option<Option<String>> = tx
                 .query_row(
                     "SELECT out_of_scope_reason FROM task_repos WHERE task_id = ?1 AND repo_id = ?2",
@@ -1187,7 +1209,7 @@ impl StorageService {
             )
             .map_err(map_sqlite_err)?;
             super::plans::on_run_started(&tx, &input.task_id, &run_id)?;
-            bump(&tx, &input.task_id, input.expected_revision)?;
+            bump(&tx, &input.task_id, head.revision)?;
             tx.commit().map_err(map_sqlite_err)?;
         }
         self.get_task(&input.workspace_id, &input.task_id)
@@ -1197,6 +1219,23 @@ impl StorageService {
     /// whose last active run ends leaves `running` (see [`after_last_run`]);
     /// a finished run never completes a task.
     pub fn finish_task_run(&self, input: &TaskRunFinishInput) -> Result<TaskDetail, AppError> {
+        self.finish_task_run_inner(input, true)
+    }
+
+    /// [`Self::finish_task_run`] reading the revision in its own
+    /// transaction (W8 orchestration, SC-12).
+    pub fn finish_task_run_latest(
+        &self,
+        input: &TaskRunFinishInput,
+    ) -> Result<TaskDetail, AppError> {
+        self.finish_task_run_inner(input, false)
+    }
+
+    fn finish_task_run_inner(
+        &self,
+        input: &TaskRunFinishInput,
+        check: bool,
+    ) -> Result<TaskDetail, AppError> {
         if !input.state.is_finish_state() {
             return Err(AppError::InvalidInput(
                 "A run can only be finished as completed, failed or canceled".into(),
@@ -1208,7 +1247,9 @@ impl StorageService {
             let mut conn = self.lock_conn()?;
             let tx = conn.transaction().map_err(map_sqlite_err)?;
             let head = task_head(&tx, &input.workspace_id, &input.task_id)?;
-            check_revision(head.revision, input.expected_revision)?;
+            if check {
+                check_revision(head.revision, input.expected_revision)?;
+            }
             let state: String = tx
                 .query_row(
                     "SELECT state FROM task_runs WHERE id = ?1 AND task_id = ?2",
@@ -1251,7 +1292,7 @@ impl StorageService {
                 let (to, reason) = after_last_run(input.state);
                 apply_transition(&tx, &input.task_id, head.state, to, reason, false)?;
             }
-            bump(&tx, &input.task_id, input.expected_revision)?;
+            bump(&tx, &input.task_id, head.revision)?;
             tx.commit().map_err(map_sqlite_err)?;
         }
         self.get_task(&input.workspace_id, &input.task_id)

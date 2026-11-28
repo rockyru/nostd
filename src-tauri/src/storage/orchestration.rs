@@ -76,6 +76,10 @@ pub struct Orchestration {
     #[serde(default)]
     pub task_id: Option<String>,
     pub repos: Vec<OrchestrationRepo>,
+    /// Set by `workspace_orchestration_update_repo` when the task-run sync
+    /// failed (the W8 status was still recorded). Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_error: Option<String>,
     pub created_ms: u64,
     pub updated_ms: u64,
 }
@@ -299,6 +303,7 @@ impl StorageService {
             released_layer: head.4,
             task_id: head.7,
             repos,
+            sync_error: None,
             created_ms: head.5 as u64,
             updated_ms: head.6 as u64,
         })

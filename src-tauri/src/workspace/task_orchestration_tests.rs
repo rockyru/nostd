@@ -62,7 +62,7 @@ fn start<'a>(f: &'a Fx) -> impl Fn(&TaskRunStartInput) -> Result<TaskDetail, App
     move |input| {
         let t = f.svc.get_task(&input.workspace_id, &input.task_id)?;
         crate::specs::workflow::require_gates(&f.svc, &t)?;
-        f.svc.start_task_run(input, Some("abc1234"))
+        f.svc.start_task_run_latest(input, Some("abc1234"))
     }
 }
 
@@ -362,4 +362,40 @@ fn upgrades_a_v20_database_with_an_orchestration() {
     let o = svc.get_orchestration("o1").unwrap();
     assert!(o.task_id.is_none());
     assert!(o.repos.is_empty());
+}
+
+#[test]
+fn two_repos_of_one_layer_start_concurrently_without_revision_conflicts() {
+    let f = fx();
+    let t = task(&f);
+    let o = orch(&f, &t);
+    let starter = start(&f);
+    std::thread::scope(|s| {
+        let a = s.spawn(|| {
+            sync_orchestration_run(
+                &f.svc,
+                &o,
+                &f.api,
+                OrchestrationRepoStatus::Running,
+                Some("sa"),
+                &starter,
+            )
+        });
+        let b = s.spawn(|| {
+            sync_orchestration_run(
+                &f.svc,
+                &o,
+                &f.web,
+                OrchestrationRepoStatus::Running,
+                Some("sb"),
+                &starter,
+            )
+        });
+        a.join().unwrap().unwrap();
+        b.join().unwrap().unwrap();
+    });
+    let d = f.svc.get_task(&f.ws, &t.summary.id).unwrap();
+    assert_eq!(d.runs.iter().filter(|r| r.state.is_active()).count(), 2);
+    let o = f.svc.get_orchestration(&o.id).unwrap();
+    assert!(o.repos.iter().all(|r| r.task_run_id.is_some()));
 }

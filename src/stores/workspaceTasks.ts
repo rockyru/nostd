@@ -171,18 +171,22 @@ export const useWorkspaceTasksStore = defineStore('workspaceTasks', () => {
         return;
       }
       agents.renameSession(summary.id, `${repo.name}: ${firstLine(o.task)}`);
-      try {
-        put(await updateOrchestrationRepo(o.id, repoId, 'running', summary.id));
-      } catch (err) {
-        // Rust refused the task run (gates, scope) and marked the row failed.
-        error.value = formatIpcError(err);
-        await load();
+      const updated = await updateOrchestrationRepo(o.id, repoId, 'running', summary.id);
+      put(updated);
+      if (updated.syncError) {
+        // Rust refused the task run (gates, scope): close the session it
+        // would have run in and mark the repository failed.
+        error.value = updated.syncError;
+        await agents.closeSession(summary.id);
+        put(await updateOrchestrationRepo(o.id, repoId, 'failed'));
         return;
       }
       const prompt = repoTaskPrompt(liveTasks.get(o.id) ?? o.task, repo, group.repos, group.name);
       void agents.sendPromptToSession(summary.id, prompt).then(async (ok) => {
         try {
-          put(await updateOrchestrationRepo(o.id, repoId, ok ? 'done' : 'failed'));
+          const done = await updateOrchestrationRepo(o.id, repoId, ok ? 'done' : 'failed');
+          if (done.syncError) error.value = done.syncError;
+          put(done);
           await advance(o.id);
         } catch (err) {
           error.value = formatIpcError(err);

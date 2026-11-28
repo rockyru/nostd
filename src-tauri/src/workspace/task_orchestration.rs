@@ -46,11 +46,12 @@ pub fn sync_orchestration_run(
         })?;
     match status {
         OrchestrationRepoStatus::Running if row.task_run_id.is_none() => {
-            let task = storage.get_task(&o.group_id, task_id)?;
+            // `start` checks scope and gates, then starts with the revision
+            // read in its own transaction (`start_task_run_latest`).
             let detail = start(&TaskRunStartInput {
                 workspace_id: o.group_id.clone(),
                 task_id: task_id.to_string(),
-                expected_revision: task.summary.revision,
+                expected_revision: 0,
                 repo_id: repo_id.to_string(),
                 session_id: session_id.map(str::to_string),
                 provider: Some(o.provider),
@@ -75,7 +76,7 @@ pub fn sync_orchestration_run(
                 .any(|r| r.id == run_id && r.state.is_active())
             {
                 let done = status == OrchestrationRepoStatus::Done;
-                storage.finish_task_run(&TaskRunFinishInput {
+                storage.finish_task_run_latest(&TaskRunFinishInput {
                     workspace_id: o.group_id.clone(),
                     task_id: task_id.to_string(),
                     run_id: run_id.to_string(),

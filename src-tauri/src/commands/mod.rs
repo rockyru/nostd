@@ -533,26 +533,18 @@ pub async fn workspace_orchestration_update_repo(
             &repo_id,
             status,
             session_id.as_deref(),
-            &|input| start_task_run_checked(state, input),
+            &|input| start_task_run_checked(state, input, false),
         );
-        if let Err(e) = synced {
-            // A refused run start (gates, scope) leaves the repository failed.
-            if status == OrchestrationRepoStatus::Running {
-                state.storage.update_orchestration_repo(
-                    &orchestration_id,
-                    &repo_id,
-                    OrchestrationRepoStatus::Failed,
-                    session_id.as_deref(),
-                )?;
-            }
-            return Err(e);
-        }
-        state.storage.update_orchestration_repo(
+        // The W8 status is always recorded; a task-run sync failure (gates,
+        // scope) is reported next to it for the caller to act on.
+        let mut out = state.storage.update_orchestration_repo(
             &orchestration_id,
             &repo_id,
             status,
             session_id.as_deref(),
-        )
+        )?;
+        out.sync_error = synced.err().map(|e| e.to_string());
+        Ok(out)
     })
     .await
 }
@@ -825,7 +817,10 @@ pub async fn task_run_start(
     app: AppHandle,
     input: TaskRunStartInput,
 ) -> Result<TaskDetail, AppError> {
-    on_blocking_thread(app, move |state| start_task_run_checked(state, &input)).await
+    on_blocking_thread(app, move |state| {
+        start_task_run_checked(state, &input, true)
+    })
+    .await
 }
 
 /// [`task_run_start`]'s checks and start (also used by task-linked W8
@@ -834,6 +829,7 @@ pub async fn task_run_start(
 fn start_task_run_checked(
     state: &AppState,
     input: &TaskRunStartInput,
+    check_revision: bool,
 ) -> Result<TaskDetail, AppError> {
     require_workspace(state, &input.workspace_id)?;
     let task = state
@@ -853,7 +849,11 @@ fn start_task_run_checked(
     let base = crate::git::git_status(&repo.canonical_root)
         .ok()
         .and_then(|s| s.head_sha);
-    state.storage.start_task_run(input, base.as_deref())
+    if check_revision {
+        state.storage.start_task_run(input, base.as_deref())
+    } else {
+        state.storage.start_task_run_latest(input, base.as_deref())
+    }
 }
 
 /// Marks one of a task's repositories out of scope (with a reason) or back
@@ -2756,6 +2756,66 @@ pub fn agent_extract_proposed_fixes(agent_output: String) -> ProposedFixPlan {
     parse_proposed_fixes(&agent_output)
 }
 
+/// The task link Rust decides for a review of `session_id` (SC-11): the
+/// session's newest task run, its task's linked spec approved for spec.md
+/// as read now, and the current plan.md hash. `None` otherwise. Never taken
+/// from the renderer.
+fn review_task_link(
+    storage: &StorageService,
+    session_id: &str,
+) -> Result<Option<ReviewTaskLink>, AppError> {
+    use crate::specs::stage_context::{plan_task_context, TaskStage};
+    let Some((ws, task_id, run_id)) = storage.task_run_for_session(session_id)? else {
+        return Ok(None);
+    };
+    let task = storage.get_task(&ws, &task_id)?;
+    let Some(spec_id) = task.spec_id.clone() else {
+        return Ok(None);
+    };
+    let plan = plan_task_context(
+        storage,
+        &task,
+        TaskStage::Review,
+        None,
+        crate::context::retrieve::ContextStrategy::Balanced,
+        None,
+    )?;
+    let (true, Some(spec_hash)) = (
+        plan.meta.spec_approved,
+        plan.meta.spec_revision_hash.clone(),
+    ) else {
+        return Ok(None);
+    };
+    let plan_hash = crate::specs::workflow::fresh_hashes(storage, &ws, &spec_id)?.1;
+    Ok(Some(ReviewTaskLink {
+        task_id,
+        task_run_id: run_id,
+        spec_id,
+        spec_revision_hash: spec_hash,
+        plan_revision_hash: plan_hash,
+        requirement_ids: plan.meta.requirement_ids,
+        package_id: None,
+    }))
+}
+
+/// The link for a stored / incoming run document: only committable
+/// reviews of a real session (not pull or integration reviews).
+fn review_doc_task_link(
+    storage: &StorageService,
+    run: &serde_json::Value,
+) -> Result<Option<ReviewTaskLink>, AppError> {
+    let s = |k: &str| run.get(k).and_then(|v| v.as_str());
+    let advisory = run.get("pull").is_some_and(|p| !p.is_null())
+        || run.get("integrationTaskId").is_some_and(|p| !p.is_null())
+        || s("scope") == Some("branch");
+    match s("sourceSessionId") {
+        Some(sid) if !advisory && !sid.is_empty() && sid.len() <= 200 => {
+            review_task_link(storage, sid)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Approved-spec input of a review whose session belongs to a task with an
 /// approved linked spec (SC-11). `None` (not linked, no spec, or the spec is
 /// not approved for spec.md as read now): the review is built as before.
@@ -2765,6 +2825,9 @@ fn review_task_context(
 ) -> Result<Option<(SpecReviewContext, ReviewTaskLink)>, AppError> {
     use crate::specs::stage_context::{plan_task_context, TaskStage};
     let state = app.state::<AppState>();
+    let Some(base_link) = review_task_link(&state.storage, session_id)? else {
+        return Ok(None);
+    };
     let Some((ws, task_id, run_id)) = state.storage.task_run_for_session(session_id)? else {
         return Ok(None);
     };
@@ -2859,6 +2922,7 @@ fn review_task_context(
             package_id,
         },
     )))
+    .map(|o| o.filter(|(_, l)| l.spec_revision_hash == base_link.spec_revision_hash))
 }
 
 /// The extended approval fingerprint of a task-linked review, read now:
@@ -3078,7 +3142,11 @@ pub async fn review_run_save(
     task_run_id: Option<String>,
 ) -> Result<ReviewRunRecord, AppError> {
     on_blocking_thread(app, move |state| {
-        state.storage.save_review_run(run, task_run_id.as_deref())
+        // Rust decides the task link (SC-11); the renderer's is ignored.
+        let link = review_doc_task_link(&state.storage, &run)?;
+        state
+            .storage
+            .save_review_run_linked(run, task_run_id.as_deref(), link)
     })
     .await
 }
@@ -3129,10 +3197,26 @@ pub async fn review_approval_record(
 ) -> Result<ReviewApprovalRow, AppError> {
     on_blocking_thread(app, move |state| {
         let rec = state.storage.get_review_run(&run_id)?;
-        let fp = match rec.and_then(|r| r.run.task_link.map(|l| (l, r.run.source_session_id))) {
-            Some((link, sid)) if decision == ApprovalDecision::Approved => {
-                let dir = PathBuf::from(state.agents.session_workdir(&sid)?);
-                Some(task_fingerprint(&state.storage, &link, &dir)?)
+        let fp = match rec {
+            Some(r) if decision == ApprovalDecision::Approved => {
+                // Recomputed from the session now; the stored link is the
+                // one Rust recorded on the first save.
+                let doc = serde_json::to_value(&r.run)
+                    .map_err(|e| AppError::StorageError(e.to_string()))?;
+                let fresh = review_doc_task_link(&state.storage, &doc)?;
+                match (r.run.task_link, fresh) {
+                    (Some(link), _) => {
+                        let dir = PathBuf::from(state.agents.session_workdir(&r.run.source_session_id)?);
+                        Some(task_fingerprint(&state.storage, &link, &dir)?)
+                    }
+                    (None, Some(_)) => {
+                        return Err(AppError::Conflict(
+                            "This session now belongs to a task with an approved spec. Review the change again."
+                                .into(),
+                        ))
+                    }
+                    (None, None) => None,
+                }
             }
             _ => None,
         };

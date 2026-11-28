@@ -994,13 +994,61 @@ pub struct ApprovalClaim<'a> {
 }
 
 impl StorageService {
-    /// Inserts or updates a run and re-derives its findings.
+    /// Inserts or updates a run and re-derives its findings. Any `taskLink`
+    /// in the document is ignored: only Rust decides it
+    /// ([`Self::save_review_run_linked`]).
     pub fn save_review_run(
         &self,
         run: serde_json::Value,
         task_run_id: Option<&str>,
     ) -> Result<ReviewRunRecord, AppError> {
+        self.save_review_run_linked(run, task_run_id, None)
+    }
+
+    /// Saves a run with the task link Rust computed for its session (SC-11).
+    /// Whatever `taskLink` the renderer sent is replaced: by the link stored
+    /// on the first save (it never changes afterwards), else by `link`.
+    /// A linked run is saved against the link's task run.
+    pub fn save_review_run_linked(
+        &self,
+        mut run: serde_json::Value,
+        task_run_id: Option<&str>,
+        link: Option<ReviewTaskLink>,
+    ) -> Result<ReviewRunRecord, AppError> {
         validate_task_run_id(task_run_id)?;
+        let id = run
+            .get("reviewSessionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let stored: Option<ReviewTaskLink> = {
+            let conn = self.lock_conn()?;
+            conn.query_row(
+                "SELECT run_json FROM review_runs WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?
+            .and_then(|j| serde_json::from_str::<ReviewRunDoc>(&j).ok())
+            .and_then(|d| d.task_link)
+        };
+        let link = stored.or(link);
+        if let Some(obj) = run.as_object_mut() {
+            match &link {
+                Some(l) => {
+                    obj.insert(
+                        "taskLink".into(),
+                        serde_json::to_value(l).map_err(|e| invalid(e.to_string()))?,
+                    );
+                }
+                None => {
+                    obj.remove("taskLink");
+                }
+            }
+        }
+        let linked_run = link.as_ref().map(|l| l.task_run_id.clone());
+        let task_run_id = linked_run.as_deref().or(task_run_id);
         let (doc, json) = parse_review_run(run)?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(map_sqlite_err)?;
@@ -2268,11 +2316,67 @@ mod tests {
         v
     }
 
+    fn link() -> ReviewTaskLink {
+        ReviewTaskLink {
+            task_id: "t1".into(),
+            task_run_id: "tr1".into(),
+            spec_id: "s1".into(),
+            spec_revision_hash: hash('a'),
+            plan_revision_hash: Some(hash('b')),
+            requirement_ids: vec!["REQ-001".into()],
+            package_id: None,
+        }
+    }
+
+    /// Seeds the task run the link names and saves with Rust's link.
+    fn save_linked(s: &StorageService, v: serde_json::Value) {
+        {
+            let conn = s.lock_conn().unwrap();
+            conn.execute_batch(
+                "INSERT OR IGNORE INTO workspace_groups (id, name, active_repo_id, last_opened_ms, created_ms)
+                     VALUES ('g1', 'W', NULL, 1, 1);
+                 INSERT OR IGNORE INTO tasks (id, workspace_id, seq, stable_key, title, description, state,
+                     workflow_mode, revision, created_ms, updated_ms)
+                     VALUES ('t1', 'g1', 1, 'TASK-0001', 'T', '', 'running', 'direct', 1, 1, 1);
+                 INSERT OR IGNORE INTO task_runs (id, task_id, repo_id, state, started_ms)
+                     VALUES ('tr1', 't1', 'r', 'running', 1);",
+            )
+            .unwrap();
+        }
+        s.save_review_run_linked(v, None, Some(link())).unwrap();
+    }
+
+    #[test]
+    fn rust_decides_the_task_link_not_the_renderer() {
+        let s = svc();
+        let t = tree();
+        // Renderer strips the link: the review is still task-bound.
+        let mut stripped = linked_run("r1", &t);
+        stripped.as_object_mut().unwrap().remove("taskLink");
+        save_linked(&s, stripped);
+        let rec = s.get_review_run("r1").unwrap().unwrap();
+        assert_eq!(rec.run.task_link, Some(link()));
+        assert_eq!(rec.task_run_id.as_deref(), Some("tr1"));
+        assert!(matches!(
+            s.record_review_approval("r1", &t, ApprovalDecision::Approved),
+            Err(AppError::Conflict(_))
+        ));
+        // A later save without (or with another) link keeps it.
+        s.save_review_run(linked_run("r1", &t), None).unwrap();
+        let mut plain = linked_run("r1", &t);
+        plain.as_object_mut().unwrap().remove("taskLink");
+        let rec = s.save_review_run(plain, None).unwrap();
+        assert_eq!(rec.run.task_link, Some(link()));
+        // Renderer invents a link for a plain review: ignored.
+        let rec = s.save_review_run(linked_run("r2", &t), None).unwrap();
+        assert!(rec.run.task_link.is_none());
+    }
+
     #[test]
     fn task_linked_approval_binds_spec_plan_and_target() {
         let s = svc();
         let t = tree();
-        s.save_review_run(linked_run("r1", &t), None).unwrap();
+        save_linked(&s, linked_run("r1", &t));
         // A task-linked review is never approved without its fingerprint,
         // nor for revisions other than the reviewed ones.
         assert!(matches!(
@@ -2316,12 +2420,15 @@ mod tests {
         assert_eq!(row.plan_revision_hash, Some(hash('b')));
         assert_eq!(row.target_branch.as_deref(), Some("refs/heads/x"));
         // The link of a saved review cannot change afterwards.
+        // A renderer-sent link change is ignored: the stored link stays.
         let mut moved = linked_run("r1", &t);
         moved["taskLink"]["specRevisionHash"] = json!(hash('c'));
-        assert!(matches!(
-            s.save_review_run(moved, None),
-            Err(AppError::Conflict(_))
-        ));
+        let rec = s.save_review_run(moved, None).unwrap();
+        assert_eq!(
+            rec.run.task_link.unwrap().spec_revision_hash,
+            hash('a'),
+            "the stored link never changes"
+        );
         // Plain reviews refuse a fingerprint (nothing to bind it to).
         s.save_review_run(
             {
@@ -2362,7 +2469,7 @@ mod tests {
         let t = git::review_tree_id(repo, ReviewDiffScope::WorkingTree).unwrap();
 
         let s = svc();
-        s.save_review_run(linked_run("r1", &t), None).unwrap();
+        save_linked(&s, linked_run("r1", &t));
         let approved = fp('a', 'b', "refs/heads/main");
         s.record_review_approval_bound("r1", &t, ApprovalDecision::Approved, Some(&approved))
             .unwrap();

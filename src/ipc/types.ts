@@ -240,6 +240,8 @@ export interface Orchestration {
   releasedLayer: number;
   /** The SC-02 task this orchestration runs (SC-12); null for a plain workspace task. */
   taskId?: string | null;
+  /** The W8 status was recorded but the task-run sync failed (SC-12). */
+  syncError?: string | null;
   repos: OrchestrationRepo[];
   createdMs: number;
   updatedMs: number;
