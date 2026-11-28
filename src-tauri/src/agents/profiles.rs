@@ -228,6 +228,95 @@ fn profile_env_in(
     Ok(env)
 }
 
+/// Claude Code's config directory for a profile: the profile's own directory,
+/// or `~/.claude` for the default account.
+fn claude_config_dir_in(
+    base_dir: &Path,
+    home: &Path,
+    profile_id: Option<&str>,
+) -> Result<PathBuf, AppError> {
+    match profile_env_in(base_dir, Provider::ClaudeTerminal, profile_id)?
+        .into_iter()
+        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+    {
+        Some((_, dir)) => Ok(PathBuf::from(dir)),
+        None => Ok(home.join(".claude")),
+    }
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies a saved Claude Code conversation (`projects/<dir>/<id>.jsonl` and its
+/// `<id>/` side folder) from one account's config directory to another's, so
+/// `--resume <id>` works there. The source copy is kept. Returns false when the
+/// source account has no saved conversation with that id.
+fn copy_claude_conversation_in(
+    base_dir: &Path,
+    home: &Path,
+    from_profile: Option<&str>,
+    to_profile: Option<&str>,
+    claude_session_id: &str,
+) -> Result<bool, AppError> {
+    let id = Uuid::parse_str(claude_session_id)
+        .map_err(|_| AppError::AgentError("Invalid Claude session id".into()))?
+        .hyphenated()
+        .to_string();
+    let from = claude_config_dir_in(base_dir, home, from_profile)?.join("projects");
+    let to = claude_config_dir_in(base_dir, home, to_profile)?.join("projects");
+    if from == to {
+        return Ok(true);
+    }
+    let Ok(project_dirs) = fs::read_dir(&from) else {
+        return Ok(false);
+    };
+    let io_err = |e: std::io::Error| {
+        AppError::AgentError(format!("Failed to copy the chat to the other account: {e}"))
+    };
+    for project in project_dirs.flatten() {
+        if !project.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let transcript = project.path().join(format!("{id}.jsonl"));
+        if !transcript.is_file() {
+            continue;
+        }
+        let target_dir = to.join(project.file_name());
+        fs::create_dir_all(&target_dir).map_err(io_err)?;
+        fs::copy(&transcript, target_dir.join(format!("{id}.jsonl"))).map_err(io_err)?;
+        let side = project.path().join(&id);
+        if side.is_dir() {
+            copy_dir_recursive(&side, &target_dir.join(&id)).map_err(io_err)?;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn copy_claude_conversation(
+    from_profile: Option<&str>,
+    to_profile: Option<&str>,
+    claude_session_id: &str,
+) -> Result<bool, AppError> {
+    let base = profiles_base_dir()?;
+    let home = crate::platform::user_home_dir().ok_or_else(|| {
+        AppError::AgentError("Home directory environment variable is not set".into())
+    })?;
+    copy_claude_conversation_in(&base, &home, from_profile, to_profile, claude_session_id)
+}
+
 pub fn list_profiles(provider: Provider) -> Result<Vec<AgentAccountProfile>, AppError> {
     let base = profiles_base_dir()?;
     list_profiles_in(&base, provider)
@@ -287,5 +376,60 @@ mod tests {
         delete_profile_in(dir.path(), Provider::ClaudeTerminal, &created.id).expect("delete");
         let after = list_profiles_in(dir.path(), Provider::ClaudeTerminal).expect("list after");
         assert_eq!(after.len(), 1);
+    }
+
+    #[test]
+    fn copies_a_claude_conversation_between_accounts() {
+        let base = tempdir().expect("base");
+        let home = tempdir().expect("home");
+        let work = create_profile_in(base.path(), Provider::ClaudeTerminal, "Work").expect("work");
+        let id = "50fc8cff-3337-4cfc-ac1a-4a1e9fd65e6c";
+
+        // Saved under the default account (~/.claude).
+        let project = home.path().join(".claude/projects/-Users-me-repo");
+        fs::create_dir_all(project.join(id).join("subagents")).unwrap();
+        fs::write(project.join(format!("{id}.jsonl")), "{\"type\":\"user\"}\n").unwrap();
+        fs::write(project.join(id).join("subagents/a.jsonl"), "x").unwrap();
+
+        let copied =
+            copy_claude_conversation_in(base.path(), home.path(), None, Some(&work.id), id)
+                .expect("copy");
+        assert!(copied);
+        let dest = Path::new(work.config_dir.as_deref().unwrap()).join("projects/-Users-me-repo");
+        assert_eq!(
+            fs::read_to_string(dest.join(format!("{id}.jsonl"))).unwrap(),
+            "{\"type\":\"user\"}\n"
+        );
+        assert!(dest.join(id).join("subagents/a.jsonl").is_file());
+        assert!(
+            project.join(format!("{id}.jsonl")).is_file(),
+            "source is kept"
+        );
+
+        // And back again.
+        let back = copy_claude_conversation_in(base.path(), home.path(), Some(&work.id), None, id)
+            .expect("copy back");
+        assert!(back);
+
+        // Unknown conversation: nothing to copy.
+        let missing = copy_claude_conversation_in(
+            base.path(),
+            home.path(),
+            Some(&work.id),
+            None,
+            "0f8fad5b-d9cb-469f-a165-70867728950e",
+        )
+        .expect("missing");
+        assert!(!missing);
+
+        // Only UUIDs reach the filesystem.
+        assert!(copy_claude_conversation_in(
+            base.path(),
+            home.path(),
+            None,
+            Some(&work.id),
+            "../x"
+        )
+        .is_err());
     }
 }

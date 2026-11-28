@@ -154,10 +154,26 @@ const currentProviderProfiles = computed(() => {
   );
 });
 
+/** The open chat the account picker acts on (a chat of the picked provider). */
+const accountChatId = computed(() => {
+  const provider = props.activeChatProvider?.provider;
+  const sid = agents.activeSessionId;
+  if (!provider || !sid) return null;
+  return agents.sessions.some((s) => s.id === sid && s.provider === provider) ? sid : null;
+});
+
 const currentProfileId = computed(() => {
   const provider = props.activeChatProvider?.provider;
-  return provider ? agents.getActiveProfileId(provider) : 'default';
+  if (!provider) return 'default';
+  return accountChatId.value
+    ? agents.sessionProfileId(accountChatId.value)
+    : agents.getActiveProfileId(provider);
 });
+
+/** Moving an open chat between accounts is supported for Claude Code only. */
+const canMoveChat = computed(
+  () => accountChatId.value !== null && props.activeChatProvider?.provider === 'claude-terminal',
+);
 
 const currentProfileLabel = computed(() => {
   const found = currentProviderProfiles.value.find((p) => p.id === currentProfileId.value);
@@ -307,8 +323,12 @@ function toggleAccountMenu(): void {
 async function chooseAccountProfile(profileId: string): Promise<void> {
   const provider = props.activeChatProvider?.provider;
   if (!provider) return;
-  await agents.selectProfile(provider, profileId);
   accountMenuOpen.value = false;
+  if (canMoveChat.value && accountChatId.value) {
+    await agents.continueOnProfile(accountChatId.value, profileId);
+  } else {
+    await agents.selectProfile(provider, profileId);
+  }
 }
 
 async function onAddAccount(): Promise<void> {
@@ -747,6 +767,15 @@ defineExpose({ setDraftAndFocus });
               <div class="account-menu-head">
                 {{ activeChatProvider.displayName }} Accounts
               </div>
+              <p class="account-menu-hint">
+                {{
+                  canMoveChat
+                    ? 'Pick an account to continue this chat on it, history included. New chats use it too.'
+                    : accountChatId
+                      ? 'Applies to new chats. This chat keeps its account.'
+                      : 'New chats use the account you pick.'
+                }}
+              </p>
               <div class="ai-picker-list">
                 <div
                   v-for="prof in currentProviderProfiles"
@@ -760,7 +789,9 @@ defineExpose({ setDraftAndFocus });
                     @click="chooseAccountProfile(prof.id)"
                   >
                     <span>{{ prof.label }}</span>
-                    <span v-if="currentProfileId === prof.id" class="ai-picker-group">Active</span>
+                    <span v-if="currentProfileId === prof.id" class="ai-picker-group">{{
+                      accountChatId ? 'This chat' : 'Active'
+                    }}</span>
                   </button>
                   <button
                     v-if="!prof.isDefault"
@@ -1471,6 +1502,14 @@ defineExpose({ setDraftAndFocus });
 
 .account-picker-menu {
   width: min(290px, 88vw);
+}
+
+.account-menu-hint {
+  margin: 0;
+  padding: 0 10px 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted, #888);
 }
 
 .account-menu-head {

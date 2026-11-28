@@ -1795,6 +1795,35 @@ pub fn agent_close_session(state: State<'_, AppState>, session_id: String) -> Re
     state.agents.close_session(&session_id)
 }
 
+/// Continues an open Claude Code chat on another account profile.
+#[tauri::command]
+pub async fn agent_continue_on_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    from_profile_id: Option<String>,
+    to_profile_id: Option<String>,
+) -> Result<AgentSessionSummary, AppError> {
+    let agents = Arc::clone(&state.agents);
+    let app_perm = app.clone();
+    let app_state = app;
+    tauri::async_runtime::spawn_blocking(move || {
+        agents.continue_on_profile(
+            &session_id,
+            from_profile_id.as_deref(),
+            to_profile_id.as_deref(),
+            move |item| {
+                let _ = app_perm.emit("agent:permission-request", item);
+            },
+            move |summary| {
+                let _ = app_state.emit("agent:state-changed", summary);
+            },
+        )
+    })
+    .await
+    .map_err(|e| AppError::AgentError(format!("Account switch task failed: {e}")))?
+}
+
 /// A saved conversation reopened as a live session, plus the frontend's own
 /// saved prompt list (opaque JSON) so the chat timeline can be rebuilt.
 #[derive(Debug, Clone, Serialize)]
