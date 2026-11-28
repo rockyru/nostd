@@ -668,3 +668,19 @@ fn evaluation_fixture_recall_and_mrr() {
     assert!(mrr >= 0.4, "MRR {mrr}");
     svc.shutdown();
 }
+
+#[test]
+fn git_fallback_listing_skips_hidden_paths_like_ripgrep() {
+    let (_t, root) = canon_tmp();
+    run_git(&root, &["init", "-q"]);
+    write(&root, ".gitignore", "build/\n");
+    write(&root, "src/a.ts", "export const a = 1;\n");
+    write(&root, ".cache/x.ts", "export const x = 1;\n");
+    write(&root, ".github/workflows/ci.yml", "on: push\n");
+    write(&root, "build/out.ts", "export const o = 1;\n");
+    let (files, _) = enumerate_with(&root, &AtomicBool::new(false), Lister::GitFallback).unwrap();
+    assert_eq!(files, vec!["src/a.ts".to_string()]);
+    // The pinned raw Git listing still exposes hidden files (deny-list tests rely on it).
+    let (raw, _) = enumerate_with(&root, &AtomicBool::new(false), Lister::Git).unwrap();
+    assert!(raw.iter().any(|p| p == ".cache/x.ts"));
+}

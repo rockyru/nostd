@@ -97,6 +97,9 @@ pub fn enumerate_files(root: &Path, cancel: &AtomicBool) -> Result<(Vec<String>,
 pub enum Lister {
     Auto,
     Git,
+    /// The Git listing as used by `Auto` when ripgrep is missing (hidden
+    /// paths filtered); lets tests cover that fallback on machines with rg.
+    GitFallback,
     Walk,
 }
 
@@ -158,13 +161,27 @@ pub fn enumerate_with(
         cancel,
         false,
     ) {
-        return Ok(r);
+        let (mut files, capped) = r;
+        // `git ls-files` lists hidden paths that ripgrep skips; when it is the
+        // automatic fallback (no ripgrep), keep the same "no hidden paths"
+        // semantics. A pinned `Lister::Git` stays raw so tests can feed hidden
+        // files to the deny list.
+        if lister != Lister::Git {
+            files.retain(|p| !has_hidden_component(p));
+        }
+        return Ok((files, capped));
     }
     let mut out = Vec::new();
     let mut capped = false;
     walk(root, root, &mut out, &mut capped, cancel);
     out.sort();
     Ok((out, capped))
+}
+
+/// True when any path component is hidden (starts with `.`), as ripgrep's
+/// default listing treats it.
+fn has_hidden_component(rel: &str) -> bool {
+    rel.split('/').any(|p| p.starts_with('.'))
 }
 
 /// Runs a NUL-separated file lister. `rg` exits 1 when nothing matched.
@@ -543,7 +560,7 @@ pub fn update_paths(
                 // A new path has not been through the ignore-aware listing:
                 // hidden paths are skipped as that listing does; the rest are
                 // checked against the ignore rules below.
-                if rel.split('/').any(|p| p.starts_with('.')) {
+                if has_hidden_component(rel) {
                     stats.files_skipped += 1;
                 } else {
                     new_paths.push(rel.clone());
