@@ -151,6 +151,9 @@ struct ManagedSessionInner {
     agent_version: Option<String>,
     last_error: Option<String>,
     pending_permissions: Vec<PendingApprovalEntry>,
+    /// A `send_prompt` call is running (as opposed to a turn the agent
+    /// started by itself, e.g. a Claude background agent reporting back).
+    prompt_in_flight: bool,
 }
 
 pub struct ManagedAcpSession {
@@ -571,6 +574,7 @@ impl AgentManager {
                 agent_version: None,
                 last_error: None,
                 pending_permissions: Vec::new(),
+                prompt_in_flight: false,
             }),
         });
         let summary = session.summary();
@@ -618,7 +622,7 @@ impl AgentManager {
             billing_mode: BillingMode::Subscription,
             workdir: cwd.to_string_lossy().to_string(),
             inner: Mutex::new(ManagedSessionInner {
-                backend: Some(SessionBackend::ClaudeCli(client)),
+                backend: Some(SessionBackend::ClaudeCli(Arc::clone(&client))),
                 approval_mode: ApprovalMode::Ask,
                 always_allowed_tools: HashSet::new(),
                 state: SessionState::Ready,
@@ -628,8 +632,40 @@ impl AgentManager {
                 agent_version: None,
                 last_error: None,
                 pending_permissions: Vec::new(),
+                prompt_in_flight: false,
             }),
         });
+        // Turns Claude starts by itself (a background agent reporting back)
+        // show the chat as working, then ready again.
+        let on_state = Arc::new(on_state);
+        let weak = Arc::downgrade(&session);
+        let notify = Arc::clone(&on_state);
+        client.set_turn_listener(Arc::new(move |started| {
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            let summary = {
+                let Ok(mut inner) = session.inner.lock() else {
+                    return;
+                };
+                if inner.prompt_in_flight {
+                    return;
+                }
+                let next = if started {
+                    matches!(inner.state, SessionState::Ready | SessionState::Failed)
+                        .then_some(SessionState::Running)
+                } else {
+                    matches!(inner.state, SessionState::Running | SessionState::Canceling)
+                        .then_some(SessionState::Ready)
+                };
+                let Some(next) = next else {
+                    return;
+                };
+                inner.state = next;
+                session.summary_locked(&inner)
+            };
+            notify(summary);
+        }));
         let summary = session.summary();
         if let Ok(mut map) = self.sessions.lock() {
             map.insert(session_id, session);
@@ -725,6 +761,7 @@ impl AgentManager {
                 agent_version: None,
                 last_error: None,
                 pending_permissions: Vec::new(),
+                prompt_in_flight: false,
             }),
         });
 
@@ -896,6 +933,7 @@ impl AgentManager {
                 agent_version: None,
                 last_error: None,
                 pending_permissions: Vec::new(),
+                prompt_in_flight: false,
             }),
         });
         let on_state = Arc::new(on_state);
@@ -1066,6 +1104,7 @@ impl AgentManager {
             };
             inner.state = SessionState::Running;
             inner.last_error = None;
+            inner.prompt_in_flight = true;
             (backend, remote_id, inner.approval_mode)
         };
 
@@ -1113,6 +1152,7 @@ impl AgentManager {
             .lock()
             .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
 
+        inner.prompt_in_flight = false;
         let prompt_res = if inner.state == SessionState::Canceling {
             // Stopped by the user: whatever the backend reported, the turn ended.
             backend.push_local_event(

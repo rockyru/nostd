@@ -3,9 +3,9 @@ use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,9 +23,15 @@ use crate::error::AppError;
 
 const DEFAULT_STDERR_CAP_BYTES: usize = 64 * 1024;
 
-/// Client that supervises per-turn invocations of the unmodified `claude` binary
-/// using `-p --output-format stream-json --verbose --include-partial-messages`
-/// and normalizes emitted events into `AgentEvent` (`session/update`) records.
+/// Client for one Claude Code chat. It keeps a single long-running
+/// `claude -p --input-format stream-json --output-format stream-json` process
+/// for the whole chat (like the Claude desktop app), writes each message to its
+/// stdin, and normalizes the emitted events into `AgentEvent`
+/// (`session/update`) records.
+///
+/// A turn ends with Claude's `result` line, but the process stays alive, so
+/// background agents and shells Claude started keep running and may report
+/// back later in a turn Claude starts on its own ("unsolicited" below).
 pub struct ClaudeCliClient {
     program: PathBuf,
     cwd: PathBuf,
@@ -35,15 +41,97 @@ pub struct ClaudeCliClient {
     events: Arc<Mutex<Vec<AgentEvent>>>,
     next_seq: Arc<AtomicU64>,
     stderr_buffer: Arc<Mutex<BoundedStderrBuffer>>,
-    active_child: Arc<Mutex<Option<ActiveProcess>>>,
+    live: Mutex<Option<LiveProcess>>,
+    shared: Arc<Shared>,
+    /// Serializes `prompt` calls; the process handles one message at a time.
+    turn_gate: Mutex<()>,
     closed: Arc<AtomicBool>,
     cancel_requested: AtomicBool,
 }
 
-struct ActiveProcess {
+/// Called with `true` when Claude starts a turn by itself and `false` when
+/// that turn ends.
+pub type TurnListener = Arc<dyn Fn(bool) + Send + Sync>;
+
+struct LiveProcess {
     child: Child,
     pid: u32,
+    stdin: ChildStdin,
+    /// Settings currently applied to the process.
+    model: Option<String>,
+    effort: Option<String>,
+    perm: &'static str,
+    next_request: u64,
 }
+
+/// State shared between the client and the process's reader threads.
+struct Shared {
+    state: Mutex<TurnState>,
+    changed: Condvar,
+    listener: Mutex<Option<TurnListener>>,
+}
+
+struct TurnState {
+    /// Generation of the current process; stale reader threads ignore lines.
+    generation: u64,
+    /// A turn is in progress (between its first output and its `result`).
+    turn_active: bool,
+    /// The turn in progress was started by Claude, not by `prompt`.
+    turn_unsolicited: bool,
+    /// A `prompt` call wrote a message and waits for its `result`.
+    awaiting: bool,
+    results: u64,
+    last_result: Option<Value>,
+    /// Message of the last `is_error` result.
+    last_error: Option<String>,
+    conflict: Option<SessionIdConflict>,
+    exited: bool,
+    /// The stderr reader reached the end, so all of stderr was seen.
+    stderr_closed: bool,
+    saw_output: bool,
+    last_activity: Instant,
+    min_coalesce_seq: u64,
+    prompt_is_compact: bool,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(TurnState {
+                generation: 0,
+                turn_active: false,
+                turn_unsolicited: false,
+                awaiting: false,
+                results: 0,
+                last_result: None,
+                last_error: None,
+                conflict: None,
+                exited: true,
+                stderr_closed: true,
+                saw_output: false,
+                last_activity: Instant::now(),
+                min_coalesce_seq: 0,
+                prompt_is_compact: false,
+            }),
+            changed: Condvar::new(),
+            listener: Mutex::new(None),
+        }
+    }
+
+    fn notify(&self, unsolicited_started: Option<bool>) {
+        self.changed.notify_all();
+        if let Some(started) = unsolicited_started {
+            let listener = self.listener.lock().ok().and_then(|g| g.clone());
+            if let Some(cb) = listener {
+                cb(started);
+            }
+        }
+    }
+}
+
+/// How long Stop waits for Claude to acknowledge an interrupt before the
+/// process is ended instead.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(3);
 
 impl ClaudeCliClient {
     pub fn new(program: &Path, cwd: &Path) -> Result<Self, AppError> {
@@ -72,15 +160,17 @@ impl ClaudeCliClient {
             stderr_buffer: Arc::new(Mutex::new(BoundedStderrBuffer::new(
                 DEFAULT_STDERR_CAP_BYTES,
             ))),
-            active_child: Arc::new(Mutex::new(None)),
+            live: Mutex::new(None),
+            shared: Arc::new(Shared::new()),
+            turn_gate: Mutex::new(()),
             closed: Arc::new(AtomicBool::new(false)),
             cancel_requested: AtomicBool::new(false),
         })
     }
 
-    /// Rebuilds a client for a conversation from a previous app run: the next
-    /// turn runs with `--resume <claude_session_id>` so Claude continues with its
-    /// real context, and `prior_events` keep the transcript / usage visible.
+    /// Rebuilds a client for a conversation from a previous app run: the
+    /// process starts with `--resume <claude_session_id>` so Claude continues
+    /// with its real context, and `prior_events` keep the transcript visible.
     pub fn new_resumed(
         program: &Path,
         cwd: &Path,
@@ -99,6 +189,13 @@ impl ClaudeCliClient {
         client.next_seq = Arc::new(AtomicU64::new(next));
         client.events = Arc::new(Mutex::new(prior_events));
         Ok(client)
+    }
+
+    /// Registers the callback for turns Claude starts by itself.
+    pub fn set_turn_listener(&self, listener: TurnListener) {
+        if let Ok(mut guard) = self.shared.listener.lock() {
+            *guard = Some(listener);
+        }
     }
 
     pub fn claude_session_id(&self) -> &str {
@@ -120,6 +217,11 @@ impl ClaudeCliClient {
             .lock()
             .map(|g| (g.joined(), g.dropped_lines(), g.total_bytes_seen()))
             .unwrap_or_default()
+    }
+
+    /// True while the process is alive (between turns too).
+    pub fn is_process_alive(&self) -> bool {
+        self.shared.state.lock().map(|s| !s.exited).unwrap_or(false)
     }
 
     pub fn prompt(
@@ -150,6 +252,10 @@ impl ClaudeCliClient {
         approval_mode: ApprovalMode,
         timeout: Duration,
     ) -> Result<Value, AppError> {
+        let _gate = self
+            .turn_gate
+            .lock()
+            .map_err(|_| AppError::AgentError("Claude turn lock poisoned".into()))?;
         let was_resume = self.has_started_turn();
         let (result, conflict) = self.run_turn(
             text,
@@ -185,6 +291,13 @@ impl ClaudeCliClient {
         }
     }
 
+    fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, TurnState>, AppError> {
+        self.shared
+            .state
+            .lock()
+            .map_err(|_| AppError::AgentError("Claude state lock poisoned".into()))
+    }
+
     fn run_turn(
         &self,
         text: &str,
@@ -194,7 +307,6 @@ impl ClaudeCliClient {
         approval_mode: ApprovalMode,
         timeout: Duration,
     ) -> (Result<Value, AppError>, Option<SessionIdConflict>) {
-        let conflict = Arc::new(Mutex::new(None::<SessionIdConflict>));
         let result = self.run_turn_inner(
             text,
             attachments,
@@ -202,13 +314,11 @@ impl ClaudeCliClient {
             workflow_opts,
             approval_mode,
             timeout,
-            &conflict,
         );
-        let seen = conflict.lock().ok().and_then(|g| *g);
-        (result, seen)
+        let conflict = self.shared.state.lock().ok().and_then(|s| s.conflict);
+        (result, conflict)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run_turn_inner(
         &self,
         text: &str,
@@ -217,77 +327,202 @@ impl ClaudeCliClient {
         workflow_opts: &ClaudeTurnWorkflowOptions,
         approval_mode: ApprovalMode,
         timeout: Duration,
-        conflict: &Arc<Mutex<Option<SessionIdConflict>>>,
     ) -> Result<Value, AppError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(AppError::AgentError("Claude session is closed".into()));
         }
-
-        let is_resume = {
-            let guard = self
-                .has_started_turn
-                .lock()
-                .map_err(|_| AppError::AgentError("Claude turn lock poisoned".into()))?;
-            *guard
-        };
-
         self.cancel_requested.store(false, Ordering::SeqCst);
-        let perm_flag = match approval_mode {
+        let perm = match approval_mode {
             ApprovalMode::Ask => "acceptEdits",
             ApprovalMode::Auto => "bypassPermissions",
         };
+        let model = normalized(model);
+        let effort = normalized(workflow_opts.effort.as_deref());
 
-        // Binary attachments cannot travel as a CLI argument; send the turn as a
-        // single stream-json user message on stdin with native image/document
-        // content blocks.
-        let stdin_message = if attachments.is_empty() {
-            None
-        } else {
-            let mut content: Vec<Value> = attachments
-                .iter()
-                .map(|att| {
-                    json!({
-                        "type": if att.is_image() { "image" } else { "document" },
-                        "source": {
-                            "type": "base64",
-                            "media_type": att.mime_type,
-                            "data": att.data,
-                        }
-                    })
-                })
-                .collect();
-            content.push(json!({ "type": "text", "text": text }));
-            Some(
-                json!({
-                    "type": "user",
-                    "message": { "role": "user", "content": content }
-                })
-                .to_string(),
-            )
+        self.ensure_process(perm, model.as_deref(), effort.as_deref(), workflow_opts)?;
+
+        // A turn Claude started by itself (a background agent reporting back)
+        // finishes first; the message then goes in as its own turn.
+        {
+            let mut st = self.lock_state()?;
+            while st.turn_active && !st.exited {
+                if self.cancel_requested.swap(false, Ordering::SeqCst)
+                    || self.closed.load(Ordering::SeqCst)
+                {
+                    return Ok(json!({ "stopReason": "cancelled" }));
+                }
+                if st.last_activity.elapsed() >= timeout {
+                    // Nothing heard for a long time: don't wait on it forever.
+                    st.turn_active = false;
+                    st.turn_unsolicited = false;
+                    break;
+                }
+                st = self
+                    .shared
+                    .changed
+                    .wait_timeout(st, Duration::from_millis(100))
+                    .map_err(|_| AppError::AgentError("Claude state lock poisoned".into()))?
+                    .0;
+            }
+        }
+        // The process may have exited while the other turn ran.
+        self.ensure_process(perm, model.as_deref(), effort.as_deref(), workflow_opts)?;
+        self.apply_settings(perm, model.as_deref(), effort.as_deref())?;
+
+        let start_results = {
+            let mut st = self.lock_state()?;
+            st.awaiting = true;
+            st.last_error = None;
+            st.last_result = None;
+            st.last_activity = Instant::now();
+            st.min_coalesce_seq = self.next_seq.load(Ordering::SeqCst);
+            st.prompt_is_compact = is_compact_command(text);
+            st.results
         };
+        let message = user_message(text, attachments);
+        if let Err(err) = self.write_line(&message) {
+            if let Ok(mut st) = self.shared.state.lock() {
+                st.awaiting = false;
+            }
+            return Err(err);
+        }
+
+        let outcome = self.wait_for_result(start_results, timeout);
+        if let Ok(mut st) = self.shared.state.lock() {
+            st.awaiting = false;
+        }
+        outcome
+    }
+
+    fn wait_for_result(&self, start_results: u64, timeout: Duration) -> Result<Value, AppError> {
+        let mut interrupt_sent_at: Option<Instant> = None;
+        let mut st = self.lock_state()?;
+        loop {
+            if st.results > start_results {
+                let result = st.last_result.clone();
+                let error = st.last_error.clone();
+                drop(st);
+                // Claude saved the conversation once it answered, even with an
+                // error result (usage limits, model credits), so the next start
+                // must `--resume` it.
+                self.set_started_turn(true);
+                if self.cancel_requested.swap(false, Ordering::SeqCst) {
+                    return Ok(json!({ "stopReason": "cancelled" }));
+                }
+                if let Some(msg) = error {
+                    return Err(AppError::AgentError(msg));
+                }
+                return Ok(result.unwrap_or_else(|| json!({ "status": "completed" })));
+            }
+            if st.exited {
+                // Let the stderr reader finish so a session-id conflict it
+                // reports is seen before deciding whether to retry.
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !st.stderr_closed && Instant::now() < deadline {
+                    st = self
+                        .shared
+                        .changed
+                        .wait_timeout(st, Duration::from_millis(20))
+                        .map_err(|_| AppError::AgentError("Claude state lock poisoned".into()))?
+                        .0;
+                }
+                let saw_output = st.saw_output;
+                drop(st);
+                let status = self.reap_process();
+                if self.cancel_requested.swap(false, Ordering::SeqCst) {
+                    if saw_output {
+                        self.set_started_turn(true);
+                    }
+                    return Ok(json!({ "stopReason": "cancelled" }));
+                }
+                if self.closed.load(Ordering::SeqCst) {
+                    return Err(AppError::AgentError("Claude session was closed".into()));
+                }
+                let (stderr_preview, _, _) = self.stderr_snapshot();
+                let detail = if !stderr_preview.trim().is_empty() {
+                    stderr_preview
+                } else if let Some(status) = status {
+                    format!("Claude CLI exited with status {status}")
+                } else {
+                    "Claude CLI exited before replying".to_string()
+                };
+                return Err(AppError::AgentError(detail));
+            }
+            if self.closed.load(Ordering::SeqCst) {
+                drop(st);
+                self.terminate_process();
+                return Err(AppError::AgentError("Claude session was closed".into()));
+            }
+            if self.cancel_requested.load(Ordering::SeqCst) {
+                match interrupt_sent_at {
+                    None => {
+                        drop(st);
+                        let _ = self.send_control(json!({ "subtype": "interrupt" }));
+                        interrupt_sent_at = Some(Instant::now());
+                        st = self.lock_state()?;
+                        continue;
+                    }
+                    Some(at) if at.elapsed() >= INTERRUPT_GRACE => {
+                        // Claude didn't stop the turn: end the process. The
+                        // next message starts a new one with `--resume`.
+                        drop(st);
+                        self.terminate_process();
+                        st = self.lock_state()?;
+                        continue;
+                    }
+                    Some(_) => {}
+                }
+            } else if st.last_activity.elapsed() >= timeout {
+                drop(st);
+                self.terminate_process();
+                return Err(AppError::Timeout(format!(
+                    "Claude CLI prompt timed out after {} ms of inactivity",
+                    timeout.as_millis()
+                )));
+            }
+            st = self
+                .shared
+                .changed
+                .wait_timeout(st, Duration::from_millis(50))
+                .map_err(|_| AppError::AgentError("Claude state lock poisoned".into()))?
+                .0;
+        }
+    }
+
+    /// Starts the process if none is running.
+    fn ensure_process(
+        &self,
+        perm: &'static str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        workflow_opts: &ClaudeTurnWorkflowOptions,
+    ) -> Result<(), AppError> {
+        let mut live = self
+            .live
+            .lock()
+            .map_err(|_| AppError::AgentError("Claude process lock poisoned".into()))?;
+        if live.is_some() && self.is_process_alive() {
+            return Ok(());
+        }
+        if let Some(old) = live.take() {
+            reap(old);
+        }
 
         let args = build_claude_cli_args(
-            text,
-            stdin_message.is_some(),
-            perm_flag,
+            perm,
             model,
+            effort,
             workflow_opts,
-            is_resume,
+            self.has_started_turn(),
             &self.claude_session_id,
         );
-
         let mut cmd = Command::new(&self.program);
         cmd.args(&args)
             .current_dir(&self.cwd)
-            .stdin(if stdin_message.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear();
-
         for var in ["PATH", "HOME", "TERM", "LANG", "TMPDIR", "USER"] {
             if let Ok(val) = std::env::var(var) {
                 cmd.env(var, val);
@@ -296,7 +531,6 @@ impl ClaudeCliClient {
         for (k, v) in &self.extra_env {
             cmd.env(k, v);
         }
-
         #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
@@ -304,7 +538,6 @@ impl ClaudeCliClient {
                 Ok(())
             });
         }
-
         let mut child = cmd.spawn().map_err(|e| {
             AppError::AgentError(format!(
                 "Failed to spawn Claude CLI {}: {e}",
@@ -312,18 +545,10 @@ impl ClaudeCliClient {
             ))
         })?;
         let pid = child.id();
-        if let Some(message) = stdin_message {
-            let mut stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| AppError::AgentError("Claude CLI stdin missing".into()))?;
-            // Write off-thread so a large payload can't deadlock against an
-            // undrained stdout pipe; dropping stdin signals end of input.
-            thread::spawn(move || {
-                let _ = stdin.write_all(message.as_bytes());
-                let _ = stdin.write_all(b"\n");
-            });
-        }
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| AppError::AgentError("Claude CLI stdin missing".into()))?;
         let stdout = child
             .stdout
             .take()
@@ -333,279 +558,231 @@ impl ClaudeCliClient {
             .take()
             .ok_or_else(|| AppError::AgentError("Claude CLI stderr missing".into()))?;
 
-        {
-            let mut active = self
-                .active_child
+        let generation = {
+            let mut st = self.lock_state()?;
+            st.generation += 1;
+            st.turn_active = false;
+            st.turn_unsolicited = false;
+            st.conflict = None;
+            st.exited = false;
+            st.stderr_closed = false;
+            st.saw_output = false;
+            st.last_activity = Instant::now();
+            st.generation
+        };
+        self.spawn_readers(generation, stdout, stderr);
+        *live = Some(LiveProcess {
+            child,
+            pid,
+            stdin,
+            model: model.map(ToString::to_string),
+            effort: effort.map(ToString::to_string),
+            perm,
+            next_request: 1,
+        });
+        Ok(())
+    }
+
+    /// Switches model, effort and permission mode on the running process.
+    fn apply_settings(
+        &self,
+        perm: &'static str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), AppError> {
+        let (model_changed, effort_changed, perm_changed) = {
+            let live = self
+                .live
                 .lock()
-                .map_err(|_| AppError::AgentError("Active child lock poisoned".into()))?;
-            *active = Some(ActiveProcess { child, pid });
+                .map_err(|_| AppError::AgentError("Claude process lock poisoned".into()))?;
+            let Some(proc_entry) = live.as_ref() else {
+                return Ok(());
+            };
+            (
+                proc_entry.model.as_deref() != model,
+                proc_entry.effort.as_deref() != effort,
+                proc_entry.perm != perm,
+            )
+        };
+        if model_changed {
+            self.send_control(json!({ "subtype": "set_model", "model": model }))?;
         }
+        if effort_changed {
+            self.send_control(json!({
+                "subtype": "apply_flag_settings",
+                "settings": { "effortLevel": effort }
+            }))?;
+        }
+        if perm_changed {
+            self.send_control(json!({ "subtype": "set_permission_mode", "mode": perm }))?;
+        }
+        if let Ok(mut live) = self.live.lock() {
+            if let Some(proc_entry) = live.as_mut() {
+                proc_entry.model = model.map(ToString::to_string);
+                proc_entry.effort = effort.map(ToString::to_string);
+                proc_entry.perm = perm;
+            }
+        }
+        Ok(())
+    }
 
-        let turn_start = Instant::now();
-        let last_activity_ms = Arc::new(AtomicU64::new(0));
-        let saw_stdout = Arc::new(AtomicBool::new(false));
-        let min_coalesce_seq = self.next_seq.load(Ordering::SeqCst);
+    fn send_control(&self, request: Value) -> Result<(), AppError> {
+        let id = {
+            let mut live = self
+                .live
+                .lock()
+                .map_err(|_| AppError::AgentError("Claude process lock poisoned".into()))?;
+            let Some(proc_entry) = live.as_mut() else {
+                return Ok(());
+            };
+            let id = proc_entry.next_request;
+            proc_entry.next_request += 1;
+            id
+        };
+        self.write_line(
+            &json!({
+                "type": "control_request",
+                "request_id": format!("nostd-{id}"),
+                "request": request,
+            })
+            .to_string(),
+        )
+    }
 
+    fn write_line(&self, line: &str) -> Result<(), AppError> {
+        let mut live = self
+            .live
+            .lock()
+            .map_err(|_| AppError::AgentError("Claude process lock poisoned".into()))?;
+        let Some(proc_entry) = live.as_mut() else {
+            return Err(AppError::AgentError("Claude CLI is not running".into()));
+        };
+        proc_entry
+            .stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| proc_entry.stdin.write_all(b"\n"))
+            .and_then(|_| proc_entry.stdin.flush())
+            .map_err(|e| AppError::AgentError(format!("Failed to write to Claude CLI: {e}")))
+    }
+
+    fn spawn_readers(&self, generation: u64, stdout: ChildStdout, stderr: ChildStderr) {
+        let shared_err = Arc::clone(&self.shared);
         let stderr_buf = Arc::clone(&self.stderr_buffer);
-        let last_activity_stderr = Arc::clone(&last_activity_ms);
-        let conflict_stderr = Arc::clone(conflict);
-        let conflict_stdout = Arc::clone(conflict);
-        let stderr_handle = thread::spawn(move || {
+        thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
-                last_activity_stderr
-                    .store(turn_start.elapsed().as_millis() as u64, Ordering::SeqCst);
-                note_session_id_conflict(&conflict_stderr, &line);
+                if let Ok(mut st) = shared_err.state.lock() {
+                    if st.generation != generation {
+                        return;
+                    }
+                    st.last_activity = Instant::now();
+                    if let Some(found) = SessionIdConflict::detect(&line) {
+                        st.conflict.get_or_insert(found);
+                    }
+                }
                 if let Ok(mut buf) = stderr_buf.lock() {
                     buf.push_line(&line);
                 }
             }
+            if let Ok(mut st) = shared_err.state.lock() {
+                if st.generation == generation {
+                    st.stderr_closed = true;
+                }
+            }
+            shared_err.changed.notify_all();
         });
 
-        let events_arc = Arc::clone(&self.events);
+        let shared = Arc::clone(&self.shared);
+        let events = Arc::clone(&self.events);
         let next_seq = Arc::clone(&self.next_seq);
-        let last_activity_stdout = Arc::clone(&last_activity_ms);
-        let saw_stdout_reader = Arc::clone(&saw_stdout);
-        let stdout_result = Arc::new(Mutex::new(None::<Value>));
-        let stdout_result_ref = Arc::clone(&stdout_result);
-        let auth_error = Arc::new(Mutex::new(None::<String>));
-        let auth_error_ref = Arc::clone(&auth_error);
-        let prompt_is_compact = is_compact_command(text);
-
-        let stdout_handle = thread::spawn(move || {
+        thread::spawn(move || {
+            let mut parser = TurnParser::default();
             let reader = BufReader::new(stdout);
-            let mut streamed_msg_ids: HashSet<String> = HashSet::new();
-            let mut emitted_visible_output = false;
-            let mut compact_error_msg: Option<String> = None;
             for line in reader.lines().map_while(Result::ok) {
-                saw_stdout_reader.store(true, Ordering::SeqCst);
-                last_activity_stdout
-                    .store(turn_start.elapsed().as_millis() as u64, Ordering::SeqCst);
-                note_session_id_conflict(&conflict_stdout, &line);
                 let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                    continue;
-                };
-                if val.get("type").and_then(|v| v.as_str()) == Some("system")
-                    && val.get("subtype").and_then(|v| v.as_str()) == Some("status")
-                    && val.get("compact_result").and_then(|v| v.as_str()) == Some("failed")
-                {
-                    if let Some(err) = val
-                        .get("compact_error")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        compact_error_msg = Some(err.to_string());
+                let parsed = serde_json::from_str::<Value>(trimmed).ok();
+                let kind = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let mut change = None;
+                let snapshot = {
+                    let Ok(mut st) = shared.state.lock() else {
+                        return;
+                    };
+                    if st.generation != generation {
+                        return;
                     }
-                }
-                if let Some(compact_ev) = extract_claude_compact_event(&val) {
-                    push_coalesced_event(
-                        &events_arc,
-                        &next_seq,
-                        u64::MAX,
-                        CONTEXT_COMPACT_METHOD,
-                        compact_ev,
-                        MAX_EVENTS,
-                    );
-                    emitted_visible_output = true;
-                }
-                if val.get("type").and_then(|v| v.as_str()) == Some("result") {
-                    if val.get("is_error").and_then(|v| v.as_bool()) == Some(true) {
-                        let msg = val
-                            .get("result")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("Claude CLI error")
-                            .to_string();
-                        if let Ok(mut err_guard) = auth_error_ref.lock() {
-                            *err_guard = Some(msg);
+                    st.last_activity = Instant::now();
+                    st.saw_output = true;
+                    if let Some(found) = SessionIdConflict::detect(trimmed) {
+                        st.conflict.get_or_insert(found);
+                    }
+                    if parsed.is_none() || kind == "control_response" || kind == "control_request" {
+                        None
+                    } else {
+                        if !st.turn_active && starts_turn(parsed.as_ref()) {
+                            st.turn_active = true;
+                            st.turn_unsolicited = !st.awaiting;
+                            if st.turn_unsolicited {
+                                st.min_coalesce_seq = next_seq.load(Ordering::SeqCst);
+                                st.prompt_is_compact = false;
+                                change = Some(true);
+                            }
                         }
+                        Some((st.min_coalesce_seq, st.prompt_is_compact))
                     }
-                    if let Ok(mut res_guard) = stdout_result_ref.lock() {
-                        *res_guard = Some(val.clone());
-                    }
-                }
-                if let Some(usage_ev) = extract_claude_usage_event(&val) {
-                    push_coalesced_event(
-                        &events_arc,
-                        &next_seq,
-                        u64::MAX,
-                        "claude/usage",
-                        usage_ev,
-                        MAX_EVENTS,
-                    );
-                }
-                for update in normalize_claude_event(&val, &mut streamed_msg_ids) {
-                    if matches!(
-                        update.get("sessionUpdate").and_then(|v| v.as_str()),
-                        Some("agent_message_chunk" | "tool_call")
-                    ) {
-                        emitted_visible_output = true;
-                    }
-                    push_coalesced_event(
-                        &events_arc,
-                        &next_seq,
-                        min_coalesce_seq,
-                        "session/update",
-                        json!({ "update": update }),
-                        MAX_EVENTS,
-                    );
-                }
-                if val.get("type").and_then(|v| v.as_str()) == Some("result")
-                    && val.get("is_error").and_then(|v| v.as_bool()) != Some(true)
-                    && !emitted_visible_output
-                {
-                    if let Some(res_text) = val
-                        .get("result")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        push_coalesced_event(
-                            &events_arc,
-                            &next_seq,
-                            min_coalesce_seq,
-                            "session/update",
-                            json!({
-                                "update": {
-                                    "sessionUpdate": "agent_message_chunk",
-                                    "content": { "type": "text", "text": res_text }
-                                }
-                            }),
-                            MAX_EVENTS,
-                        );
-                        emitted_visible_output = true;
-                    } else if let Some(err_msg) = compact_error_msg.as_deref() {
-                        push_coalesced_event(
-                            &events_arc,
-                            &next_seq,
-                            min_coalesce_seq,
-                            "session/update",
-                            json!({
-                                "update": {
-                                    "sessionUpdate": "agent_message_chunk",
-                                    "content": { "type": "text", "text": err_msg }
-                                }
-                            }),
-                            MAX_EVENTS,
-                        );
-                        emitted_visible_output = true;
-                    } else if prompt_is_compact
-                        || val.get("local_command").and_then(|v| v.as_str()) == Some("compact")
-                    {
-                        push_coalesced_event(
-                            &events_arc,
-                            &next_seq,
-                            u64::MAX,
-                            CONTEXT_COMPACT_METHOD,
-                            json!({
-                                "trigger": "manual",
-                                "message": format_compact_notice(None, None, false)
-                            }),
-                            MAX_EVENTS,
-                        );
-                        emitted_visible_output = true;
-                    }
-                }
-            }
-        });
-
-        let exit_status = loop {
-            // A stop that arrived before the process was registered.
-            if self.cancel_requested.load(Ordering::SeqCst) {
-                self.terminate_active_child();
-            }
-            if self.closed.load(Ordering::SeqCst) {
-                self.terminate_active_child();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
-                return Err(AppError::AgentError("Claude session was closed".into()));
-            }
-            let try_status = {
-                let mut active = self
-                    .active_child
-                    .lock()
-                    .map_err(|_| AppError::AgentError("Active child lock poisoned".into()))?;
-                if let Some(proc_entry) = active.as_mut() {
-                    proc_entry
-                        .child
-                        .try_wait()
-                        .map_err(|e| AppError::AgentError(format!("Claude wait failed: {e}")))?
-                } else {
-                    break None;
-                }
-            };
-            if let Some(status) = try_status {
-                if let Ok(mut active) = self.active_child.lock() {
-                    *active = None;
-                }
-                break Some(status);
-            }
-            let now_ms = turn_start.elapsed().as_millis() as u64;
-            let last_ms = last_activity_ms.load(Ordering::SeqCst);
-            // Once Claude has replied, a process that is still alive is
-            // running background agents or shells it started; they can be
-            // silent for a long time, so only Stop or closing the chat ends them.
-            let replied = stdout_result.lock().map(|g| g.is_some()).unwrap_or(false);
-            if !replied && Duration::from_millis(now_ms.saturating_sub(last_ms)) >= timeout {
-                self.terminate_active_child();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
-                return Err(AppError::Timeout(format!(
-                    "Claude CLI prompt timed out after {} ms of inactivity",
-                    timeout.as_millis()
-                )));
-            }
-            thread::sleep(Duration::from_millis(50));
-        };
-
-        let _ = stdout_handle.join();
-        let _ = stderr_handle.join();
-
-        if self.cancel_requested.swap(false, Ordering::SeqCst) {
-            // Claude saves the conversation once it starts answering; resume it
-            // next turn when any output arrived, otherwise reuse the fresh id.
-            if saw_stdout.load(Ordering::SeqCst) || last_activity_ms.load(Ordering::SeqCst) > 0 {
-                if let Ok(mut guard) = self.has_started_turn.lock() {
-                    *guard = true;
-                }
-            }
-            return Ok(json!({ "stopReason": "cancelled" }));
-        }
-
-        if let Some(err_msg) = auth_error.lock().ok().and_then(|g| g.clone()) {
-            // An error `result` (usage limits, model credits, API errors) comes
-            // after Claude saved the conversation under our id, so the next
-            // turn must `--resume` it; `--session-id` would be "already in use".
-            self.set_started_turn(true);
-            return Err(AppError::AgentError(err_msg));
-        }
-
-        if let Some(status) = exit_status {
-            if !status.success() {
-                let (stderr_preview, _, _) = self.stderr_snapshot();
-                let detail = if stderr_preview.trim().is_empty() {
-                    format!("Claude CLI exited with status {status}")
-                } else {
-                    stderr_preview
                 };
-                return Err(AppError::AgentError(detail));
+                let (Some(val), Some((min_seq, is_compact))) = (parsed, snapshot) else {
+                    shared.changed.notify_all();
+                    continue;
+                };
+                parser.handle(&val, &events, &next_seq, min_seq, is_compact);
+                if kind == "result" {
+                    let Ok(mut st) = shared.state.lock() else {
+                        return;
+                    };
+                    if st.turn_unsolicited || (!st.turn_active && !st.awaiting) {
+                        change = Some(false);
+                    }
+                    st.turn_active = false;
+                    st.turn_unsolicited = false;
+                    st.results += 1;
+                    st.last_error = (val.get("is_error").and_then(|v| v.as_bool()) == Some(true))
+                        .then(|| {
+                            val.get("result")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Claude CLI error")
+                                .to_string()
+                        });
+                    st.last_result = Some(val);
+                    parser = TurnParser::default();
+                }
+                shared.notify(change);
             }
-        }
+            let ended_unsolicited = {
+                let Ok(mut st) = shared.state.lock() else {
+                    return;
+                };
+                if st.generation != generation {
+                    return;
+                }
+                st.exited = true;
+                let was = st.turn_active && st.turn_unsolicited;
+                st.turn_active = false;
+                st.turn_unsolicited = false;
+                was
+            };
+            shared.notify(ended_unsolicited.then_some(false));
+        });
+    }
 
-        if let Ok(mut guard) = self.has_started_turn.lock() {
-            *guard = true;
-        }
-
-        let result = stdout_result
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .unwrap_or_else(|| json!({ "status": "completed" }));
-        Ok(result)
+    /// Waits briefly for the exited process and returns its status.
+    fn reap_process(&self) -> Option<std::process::ExitStatus> {
+        let taken = self.live.lock().ok().and_then(|mut g| g.take())?;
+        reap(taken)
     }
 
     /// Appends a client-side marker event (e.g. "stopped by you").
@@ -620,45 +797,250 @@ impl ClaudeCliClient {
         );
     }
 
-    /// Stops the running turn by terminating the `claude` process group.
-    /// `prompt` then returns `stopReason: "cancelled"`.
+    /// Stops the running turn with an `interrupt` request (the process and
+    /// its background agents keep running). If Claude doesn't stop within a
+    /// few seconds, the process is ended. `prompt` then returns
+    /// `stopReason: "cancelled"`. Also stops a turn Claude started by itself.
     pub fn cancel(&self) {
         self.cancel_requested.store(true, Ordering::SeqCst);
-        self.terminate_active_child();
+        let awaiting = self
+            .shared
+            .state
+            .lock()
+            .map(|s| s.awaiting)
+            .unwrap_or(false);
+        if !awaiting {
+            // No prompt is waiting to handle it: interrupt directly.
+            let _ = self.send_control(json!({ "subtype": "interrupt" }));
+            self.cancel_requested.store(false, Ordering::SeqCst);
+        }
+        self.shared.changed.notify_all();
     }
 
+    /// Ends the process and everything it started (closing the chat).
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        self.terminate_active_child();
+        self.terminate_process();
+        self.shared.changed.notify_all();
     }
 
-    fn terminate_active_child(&self) {
-        let taken = self.active_child.lock().ok().and_then(|mut g| g.take());
-        if let Some(mut proc_entry) = taken {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-(proc_entry.pid as libc::pid_t), libc::SIGTERM);
-            }
-            #[cfg(not(unix))]
-            let _ = proc_entry.child.kill();
-
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                match proc_entry.child.try_wait() {
-                    Ok(Some(_)) => return,
-                    Ok(None) if Instant::now() < deadline => {
-                        thread::sleep(Duration::from_millis(25));
-                    }
-                    _ => break,
-                }
-            }
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-(proc_entry.pid as libc::pid_t), libc::SIGKILL);
-            }
-            let _ = proc_entry.child.kill();
-            let _ = proc_entry.child.wait();
+    fn terminate_process(&self) {
+        let taken = self.live.lock().ok().and_then(|mut g| g.take());
+        if let Some(proc_entry) = taken {
+            terminate(proc_entry);
         }
+    }
+}
+
+impl Drop for ClaudeCliClient {
+    fn drop(&mut self) {
+        self.terminate_process();
+    }
+}
+
+/// Lines that begin a turn. Anything else Claude prints between turns
+/// (status, hooks) doesn't.
+fn starts_turn(val: Option<&Value>) -> bool {
+    let Some(val) = val else {
+        return false;
+    };
+    match val.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+        "assistant" | "stream_event" | "user" => true,
+        "system" => val.get("subtype").and_then(|v| v.as_str()) == Some("init"),
+        _ => false,
+    }
+}
+
+fn normalized(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "default")
+        .map(ToString::to_string)
+}
+
+/// One stream-json user message: the text plus native image/document blocks.
+fn user_message(text: &str, attachments: &[PromptAttachment]) -> String {
+    let mut content: Vec<Value> = attachments
+        .iter()
+        .map(|att| {
+            json!({
+                "type": if att.is_image() { "image" } else { "document" },
+                "source": {
+                    "type": "base64",
+                    "media_type": att.mime_type,
+                    "data": att.data,
+                }
+            })
+        })
+        .collect();
+    content.push(json!({ "type": "text", "text": text }));
+    json!({
+        "type": "user",
+        "message": { "role": "user", "content": content }
+    })
+    .to_string()
+}
+
+fn reap(mut proc_entry: LiveProcess) -> Option<std::process::ExitStatus> {
+    drop(proc_entry.stdin);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match proc_entry.child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = proc_entry.child.kill();
+                return proc_entry.child.wait().ok();
+            }
+        }
+    }
+}
+
+/// Ends the process group: Claude and everything it started.
+fn terminate(mut proc_entry: LiveProcess) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(proc_entry.pid as libc::pid_t), libc::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    let _ = proc_entry.child.kill();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match proc_entry.child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            _ => break,
+        }
+    }
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(proc_entry.pid as libc::pid_t), libc::SIGKILL);
+    }
+    let _ = proc_entry.child.kill();
+    let _ = proc_entry.child.wait();
+}
+
+/// Per-turn parsing state; reset after each `result`.
+#[derive(Default)]
+struct TurnParser {
+    streamed_msg_ids: HashSet<String>,
+    emitted_visible_output: bool,
+    compact_error_msg: Option<String>,
+}
+
+impl TurnParser {
+    fn handle(
+        &mut self,
+        val: &Value,
+        events: &Arc<Mutex<Vec<AgentEvent>>>,
+        next_seq: &Arc<AtomicU64>,
+        min_coalesce_seq: u64,
+        prompt_is_compact: bool,
+    ) {
+        if val.get("type").and_then(|v| v.as_str()) == Some("system")
+            && val.get("subtype").and_then(|v| v.as_str()) == Some("status")
+            && val.get("compact_result").and_then(|v| v.as_str()) == Some("failed")
+        {
+            if let Some(err) = val
+                .get("compact_error")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                self.compact_error_msg = Some(err.to_string());
+            }
+        }
+        if let Some(compact_ev) = extract_claude_compact_event(val) {
+            push_coalesced_event(
+                events,
+                next_seq,
+                u64::MAX,
+                CONTEXT_COMPACT_METHOD,
+                compact_ev,
+                MAX_EVENTS,
+            );
+            self.emitted_visible_output = true;
+        }
+        if let Some(usage_ev) = extract_claude_usage_event(val) {
+            push_coalesced_event(
+                events,
+                next_seq,
+                u64::MAX,
+                "claude/usage",
+                usage_ev,
+                MAX_EVENTS,
+            );
+        }
+        for update in normalize_claude_event(val, &mut self.streamed_msg_ids) {
+            if matches!(
+                update.get("sessionUpdate").and_then(|v| v.as_str()),
+                Some("agent_message_chunk" | "tool_call")
+            ) {
+                self.emitted_visible_output = true;
+            }
+            push_coalesced_event(
+                events,
+                next_seq,
+                min_coalesce_seq,
+                "session/update",
+                json!({ "update": update }),
+                MAX_EVENTS,
+            );
+        }
+        if val.get("type").and_then(|v| v.as_str()) != Some("result")
+            || val.get("is_error").and_then(|v| v.as_bool()) == Some(true)
+            || self.emitted_visible_output
+        {
+            return;
+        }
+        let text_event = |text: &str| {
+            json!({
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": text }
+                }
+            })
+        };
+        if let Some(res_text) = val
+            .get("result")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            push_coalesced_event(
+                events,
+                next_seq,
+                min_coalesce_seq,
+                "session/update",
+                text_event(res_text),
+                MAX_EVENTS,
+            );
+        } else if let Some(err_msg) = self.compact_error_msg.as_deref() {
+            push_coalesced_event(
+                events,
+                next_seq,
+                min_coalesce_seq,
+                "session/update",
+                text_event(err_msg),
+                MAX_EVENTS,
+            );
+        } else if prompt_is_compact
+            || val.get("local_command").and_then(|v| v.as_str()) == Some("compact")
+        {
+            push_coalesced_event(
+                events,
+                next_seq,
+                u64::MAX,
+                CONTEXT_COMPACT_METHOD,
+                json!({
+                    "trigger": "manual",
+                    "message": format_compact_notice(None, None, false)
+                }),
+                MAX_EVENTS,
+            );
+        }
+        self.emitted_visible_output = true;
     }
 }
 
@@ -692,62 +1074,43 @@ impl SessionIdConflict {
     }
 }
 
-fn note_session_id_conflict(slot: &Arc<Mutex<Option<SessionIdConflict>>>, line: &str) {
-    if let Some(found) = SessionIdConflict::detect(line) {
-        if let Ok(mut guard) = slot.lock() {
-            guard.get_or_insert(found);
-        }
-    }
-}
-
+/// Arguments for the chat's long-running process. Model, effort and
+/// permission mode can change later through control requests; bypass is
+/// allowed up front so "Auto" approval can be switched on mid-chat.
 pub(crate) fn build_claude_cli_args(
-    text: &str,
-    uses_stdin: bool,
     perm_flag: &str,
     model: Option<&str>,
+    effort: Option<&str>,
     workflow_opts: &ClaudeTurnWorkflowOptions,
     is_resume: bool,
     claude_session_id: &str,
 ) -> Vec<String> {
-    let mut args = vec!["-p".to_string()];
-    if uses_stdin {
-        args.push("--input-format".to_string());
-        args.push("stream-json".to_string());
-    } else {
-        args.push(text.to_string());
-    }
-    args.extend([
-        "--output-format".to_string(),
-        "stream-json".to_string(),
-        "--verbose".to_string(),
-        "--include-partial-messages".to_string(),
-        "--permission-mode".to_string(),
-        perm_flag.to_string(),
-    ]);
-    if let Some(m) = model
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && *m != "default")
-    {
+    let mut args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-mode",
+        perm_flag,
+        "--allow-dangerously-skip-permissions",
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    if let Some(m) = normalized(model) {
         args.push("--model".to_string());
-        args.push(m.to_string());
+        args.push(m);
     }
-    if let Some(e) = workflow_opts
-        .effort
-        .as_deref()
-        .map(str::trim)
-        .filter(|e| !e.is_empty() && *e != "default")
-    {
+    if let Some(e) = normalized(effort) {
         args.push("--effort".to_string());
-        args.push(e.to_string());
+        args.push(e);
     }
-    if let Some(fb) = workflow_opts
-        .fallback_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && *m != "default")
-    {
+    if let Some(fb) = normalized(workflow_opts.fallback_model.as_deref()) {
         args.push("--fallback-model".to_string());
-        args.push(fb.to_string());
+        args.push(fb);
     }
     if let Some(sys) = workflow_opts
         .append_system_prompt
@@ -760,11 +1123,10 @@ pub(crate) fn build_claude_cli_args(
     }
     if is_resume {
         args.push("--resume".to_string());
-        args.push(claude_session_id.to_string());
     } else {
         args.push("--session-id".to_string());
-        args.push(claude_session_id.to_string());
     }
+    args.push(claude_session_id.to_string());
     args
 }
 
@@ -1015,35 +1377,167 @@ mod tests {
             .expect("join")
             .expect("cancelled turn is not an error");
         assert_eq!(res["stopReason"], "cancelled");
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(
+            started.elapsed() < INTERRUPT_GRACE,
+            "Claude acknowledged the interrupt, so nothing was killed"
+        );
+        assert!(
+            client.is_process_alive(),
+            "Stop ends the turn, not the process (background agents keep running)"
+        );
         assert!(
             client.has_started_turn(),
             "output arrived, so the next turn resumes"
         );
         assert!(client.events().iter().any(|e| e.method == "session/update"));
+        client.shutdown();
+        assert!(!client.is_process_alive());
     }
 
     #[cfg(unix)]
     #[test]
-    fn silent_background_work_after_the_reply_is_not_timed_out() {
+    fn keeps_one_process_and_shows_turns_claude_starts_itself() {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("repo root")
             .join("fixtures/fake-agents/fake_claude_background.sh");
         let cwd = script.parent().unwrap().to_path_buf();
         let client = ClaudeCliClient::new(&script, &cwd).expect("client");
-        // Idle limit far shorter than the silent background phase.
+        let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let seen_ref = Arc::clone(&seen);
+        client.set_turn_listener(Arc::new(move |started| {
+            seen_ref.lock().unwrap().push(started);
+        }));
+
+        // The reply comes back right away; the process keeps running.
         let res = client
             .prompt(
                 "hi",
                 &[],
-                None,
+                Some("opus"),
                 None,
                 ApprovalMode::Ask,
-                Duration::from_millis(400),
+                Duration::from_secs(20),
             )
-            .expect("not killed for inactivity after replying");
+            .expect("first reply");
         assert_eq!(res["result"], "started a background agent");
+        assert!(client.is_process_alive());
+
+        // A second later Claude reports back in a turn it starts by itself.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.lock().unwrap().len() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+        let texts: Vec<String> = client
+            .events()
+            .iter()
+            .filter_map(|e| {
+                e.payload["update"]["content"]["text"]
+                    .as_str()
+                    .map(ToString::to_string)
+            })
+            .collect();
+        assert!(texts
+            .iter()
+            .any(|t| t.contains("Background agent finished")));
+
+        // The next message goes to the same process; a model change is sent
+        // as a control request instead of restarting it.
+        let res = client
+            .prompt(
+                "again",
+                &[],
+                Some("sonnet"),
+                Some("high"),
+                ApprovalMode::Auto,
+                Duration::from_secs(20),
+            )
+            .expect("second reply");
+        assert_eq!(res["result"], "started a background agent");
+        let (stderr, _, _) = client.stderr_snapshot();
+        assert!(stderr.contains(r#""subtype":"set_model""#) && stderr.contains("sonnet"));
+        assert!(stderr.contains(r#""effortLevel":"high""#));
+        assert!(stderr.contains(r#""mode":"bypassPermissions""#));
+        client.shutdown();
+    }
+
+    /// Talks to the real `claude` CLI (uses a little of the signed-in
+    /// account's quota). Run with:
+    /// `NOSTD_REAL_CLAUDE=$(which claude) cargo test real_claude -- --ignored`
+    #[test]
+    #[ignore]
+    fn real_claude_keeps_one_process_across_turns() {
+        let Ok(bin) = std::env::var("NOSTD_REAL_CLAUDE") else {
+            return;
+        };
+        let cwd = std::env::temp_dir();
+        let client = ClaudeCliClient::new(Path::new(&bin), &cwd).expect("client");
+        let send = |text: &str, model: &str, effort: &str| {
+            client.prompt(
+                text,
+                &[],
+                Some(model),
+                Some(effort),
+                ApprovalMode::Ask,
+                Duration::from_secs(120),
+            )
+        };
+        let one = send("Reply with just the word: one", "haiku", "low").expect("turn 1");
+        assert_eq!(one["result"].as_str().map(str::trim), Some("one"));
+        assert!(client.is_process_alive());
+        let two = send("Reply with just the word: two", "sonnet", "medium").expect("turn 2");
+        assert_eq!(two["result"].as_str().map(str::trim), Some("two"));
+        assert!(client.is_process_alive(), "same process for the next turn");
+        let usage: Vec<String> = client
+            .events()
+            .iter()
+            .filter(|e| e.method == "claude/usage")
+            .filter_map(|e| e.payload["model"].as_str().map(ToString::to_string))
+            .collect();
+        assert!(
+            usage.iter().any(|m| m.contains("sonnet")),
+            "model switched live: {usage:?}"
+        );
+        // Slash commands go through stdin too.
+        send("/cost", "sonnet", "medium").expect("slash command");
+        assert!(client.is_process_alive());
+
+        // Stop interrupts a long reply without ending the process.
+        let client = Arc::new(client);
+        let runner = Arc::clone(&client);
+        let handle = thread::spawn(move || {
+            runner.prompt(
+                "Count from 1 to 400, one number per line.",
+                &[],
+                Some("haiku"),
+                Some("low"),
+                ApprovalMode::Ask,
+                Duration::from_secs(120),
+            )
+        });
+        thread::sleep(Duration::from_secs(3));
+        let stopped_at = Instant::now();
+        client.cancel();
+        let res = handle.join().expect("join").expect("stopped turn");
+        assert_eq!(res["stopReason"], "cancelled");
+        assert!(
+            stopped_at.elapsed() < INTERRUPT_GRACE,
+            "Claude honoured the interrupt"
+        );
+        assert!(client.is_process_alive(), "process survives Stop");
+        let after = client
+            .prompt(
+                "Reply with just the word: three",
+                &[],
+                Some("haiku"),
+                Some("low"),
+                ApprovalMode::Ask,
+                Duration::from_secs(120),
+            )
+            .expect("turn after stop");
+        assert_eq!(after["result"].as_str().map(str::trim), Some("three"));
+        client.shutdown();
     }
 
     #[cfg(unix)]
@@ -1265,14 +1759,18 @@ mod tests {
             fallback_model: Some("sonnet".into()),
         };
         let args = build_claude_cli_args(
-            "Explain main.rs",
-            false,
             "acceptEdits",
             Some("opus"),
+            opts.effort.as_deref(),
             &opts,
             false,
             "0f8fad5b-d9cb-469f-a165-70867728950e",
         );
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--input-format", "stream-json"]));
+        assert!(args.contains(&"--allow-dangerously-skip-permissions".to_string()));
+        assert!(args.windows(2).any(|w| w[0] == "--session-id"));
         assert!(args.contains(&"--effort".to_string()));
         assert!(args.contains(&"low".to_string()));
         assert!(args.contains(&"--fallback-model".to_string()));

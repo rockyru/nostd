@@ -61,6 +61,33 @@ describe('session navigation and status tracking', () => {
     expect(reloaded.isSessionPinned('a')).toBe(false);
   });
 
+  it('follows a turn the agent starts by itself in the open chat', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = useAgentsStore();
+      await store.initListeners();
+      store.sessions = [summary('s1', 'ready')];
+      store.openSession('s1');
+      vi.mocked(ipcClient.agentGetSession).mockClear();
+
+      // Claude reports back from a background agent: the chat polls for it.
+      stateListener?.(summary('s1', 'running'));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(vi.mocked(ipcClient.agentGetSession).mock.calls.length).toBeGreaterThanOrEqual(2);
+      // The composer stays free: you can send while it works.
+      expect(store.loading).toBe(false);
+
+      // The turn ends: polling stops after a final refresh.
+      stateListener?.(summary('s1', 'ready'));
+      await vi.advanceTimersByTimeAsync(0);
+      const calls = vi.mocked(ipcClient.agentGetSession).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(vi.mocked(ipcClient.agentGetSession).mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('marks a background session completed when its turn finishes, cleared on open', async () => {
     const store = useAgentsStore();
     await store.initListeners();

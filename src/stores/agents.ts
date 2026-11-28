@@ -494,7 +494,19 @@ export const useAgentsStore = defineStore('agents', () => {
     if (!unlistenState) {
       try {
         unlistenState = await onAgentStateChanged((summary) => {
+          const prev = sessions.value.find((s) => s.id === summary.id);
           upsertSessionSummary(summary);
+          // A turn the agent started by itself (e.g. a Claude background agent
+          // reporting back) just ended: save the chat with its new reply.
+          if (
+            prev &&
+            isBusyState(prev.state) &&
+            summary.state === 'ready' &&
+            !isTurnRunning(summary.id)
+          ) {
+            void persistSession(summary.id);
+          }
+          syncBackgroundPoll();
         });
       } catch {
         // Non-fatal in headless tests
@@ -502,7 +514,31 @@ export const useAgentsStore = defineStore('agents', () => {
     }
   }
 
+  /**
+   * Keeps the open chat live while the agent works on a turn it started by
+   * itself (no prompt of ours is waiting, so nothing else polls).
+   */
+  let backgroundPoll: ReturnType<typeof setInterval> | null = null;
+  function syncBackgroundPoll(): void {
+    const sid = activeSessionId.value;
+    const session = sid ? sessions.value.find((s) => s.id === sid) : undefined;
+    const workingOnItsOwn = !!session && isBusyState(session.state) && !isTurnRunning(sid);
+    if (workingOnItsOwn && !backgroundPoll) {
+      backgroundPoll = setInterval(() => {
+        void refreshActiveSession(false, false, true);
+      }, 300);
+    } else if (!workingOnItsOwn && backgroundPoll) {
+      clearInterval(backgroundPoll);
+      backgroundPoll = null;
+      void refreshActiveSession(true);
+    }
+  }
+
   function disposeListeners(): void {
+    if (backgroundPoll) {
+      clearInterval(backgroundPoll);
+      backgroundPoll = null;
+    }
     unlistenPerm?.();
     unlistenPerm = null;
     unlistenState?.();
@@ -1091,6 +1127,7 @@ export const useAgentsStore = defineStore('agents', () => {
   function openSession(sessionId: string): void {
     detailBatcher.cancel();
     activeSessionId.value = sessionId;
+    syncBackgroundPoll();
     lastDetailFingerprint = '';
     showDashboard.value = true;
     markSessionSeen(sessionId);
