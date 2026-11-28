@@ -83,6 +83,7 @@ pub fn run() {
             commands::workspace_group_activate,
             commands::workspace_group_update_repo,
             commands::workspace_group_dependency_order,
+            commands::workspace_scope_resolve,
             commands::workspace_export,
             commands::workspace_import_preview,
             commands::workspace_import_apply,

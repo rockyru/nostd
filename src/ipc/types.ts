@@ -33,6 +33,34 @@ export interface DependencyOrder {
   layers: string[][];
 }
 
+/**
+ * Repositories of one workspace an operation may touch (SC-01). Ids only;
+ * resolved and validated in Rust (membership of *this* workspace, registered
+ * location, base ref syntax).
+ */
+export interface RepoScope {
+  /** Workspace (group) id. */
+  workspaceId: string;
+  repoIds: string[];
+  primaryRepoId?: string | null;
+  /** Optional base ref per repository id. */
+  baseRefs?: Record<string, string>;
+}
+
+export interface ResolvedScopeRepo {
+  id: string;
+  name: string;
+  canonicalPath: string;
+}
+
+export interface ResolvedScope {
+  workspaceId: string;
+  /** In request order, duplicates removed. */
+  repos: ResolvedScopeRepo[];
+  primaryRepoId: string | null;
+  baseRefs: Record<string, string>;
+}
+
 /** Coordinated release step (W11): dispatch an existing workflow, or a manual checklist item. */
 export type ReleaseStepKind = 'dispatch-workflow' | 'manual';
 export type ReleaseStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';

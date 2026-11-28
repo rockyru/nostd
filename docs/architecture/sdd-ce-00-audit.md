@@ -48,7 +48,7 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Workspace → repositories with stable ids | Exists | `workspace_groups`, `workspaces.id` | — |
 | Repository dependency edges, cycle rejection | Exists | `dependency_graph.rs` | — |
 | Single-root records migrate without losing history | Exists | W1–W3 kept `workspaces` rows | — |
-| One typed scope object (workspace, repo ids, primary repo, base refs) validated in Rust, including membership of the *given* workspace | Missing | `grouped_repo_root`, `allowed_agent_dir` (add the workspace-membership check they lack) | SC-01 |
+| One typed scope object (workspace, repo ids, primary repo, base refs) validated in Rust, including membership of the *given* workspace | Exists | `workspace::scope::resolve_scope` (SC-01) over `group_member_repo` + `verify_registered_root`; `ResolvedScope::repo_for_dir` over `allowed_agent_dir` | SC-01 |
 | Worktree identity distinct from repository | Partial | `git_worktrees`, `repo_worktrees` | SC-01 |
 | Cross-repo scope requires explicit user selection | Partial | W5 "Run in", W8 repo picker | SC-01 |
 

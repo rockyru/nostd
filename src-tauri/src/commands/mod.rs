@@ -63,6 +63,7 @@ use crate::storage::{
 };
 use crate::terminal::PtyManager;
 use crate::workspace::dependency_graph::DependencyOrder;
+use crate::workspace::scope;
 use crate::workspace::search::{self, SearchResponse};
 use crate::workspace::watcher::WorkspaceWatcher;
 use crate::workspace::{
@@ -540,14 +541,18 @@ fn grouped_repo_root(state: &AppState, workspace_id: &str) -> Result<PathBuf, Ap
         .storage
         .grouped_repo_path(workspace_id)?
         .ok_or_else(|| AppError::NotFound(format!("Repository {workspace_id}")))?;
-    let canonical = std::fs::canonicalize(&stored)
-        .map_err(|_| AppError::NotFound(format!("Repository folder {stored}")))?;
-    if canonical.as_path() != std::path::Path::new(&stored) || !canonical.is_dir() {
-        return Err(AppError::InvalidPath(format!(
-            "{stored} no longer matches its registered location"
-        )));
-    }
-    Ok(canonical)
+    scope::verify_registered_root(&stored)
+}
+
+/// Read-only preview of a repository scope (SC-01): every repository must be
+/// a member of the given workspace and still at its registered location.
+#[tauri::command]
+pub fn workspace_scope_resolve(
+    state: State<'_, AppState>,
+    scope: scope::RepoScope,
+) -> Result<scope::ResolvedScopeDto, AppError> {
+    let resolved = scope::resolve_scope(&state.storage, &scope)?;
+    Ok(scope::ResolvedScopeDto::from(&resolved))
 }
 
 /// Repository roots an agent may work in: the open folder plus every
