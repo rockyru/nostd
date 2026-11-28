@@ -224,6 +224,86 @@ export async function installTauriMock(
         updatedMs: number;
       }> = [];
 
+      // Persistent tasks (SC-02), in memory for the page. Mirrors the Rust table.
+      const taskNext: Record<string, string[]> = {
+        backlog: ['ready', 'canceled'],
+        ready: ['backlog', 'running', 'blocked', 'canceled'],
+        running: ['awaiting_input', 'awaiting_approval', 'blocked', 'validating', 'reviewing', 'completed', 'failed', 'canceled'],
+        awaiting_input: ['running', 'blocked', 'failed', 'canceled'],
+        awaiting_approval: ['running', 'completed', 'blocked', 'failed', 'canceled'],
+        blocked: ['ready', 'running', 'failed', 'canceled'],
+        validating: ['running', 'reviewing', 'completed', 'failed', 'blocked', 'canceled'],
+        reviewing: ['running', 'awaiting_approval', 'completed', 'failed', 'blocked', 'canceled'],
+        completed: ['stale', 'canceled'],
+        failed: ['ready', 'running', 'canceled'],
+        canceled: ['backlog'],
+        stale: ['ready', 'backlog', 'canceled'],
+      };
+      type MockTask = {
+        id: string;
+        workspaceId: string;
+        stableKey: string;
+        title: string;
+        description: string;
+        state: string;
+        stateReason: string | null;
+        primaryRepoId: string | null;
+        repoIds: string[];
+        deps: string[];
+        runs: Array<Record<string, unknown> & { id: string; state: string }>;
+        revision: number;
+        createdMs: number;
+        updatedMs: number;
+      };
+      const mockTasks: MockTask[] = [];
+      let taskClock = 0;
+      const taskSummary = (t: MockTask) => ({
+        id: t.id,
+        workspaceId: t.workspaceId,
+        stableKey: t.stableKey,
+        title: t.title,
+        state: t.state,
+        stateReason: t.stateReason,
+        workflowMode: 'direct',
+        primaryRepoId: t.primaryRepoId,
+        repoIds: [...t.repoIds],
+        revision: t.revision,
+        updatedMs: t.updatedMs,
+      });
+      const taskRef = (t: MockTask) => ({ id: t.id, stableKey: t.stableKey, title: t.title, state: t.state });
+      const taskDetail = (t: MockTask) => {
+        const deps = t.deps.map((id) => mockTasks.find((x) => x.id === id)!).filter(Boolean);
+        return {
+          ...taskSummary(t),
+          description: t.description,
+          specId: null,
+          planId: null,
+          createdMs: t.createdMs,
+          repos: t.repoIds.map((repoId) => ({ repoId, baseRef: null })),
+          dependencies: deps.map(taskRef),
+          dependents: mockTasks.filter((x) => x.deps.includes(t.id)).map(taskRef),
+          blockedBy: deps.filter((d) => d.state !== 'completed').map((d) => d.stableKey),
+          allowedTransitions: (taskNext[t.state] ?? []).filter((to) => {
+            const active = t.runs.some((r) => r.state === 'running');
+            if (to === 'running' && !active) return false;
+            return !active || ['running', 'awaiting_input', 'awaiting_approval', 'validating', 'reviewing'].includes(to);
+          }),
+          runs: [...t.runs].reverse(),
+        };
+      };
+      const findTask = (args: Record<string, unknown>) => {
+        const t = mockTasks.find((x) => x.id === args.taskId && x.workspaceId === args.workspaceId);
+        if (!t) throw { code: 'NOT_FOUND', message: `Path not found: Task ${String(args.taskId)}` };
+        if (args.expectedRevision !== undefined && args.expectedRevision !== t.revision) {
+          throw { code: 'CONFLICT', message: 'Conflict: The task changed; reload and retry' };
+        }
+        return t;
+      };
+      const touchTask = (t: MockTask) => {
+        t.revision += 1;
+        t.updatedMs = ++taskClock;
+      };
+
       let groupClock = 0;
       const templates: Array<{
         id: string;
@@ -460,6 +540,91 @@ export async function installTauriMock(
             const i = releasePlans.findIndex((x) => x.id === args.planId);
             if (i !== -1) releasePlans.splice(i, 1);
             return null;
+          }
+          case 'task_list': {
+            const list = mockTasks
+              .filter((t) => t.workspaceId === args.workspaceId && (!args.taskState || t.state === args.taskState))
+              .sort((a, b) => b.updatedMs - a.updatedMs);
+            return { tasks: list.map(taskSummary), total: list.length, nextOffset: null };
+          }
+          case 'task_get':
+            return taskDetail(findTask(args));
+          case 'task_create': {
+            const input = args.input as { scope: { workspaceId: string; repoIds: string[]; primaryRepoId?: string | null }; title: string; description: string };
+            const seq = mockTasks.filter((t) => t.workspaceId === input.scope.workspaceId).length + 1;
+            const t: MockTask = {
+              id: `task-${mockTasks.length + 1}`,
+              workspaceId: input.scope.workspaceId,
+              stableKey: `TASK-${String(seq).padStart(4, '0')}`,
+              title: input.title.trim(),
+              description: input.description.trim(),
+              state: 'backlog',
+              stateReason: null,
+              primaryRepoId: input.scope.primaryRepoId ?? input.scope.repoIds[0] ?? null,
+              repoIds: [...input.scope.repoIds],
+              deps: [],
+              runs: [],
+              revision: 1,
+              createdMs: ++taskClock,
+              updatedMs: taskClock,
+            };
+            mockTasks.push(t);
+            return taskDetail(t);
+          }
+          case 'task_transition':
+          case 'task_archive': {
+            const t = findTask(args);
+            const to = cmd === 'task_archive' ? 'canceled' : String(args.to);
+            if (!(taskNext[t.state] ?? []).includes(to)) {
+              throw { code: 'INVALID_INPUT', message: `Invalid input: A task cannot move from ${t.state} to ${to}` };
+            }
+            t.state = to;
+            t.stateReason = cmd === 'task_archive' ? 'Archived' : null;
+            touchTask(t);
+            return taskDetail(t);
+          }
+          case 'task_run_start': {
+            const input = args.input as { repoId: string; sessionId?: string | null };
+            const t = findTask(args.input as Record<string, unknown>);
+            if (t.state !== 'running' && !(taskNext[t.state] ?? []).includes('running')) {
+              throw { code: 'INVALID_INPUT', message: `Invalid input: A task cannot move from ${t.state} to running` };
+            }
+            t.runs.push({
+              id: `run-${t.runs.length + 1}`,
+              taskId: t.id,
+              sessionId: input.sessionId ?? null,
+              provider: null,
+              profileId: null,
+              repoId: input.repoId,
+              state: 'running',
+              checkpointBase: null,
+              checkpointHead: null,
+              startedMs: Date.now(),
+              endedMs: null,
+              error: null,
+            });
+            t.state = 'running';
+            t.stateReason = null;
+            touchTask(t);
+            return taskDetail(t);
+          }
+          case 'task_run_finish': {
+            const input = args.input as { runId: string; state: string };
+            const t = findTask(args.input as Record<string, unknown>);
+            const r = t.runs.find((x) => x.id === input.runId)!;
+            r.state = input.state;
+            r.endedMs = Date.now();
+            if (t.state === 'running' && !t.runs.some((x) => x.state === 'running')) {
+              t.state = input.state === 'completed' ? 'awaiting_approval' : input.state === 'failed' ? 'failed' : 'blocked';
+            }
+            touchTask(t);
+            return taskDetail(t);
+          }
+          case 'task_set_dependencies': {
+            const t = findTask(args);
+            t.deps = [...(args.prerequisiteIds as string[])];
+            touchTask(t);
+            return taskDetail(t);
           }
           case 'workspace_orchestration_list':
             return structuredClone(orchestrations.filter((o) => o.groupId === args.groupId));

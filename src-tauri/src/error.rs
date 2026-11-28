@@ -76,6 +76,10 @@ pub enum AppError {
         expected_modified_ms: Option<u64>,
     },
 
+    /// Optimistic concurrency: the record changed since the caller read it.
+    #[error("Conflict: {0}")]
+    Conflict(String),
+
     #[error("I/O error: {0}")]
     Io(String),
 }
@@ -105,6 +109,7 @@ impl AppError {
             Self::GitDirtyWorktree(_) => "GIT_DIRTY_WORKTREE",
             Self::SearchError(_) => "SEARCH_ERROR",
             Self::FileConflict { .. } => "FILE_CONFLICT",
+            Self::Conflict(_) => "CONFLICT",
             Self::Io(_) => "IO_ERROR",
         }
     }
