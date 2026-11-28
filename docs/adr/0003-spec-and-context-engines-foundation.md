@@ -1,6 +1,6 @@
 # ADR 0003: Foundation for the Specification and Context Engines
 
-- **Status:** Proposed (awaiting owner approval)
+- **Status:** Accepted (owner-delegated, 2026-11-28)
 - **Date:** 2026-11-28
 - **Inputs:** [spec-driven.md](../spec-driven.md), [context-engineering.md](../context-engineering.md), [SDD-00/CE-00 audit](../architecture/sdd-ce-00-audit.md), [MASTER_PLAN.md](../MASTER_PLAN.md) §21–§22
 
