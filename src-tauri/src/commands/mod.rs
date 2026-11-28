@@ -1,3 +1,5 @@
+pub mod context;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -240,9 +242,15 @@ pub fn workspace_group_rename(
 #[tauri::command]
 pub fn workspace_group_delete(
     state: State<'_, AppState>,
+    context: State<'_, crate::context::ContextService>,
     group_id: String,
 ) -> Result<(), AppError> {
-    state.storage.delete_workspace_group(&group_id)
+    state.storage.delete_workspace_group(&group_id)?;
+    // Its context index rows go too (SC-07); status/startup prune as backup.
+    if let Err(e) = context.remove_workspace(&group_id) {
+        eprintln!("context index cleanup failed: {}", e.code());
+    }
+    Ok(())
 }
 
 /// Registers a local folder as a repository of the workspace. The path is
@@ -273,12 +281,18 @@ pub fn workspace_group_add_repo(
 #[tauri::command]
 pub fn workspace_group_remove_repo(
     state: State<'_, AppState>,
+    context: State<'_, crate::context::ContextService>,
     group_id: String,
     workspace_id: String,
 ) -> Result<WorkspaceGroup, AppError> {
-    state
+    let group = state
         .storage
-        .remove_repo_from_workspace_group(&group_id, &workspace_id)
+        .remove_repo_from_workspace_group(&group_id, &workspace_id)?;
+    // Its context index rows go too (SC-07); status/startup prune as backup.
+    if let Err(e) = context.remove_repo(&group_id, &workspace_id) {
+        eprintln!("context index cleanup failed: {}", e.code());
+    }
+    Ok(group)
 }
 
 /// Sets a repository's role, default branch and `dependsOn` (repositories of

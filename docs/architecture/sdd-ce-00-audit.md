@@ -28,7 +28,7 @@ Legend: **Exists** (meets the need, reuse as is) · **Partial** (reuse, extend) 
 | Approval records | Partial | Agent permission decisions are in memory only; Ops actions persist `approved_by_user` (v4, v5); commit approval in localStorage. |
 | File search | Exists | Allowlisted ripgrep with walk fallback, 500 result cap (`workspace/search.rs`); per repo `repo_search`. |
 | File watcher | Exists | `notify` 9 (`workspace/watcher.rs`). |
-| Code index (FTS5 / symbols) | **Missing** | No FTS, Tree-sitter or symbol index. The bundled `libsqlite3-sys` 0.40 build script compiles with `-DSQLITE_ENABLE_FTS5` (source inspection; must be confirmed by a runtime test in SC-07). |
+| Code index (FTS5 / symbols) | Partial (SC-07) | Opt-in FTS5 line-chunk index in `context.db` (`src-tauri/src/context/`); FTS5 in the bundled SQLite confirmed by a runtime test. No Tree-sitter or symbol index. |
 | LSP | Partial | Diagnostics, completion, hover for 4 servers (`runtime/lsp.rs`); no symbol/definition/reference requests. |
 | Context inspector | Partial | Shows provider context window, usage meters and an Environment section (provider, model, workspace, branch, isolation, session edits) (`AgentDashboard.vue` ~3281–3430); no retrieved context. |
 | Attachments + redaction | Exists | Typed, size-limited attachments (`utils/attachments.ts`, `agents/prompt_input.rs`); log sanitizer used by AI diagnostics (phase 7). |
@@ -93,10 +93,10 @@ Each row is one requirement from the specs, mapped to its current state, what is
 
 | Requirement | State | Reuse | Slice |
 |---|---|---|---|
-| Incremental index, ignore rules, deny list | Partial | `search.rs` ignore handling, `notify` watcher | SC-07 |
-| SQLite FTS5 chunks | Missing | bundled SQLite (FTS5 flag, to verify) | SC-07 |
+| Incremental index, ignore rules, deny list | Exists (SC-07) | `rg --files` (else `git ls-files`) ignore handling, mandatory deny list, per-root `notify` watcher | SC-07 |
+| SQLite FTS5 chunks | Exists (SC-07) | bundled SQLite FTS5 (runtime-tested), contentless table over `context_chunks` | SC-07 |
 | Symbols / graph (Tree-sitter, LSP references) — CE-03 symbol queries and the graph half of CE-04, P0 in CE | Missing | LSP client | **Deferred** by ADR 0003 §6 (deviation from CE priorities, needs owner approval); revisit after SC-07 evaluation |
-| Evaluation fixtures from the first index slice (CE §15) | Missing | — | SC-07 |
+| Evaluation fixtures from the first index slice (CE §15) | Exists (SC-07) | `src-tauri/tests/fixtures/context/` (synthetic repo + labelled queries) | SC-07 |
 | Deterministic retrieval with reason codes (lexical, path, changed file, diagnostics) | Missing | ripgrep search for exact terms | SC-08 |
 | Budget, guard (secret filtering), digest | Partial | attachment + log sanitizers | SC-08 |
 | Strategy-driven budgets | Partial | existing strategy enum (no second enum) | SC-08 |

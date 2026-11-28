@@ -1389,6 +1389,18 @@ export async function installTauriMock(
             }
             return row ? { ...row } : null;
           }
+          // SC-07 context index: nothing enabled in the mock.
+          case 'context_index_status':
+            return { workspaceId: String(args.workspaceId ?? ''), repos: [], storageWarning: null };
+          case 'context_index_enable':
+          case 'context_index_clear':
+            return null;
+          case 'context_index_start':
+            return 'mock-op';
+          case 'context_index_cancel':
+            return false;
+          case 'context_search':
+            return [];
           default:
             if (cmd.startsWith('plugin:')) return null;
             throw new Error(`Unhandled mocked Tauri IPC command: ${cmd}`);

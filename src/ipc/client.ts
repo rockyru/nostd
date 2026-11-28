@@ -1383,3 +1383,61 @@ export function formatIpcError(err: unknown): string {
   }
   return String(err);
 }
+
+// SC-07: opt-in context index. Ids only; the backend resolves the scope.
+import type {
+  ContextIndexProgress,
+  ContextIndexStatus,
+  ContextSearchHit,
+} from './types';
+
+export async function contextIndexStatus(workspaceId: string): Promise<ContextIndexStatus> {
+  return invoke<ContextIndexStatus>('context_index_status', { workspaceId });
+}
+
+export async function contextIndexEnable(
+  workspaceId: string,
+  repoId: string,
+  enabled: boolean,
+): Promise<void> {
+  return invoke<void>('context_index_enable', { workspaceId, repoId, enabled });
+}
+
+/** Queues a reconcile scan (`rebuild` re-reads every file). Returns the operation id. */
+export async function contextIndexStart(
+  workspaceId: string,
+  repoIds: string[],
+  rebuild = false,
+): Promise<string> {
+  return invoke<string>('context_index_start', { workspaceId, repoIds, rebuild });
+}
+
+export async function contextIndexCancel(opId: string): Promise<boolean> {
+  return invoke<boolean>('context_index_cancel', { opId });
+}
+
+export async function contextIndexClear(workspaceId: string, repoId: string): Promise<void> {
+  return invoke<void>('context_index_clear', { workspaceId, repoId });
+}
+
+export async function contextSearch(
+  workspaceId: string,
+  repoIds: string[],
+  query: string,
+  limit?: number,
+): Promise<ContextSearchHit[]> {
+  return invoke<ContextSearchHit[]>('context_search', {
+    workspaceId,
+    repoIds,
+    query,
+    limit: limit ?? null,
+  });
+}
+
+export async function onContextIndexProgress(
+  handler: (payload: ContextIndexProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<ContextIndexProgress>('context:index-progress', (event) =>
+    handler(event.payload),
+  );
+}

@@ -1216,3 +1216,60 @@ export interface RepoReviewPolicy {
   exclude: string[];
   requireHumanApproval: boolean;
 }
+
+// SC-07: opt-in context index.
+
+export type ContextIndexState =
+  | 'not_indexed'
+  | 'indexing'
+  | 'ready'
+  | 'stale'
+  | 'failed'
+  | 'canceled';
+
+export interface ContextRepoIndexStatus {
+  repoId: string;
+  name: string;
+  enabled: boolean;
+  status: ContextIndexState;
+  fileCount: number;
+  chunkCount: number;
+  generation: number;
+  lastScanMs: number | null;
+  message: string | null;
+  /** Operation of the queued or running job, if any. */
+  opId: string | null;
+  queued: boolean;
+  filesDone: number;
+  filesTotal: number;
+}
+
+export interface ContextIndexStatus {
+  workspaceId: string;
+  repos: ContextRepoIndexStatus[];
+  storageWarning: string | null;
+}
+
+export interface ContextIndexProgress {
+  opId: string;
+  sequence: number;
+  workspaceId: string;
+  repoId: string;
+  phase: 'indexing' | 'updated' | 'ready' | 'canceled' | 'failed';
+  filesDone: number;
+  filesTotal: number;
+  message: string | null;
+}
+
+export interface ContextSearchHit {
+  repoId: string;
+  relativePath: string;
+  startLine: number;
+  endLine: number;
+  snippetStartLine: number;
+  snippet: string;
+  /** SQLite FTS5 bm25: lower (more negative) is a better match. */
+  bm25: number;
+  /** Characters / 4; an estimate, not a tokenizer count. */
+  estimatedTokens: number;
+}
