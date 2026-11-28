@@ -1512,6 +1512,8 @@ import type {
   ContextPackagePreview,
   ContextPackageSummary,
   ContextRequest,
+  ContextStrategy,
+  TaskContextStage,
 } from './types';
 
 /** Builds a package off the UI thread; returns the manifest (no bodies). */
@@ -1625,6 +1627,40 @@ export async function speckitImport(
 
 export async function exportSpec(workspaceId: string, specId: string): Promise<SpecExport> {
   return invoke<SpecExport>('spec_export', { workspaceId, specId });
+}
+
+/** SC-09: REQ keys of the linked spec (validated against spec.md in Rust). */
+export async function setTaskRequirements(
+  workspaceId: string,
+  taskId: string,
+  expectedRevision: number,
+  requirementKeys: string[],
+): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_set_requirements', {
+    workspaceId,
+    taskId,
+    expectedRevision,
+    requirementKeys,
+  });
+}
+
+/** SC-09: a stage context package for a task (manifest only; nothing is sent). */
+export async function taskContextBuild(
+  workspaceId: string,
+  taskId: string,
+  stage: TaskContextStage,
+  budgetTokens: number | null,
+  strategy: ContextStrategy | null,
+  opId: string | null,
+): Promise<ContextManifest> {
+  return invoke<ContextManifest>('task_context_build', {
+    workspaceId,
+    taskId,
+    stage,
+    budgetTokens,
+    strategy,
+    opId,
+  });
 }
 
 export async function setTaskSpec(

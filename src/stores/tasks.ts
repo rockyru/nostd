@@ -9,6 +9,7 @@ import {
   listTasks,
   setTaskDependencies,
   linkTaskPlan,
+  setTaskRequirements,
   setTaskSpec,
   setTaskWorkflowMode,
   startTaskRun,
@@ -176,6 +177,8 @@ export const useTasksStore = defineStore('tasks', () => {
   const setDependencies = (ids: string[]) =>
     mutate((ws, d) => setTaskDependencies(ws, d.id, d.revision, ids));
   const setSpec = (specId: string | null) => mutate((ws, d) => setTaskSpec(ws, d.id, d.revision, specId));
+  const setRequirements = (keys: string[]) =>
+    mutate((ws, d) => setTaskRequirements(ws, d.id, d.revision, keys));
   const setWorkflowMode = (mode: WorkflowMode) =>
     mutate((ws, d) => setTaskWorkflowMode(ws, d.id, mode, d.revision));
   const linkPlan = (planId: string | null) => mutate((ws, d) => linkTaskPlan(ws, d.id, d.revision, planId));
@@ -206,6 +209,7 @@ export const useTasksStore = defineStore('tasks', () => {
     archive,
     setDependencies,
     setSpec,
+    setRequirements,
     setWorkflowMode,
     linkPlan,
     startRun,

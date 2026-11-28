@@ -16,7 +16,8 @@ use crate::context::retrieve::{
     EvidenceKind,
 };
 use crate::context::retrieve::{
-    neutralize_body, retrieve, ContextRequest, RetrievalRoot, RENDER_REPO_NAME_CHARS,
+    neutralize_body, retrieve_with, ContextRequest, RetrievalRoot, TaskContextMeta,
+    RENDER_REPO_NAME_CHARS,
 };
 use crate::context::sha256_hex;
 use crate::context::ContextService;
@@ -321,9 +322,47 @@ impl ContextService {
             .unwrap_or_else(|| format!("ctxr-{}", uuid::Uuid::new_v4()));
         let flag = self.register_retrieval(&op);
         let deadline = Instant::now() + req.strategy.params().time_bound;
-        let res = retrieve(self.db(), roots, req, &flag, deadline);
+        let res = retrieve_with(self.db(), roots, req, &[], &flag, deadline);
         self.finish_retrieval(&op, &flag);
         let m = new_manifest(res?);
+        persist(self.db(), &m)?;
+        Ok(m)
+    }
+
+    /// A task stage package (SC-09): mandatory spec items, task provenance
+    /// (in the digest) and extra warnings. `spec_heads` adds repositories
+    /// that only hold spec items (the spec's home) so preview can resolve
+    /// them; nothing beyond `roots` is searched.
+    pub fn retrieve_task(
+        &self,
+        roots: &[RetrievalRoot],
+        req: &ContextRequest,
+        spec_items: &[crate::context::retrieve::ContextEvidence],
+        spec_heads: &[(String, Option<String>)],
+        meta: TaskContextMeta,
+        warnings: Vec<String>,
+    ) -> Result<ContextManifest, AppError> {
+        req.validate()?;
+        let op = req
+            .op_id
+            .clone()
+            .unwrap_or_else(|| format!("ctxr-{}", uuid::Uuid::new_v4()));
+        let flag = self.register_retrieval(&op);
+        let deadline = Instant::now() + req.strategy.params().time_bound;
+        let res = retrieve_with(self.db(), roots, req, spec_items, &flag, deadline);
+        self.finish_retrieval(&op, &flag);
+        let mut body = res?;
+        for (id, head) in spec_heads {
+            if !body.repo_ids.contains(id) {
+                body.repo_ids.push(id.clone());
+                body.heads.insert(id.clone(), head.clone());
+            }
+        }
+        let mut all = warnings;
+        all.append(&mut body.warnings);
+        body.warnings = all;
+        body.task_context = Some(meta);
+        let m = new_manifest(body);
         persist(self.db(), &m)?;
         Ok(m)
     }

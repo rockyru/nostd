@@ -43,6 +43,7 @@ pub use plans::{
     SpecGateFacts, Stage, StageRun, StageState, TaskGates, WorkflowMode,
 };
 mod templates;
+mod traceability;
 pub use templates::{StructureEntry, WorkspaceTemplate};
 
 const DEFAULT_SETTINGS_KEY: &str = "workbench";
@@ -1853,7 +1854,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 17;
+const LATEST_SCHEMA_VERSION: u32 = 18;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2712,6 +2713,37 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (17, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v18: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 18",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 18 && has_v18.is_none() {
+        // Task -> requirement links (SC-09): which REQ keys of the task's
+        // linked spec it addresses. Keys are validated against the spec's
+        // current spec.md in Rust; the rows are cleared when the spec link
+        // changes.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_requirements (
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                requirement_key TEXT NOT NULL,
+                created_ms INTEGER NOT NULL,
+                PRIMARY KEY (task_id, requirement_key)
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (18, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

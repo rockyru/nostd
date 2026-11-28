@@ -311,6 +311,7 @@ export async function installTauriMock(
             return !active || ['running', 'awaiting_input', 'awaiting_approval', 'validating', 'reviewing'].includes(to);
           }),
           runs: [...t.runs].reverse(),
+          requirementKeys: [...((t as { requirementKeys?: string[] }).requirementKeys ?? [])],
         };
       };
       const findTask = (args: Record<string, unknown>) => {
@@ -981,6 +982,73 @@ export async function installTauriMock(
           case 'spec_export': {
             const sp = findSpec(args);
             return { dirName: sp.relDir.split('/').pop(), files: [{ name: 'spec.md', content: sp.content }] };
+          }
+          case 'task_set_requirements': {
+            const t = findTask(args);
+            (t as Record<string, unknown>).requirementKeys = [...((args.requirementKeys as string[]) ?? [])].sort();
+            touchTask(t);
+            return taskDetail(t);
+          }
+          // SC-09 stage package: mandatory spec lines first, then instructions.
+          case 'task_context_build': {
+            const t = findTask(args);
+            const repoId = t.repoIds[0] ?? 'repo';
+            const keys = ((t as { requirementKeys?: string[] }).requirementKeys ?? []).length
+              ? ((t as { requirementKeys?: string[] }).requirementKeys as string[])
+              : ['REQ-001'];
+            const spec = (rel: string, line: number, reason: string) => ({
+              repoId,
+              relativePath: rel,
+              startLine: line,
+              endLine: line,
+              contentHash: 'h',
+              reasonCodes: [reason],
+              estimatedTokens: 20,
+              stale: false,
+              kind: 'spec',
+              category: 'spec',
+            });
+            return {
+              packageId: '0f3c2a1b-0000-4000-8000-000000000009',
+              digest: 'e'.repeat(64),
+              createdAtMs: Date.now(),
+              workspaceId: t.workspaceId,
+              repoIds: [...t.repoIds],
+              taskId: t.id,
+              purpose: 'implement',
+              strategy: 'balanced',
+              query: t.title,
+              explicitPaths: [],
+              includeDiff: false,
+              evidence: [
+                spec('.nostd/specs/SPEC-001-login/spec.md', 5, 'required_requirement'),
+                {
+                  ...spec('AGENTS.md', 1, 'required_instruction'),
+                  endLine: 40,
+                  kind: 'instruction',
+                  category: 'instructions',
+                },
+                spec('.nostd/specs/SPEC-001-login/spec.md', 10, 'required_acceptance_criterion'),
+              ],
+              estimatedTokens: 900,
+              budget: 12000,
+              tokenizerId: 'chars/4-estimate',
+              warnings: (t as Record<string, unknown>).specId
+                ? []
+                : ['spec_missing: the task is in a spec mode but links no spec; no requirements were included'],
+              excludedCounts: { budget: 0, denied: 0, duplicate: 0, secrets: 0, stale: 0, unreadable: 0 },
+              allocation: {},
+              heads: { [repoId]: 'abc123' },
+              taskContext: {
+                taskId: t.id,
+                stage: args.stage,
+                specId: (t as Record<string, unknown>).specId ?? null,
+                specRevisionHash: 'a'.repeat(64),
+                planRevisionHash: null,
+                requirementIds: keys,
+                specApproved: true,
+              },
+            };
           }
           case 'task_set_spec': {
             const t = findTask(args);

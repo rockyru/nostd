@@ -272,6 +272,7 @@ pub fn run() {
             commands::specs::spec_set_clarification,
             commands::specs::spec_export,
             commands::specs::task_set_spec,
+            commands::specs::task_set_requirements,
             commands::specs::speckit_discover,
             commands::specs::speckit_import_preview,
             commands::specs::speckit_import,
@@ -292,6 +293,7 @@ pub fn run() {
             commands::context::context_package_preview,
             commands::context::context_package_render,
             commands::context::context_package_list,
+            commands::context::task_context_build,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

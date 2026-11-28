@@ -197,6 +197,28 @@ pub fn task_set_spec(
     )
 }
 
+/// Replaces the requirement keys a task addresses (SC-09); every key must
+/// exist in the linked spec's current spec.md.
+#[tauri::command]
+pub async fn task_set_requirements(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+    expected_revision: i64,
+    requirement_keys: Vec<String>,
+) -> Result<TaskDetail, AppError> {
+    blocking(app, move |s| {
+        specs::stage_context::set_task_requirements(
+            &s.storage,
+            &workspace_id,
+            &task_id,
+            expected_revision,
+            &requirement_keys,
+        )
+    })
+    .await
+}
+
 /// Read-only Spec Kit discovery of one repository (SC-05). Writes nothing.
 #[tauri::command]
 pub async fn speckit_discover(

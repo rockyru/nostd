@@ -1269,6 +1269,13 @@ impl StorageService {
                     Some(_) => {}
                 }
             }
+            // Requirement links belong to the previous spec (SC-09).
+            tx.execute(
+                "DELETE FROM task_requirements WHERE task_id = ?1
+                 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND spec_id IS NOT ?2)",
+                params![task_id, spec_id],
+            )
+            .map_err(map_sqlite_err)?;
             tx.execute(
                 "UPDATE tasks SET spec_id = ?3, revision = revision + 1, updated_ms = ?4
                  WHERE id = ?1 AND revision = ?2",

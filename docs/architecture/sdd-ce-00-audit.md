@@ -101,7 +101,7 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Budget, guard (secret filtering), digest | Exists (SC-08) | attachment + log sanitizers (`contains_likely_secret`), deny list re-applied, re-read + hash check | SC-08 |
 | Strategy-driven budgets | Exists (SC-08) | existing strategy enum (no second enum); tunable defaults | SC-08 |
 | Inspector Context section with evidence | Exists (SC-08) | Context tab "nostd context package" section, composer text attachment | SC-08 |
-| Stage-specific packages from requirement ids | Missing | — | SC-09 |
+| Stage-specific packages from requirement ids | Exists (SC-09) | SC-08 retrieval + `task_requirements` links, `task_context_build` | SC-09 |
 | Cross-repo retrieval within explicit scope | Missing | SC-01 scope | SC-12 |
 
 ### 2.6 Traceability, review, drift (SDD-009/010/015, CE-08)

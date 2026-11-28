@@ -56,6 +56,7 @@ function detail(over: Partial<TaskDetail> = {}): TaskDetail {
     specId: null,
     planId: null,
     createdMs: 1,
+    requirementKeys: [],
     repos: [{ repoId: 'r1', baseRef: null }],
     dependencies: [],
     dependents: [],

@@ -12,6 +12,7 @@
 pub mod files;
 pub mod parser;
 pub mod speckit;
+pub mod stage_context;
 pub mod workflow;
 
 use std::collections::HashMap;
@@ -806,5 +807,7 @@ pub fn contains_absolute_path(text: &str) -> bool {
         .any(|(i, w)| w[0].is_ascii_alphabetic() && w[1] == b':' && w[2] == b'\\' && boundary(i))
 }
 
+#[cfg(test)]
+mod stage_context_tests;
 #[cfg(test)]
 mod tests;

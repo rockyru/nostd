@@ -142,6 +142,8 @@ export interface TaskDetail extends TaskSummary {
   allowedTransitions: TaskState[];
   /** Newest first. */
   runs: TaskRun[];
+  /** REQ keys of the linked spec this task addresses (SC-09). */
+  requirementKeys: string[];
 }
 
 export interface TaskPage {
@@ -1336,7 +1338,9 @@ export type ContextReasonCode =
   | 'explicit_path'
   | 'changed_file'
   | 'diagnostic'
-  | 'required_instruction';
+  | 'required_instruction'
+  | 'required_requirement'
+  | 'required_acceptance_criterion';
 
 export interface ContextRequest {
   workspaceId: string;
@@ -1363,8 +1367,9 @@ export interface ContextEvidence {
   /** Characters / 4; an estimate. */
   estimatedTokens: number;
   stale: boolean;
-  kind: 'instruction' | 'code' | 'diff';
-  category: 'instructions' | 'code' | 'tests_contracts' | 'diff_diagnostics';
+  /** `spec`: a requirement / acceptance-criterion line of spec.md (SC-09). */
+  kind: 'instruction' | 'code' | 'diff' | 'spec';
+  category: 'instructions' | 'code' | 'tests_contracts' | 'diff_diagnostics' | 'spec';
 }
 
 export interface ContextCategoryUse {
@@ -1393,6 +1398,21 @@ export interface ContextManifest {
   excludedCounts: Record<string, number>;
   allocation: Record<string, ContextCategoryUse>;
   heads: Record<string, string | null>;
+  /** Set for task stage packages (SC-09); part of the digest. */
+  taskContext?: TaskContextMeta;
+}
+
+/** SC-09 stages; each maps to a retrieval purpose in Rust. */
+export type TaskContextStage = 'specify' | 'plan' | 'implement' | 'validate' | 'review' | 'converge';
+
+export interface TaskContextMeta {
+  taskId: string;
+  stage: TaskContextStage;
+  specId: string | null;
+  specRevisionHash: string | null;
+  planRevisionHash: string | null;
+  requirementIds: string[];
+  specApproved: boolean;
 }
 
 export type ContextPreviewStatus = 'ok' | 'stale' | 'missing' | 'denied' | 'secret';
