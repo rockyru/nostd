@@ -635,7 +635,7 @@ pub async fn context_memory_edit(
     memory_id: String,
     body: String,
     kind: Option<MemoryKind>,
-) -> Result<Memory, AppError> {
+) -> Result<MemoryWithConflicts, AppError> {
     memory_task(app, workspace_id, move |ctx, ws, _| {
         memory::edit(ctx.db(), ws, &memory_id, &body, kind)
     })

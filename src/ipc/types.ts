@@ -1888,6 +1888,8 @@ export interface SpeckitAffectedPath {
   path: string;
   exists: boolean;
   dirty: boolean;
+  /** Gitignored: contents are hashed and Run needs an acknowledgement. */
+  ignored: boolean;
 }
 
 export interface SpeckitActionPreview {
@@ -1897,6 +1899,7 @@ export interface SpeckitActionPreview {
   /** Resolved binary; null = not installed (Run disabled). */
   binary: string | null;
   paths: SpeckitAffectedPath[];
+  requiresAck: boolean;
   blocked: boolean;
   blockReason: string | null;
   expiresMs: number;
@@ -1920,7 +1923,7 @@ export interface SpeckitActionResult {
 // Approved engineering memory and checkpoints (SC-14)
 
 export type MemoryKind = 'decision' | 'convention' | 'fact' | 'blocker' | 'checkpoint' | 'review_finding';
-export type MemoryOrigin = 'user' | 'agent_proposal' | 'review';
+export type MemoryOrigin = 'user' | 'agent_proposal' | 'review' | 'task';
 export type MemoryStatus = 'pending' | 'approved' | 'rejected' | 'stale' | 'superseded';
 
 export interface MemorySourceFile {
@@ -1970,7 +1973,7 @@ export interface MemoryInput {
   files?: { repoId: string; path: string; startLine: number; endLine: number }[];
   taskId?: string | null;
   reviewRunId?: string | null;
-  /** true: pending until approved (proposal from a review finding or task). */
+  /** true: pending until approved (proposal from a review finding or task; origin `review` / `task`). */
   propose?: boolean;
   expiresMs?: number | null;
 }

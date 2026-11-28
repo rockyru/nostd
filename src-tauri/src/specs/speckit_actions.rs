@@ -11,7 +11,7 @@
 //! artifacts exist: exit code 0 alone is never success. `--force` is never
 //! passed and extensions are never installed.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
@@ -110,11 +110,14 @@ pub fn build_argv(action: &SpeckitAction) -> Result<Vec<String>, AppError> {
 }
 
 /// Documented paths the action may change (relative; dirs end with `/`).
+/// `.specify/` covers the constitution, init options and any other file
+/// already there.
 pub fn affected_paths(action: &SpeckitAction, root: &Path) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     match action {
         SpeckitAction::IntegrationStatus => {}
         SpeckitAction::InitHere { .. } | SpeckitAction::IntegrationUpgrade { .. } => {
+            out.push(".specify/".into());
             out.push(".specify/scripts/".into());
             out.push(".specify/templates/".into());
             if matches!(action, SpeckitAction::InitHere { .. })
@@ -135,6 +138,9 @@ pub struct AffectedPath {
     pub exists: bool,
     /// `git status` lists a change at or under this path.
     pub dirty: bool,
+    /// Ignored by git: changes would not show in `git status`, so its
+    /// contents are hashed and the run needs an explicit acknowledgement.
+    pub ignored: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -147,6 +153,8 @@ pub struct ActionPreview {
     /// Resolved binary path; `None` = not installed (Run disabled).
     pub binary: Option<String>,
     pub paths: Vec<AffectedPath>,
+    /// Existing gitignored documented paths; Run needs `acknowledge_ignored`.
+    pub requires_ack: bool,
     pub blocked: bool,
     /// Why Run is disabled, when it is.
     pub block_reason: Option<String>,
@@ -162,7 +170,8 @@ pub struct ActionResult {
     pub canceled: bool,
     /// Bounded, redacted stdout + stderr.
     pub output: String,
-    /// `git status` entries that appeared or changed during the run.
+    /// Files whose content hash differs before / after (documented paths,
+    /// files dirty before the run) plus new `git status` entries.
     pub changed_paths: Vec<String>,
     /// Changed paths outside the documented list.
     pub unexpected_paths: Vec<String>,
@@ -172,20 +181,71 @@ pub struct ActionResult {
     pub message: String,
 }
 
+/// Size and modification time of the binary at preview time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BinIdentity {
+    path: PathBuf,
+    len: u64,
+    mtime: Option<std::time::SystemTime>,
+}
+
+fn identity(path: &Path) -> Option<BinIdentity> {
+    let md = std::fs::metadata(path).ok()?;
+    Some(BinIdentity {
+        path: path.to_path_buf(),
+        len: md.len(),
+        mtime: md.modified().ok(),
+    })
+}
+
 struct Pending {
     workspace_id: String,
     repo_id: String,
     root: PathBuf,
     action: SpeckitAction,
-    program: PathBuf,
+    bin: BinIdentity,
     argv: Vec<String>,
     paths: Vec<AffectedPath>,
+    requires_ack: bool,
+    /// Hashes of every file under the documented paths and of the files
+    /// dirty at preview time.
+    snapshot: Snapshot,
     created: Instant,
 }
 
 fn previews() -> &'static Mutex<HashMap<String, Pending>> {
     static P: OnceLock<Mutex<HashMap<String, Pending>>> = OnceLock::new();
     P.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Repositories with an action running.
+fn running() -> &'static Mutex<HashSet<PathBuf>> {
+    static R: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Per-repository lock held while an action runs.
+struct RepoLock(PathBuf);
+
+impl RepoLock {
+    fn acquire(root: &Path) -> Result<Self, AppError> {
+        let mut set = running().lock().unwrap_or_else(|e| e.into_inner());
+        if !set.insert(root.to_path_buf()) {
+            return Err(AppError::Conflict(
+                "A Spec Kit action is already running in this repository".into(),
+            ));
+        }
+        Ok(Self(root.to_path_buf()))
+    }
+}
+
+impl Drop for RepoLock {
+    fn drop(&mut self) {
+        running()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
 }
 
 fn now_ms() -> i64 {
@@ -228,15 +288,110 @@ fn path_touches(path: &str, entry: &str) -> bool {
     }
 }
 
+/// `git check-ignore` for an existing path (no shell).
+fn is_ignored(root: &Path, rel: &str) -> bool {
+    std::process::Command::new(crate::platform::resolve_git_binary())
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["check-ignore", "-q", "--", rel.trim_end_matches('/')])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 fn path_state(root: &Path, paths: &[String], status: &BTreeSet<String>) -> Vec<AffectedPath> {
     paths
         .iter()
-        .map(|p| AffectedPath {
-            path: p.clone(),
-            exists: std::fs::symlink_metadata(root.join(p.trim_end_matches('/'))).is_ok(),
-            dirty: status.iter().any(|e| path_touches(p, entry_path(e))),
+        .map(|p| {
+            let exists = std::fs::symlink_metadata(root.join(p.trim_end_matches('/'))).is_ok();
+            AffectedPath {
+                path: p.clone(),
+                exists,
+                dirty: status.iter().any(|e| path_touches(p, entry_path(e))),
+                ignored: exists && is_ignored(root, p),
+            }
         })
         .collect()
+}
+
+/// Relative file path -> content hash (`symlink:<target>` for links,
+/// `large:<len>` past [`MAX_HASH_BYTES`]). Bounded by [`MAX_SNAPSHOT_FILES`].
+type Snapshot = BTreeMap<String, String>;
+const MAX_SNAPSHOT_FILES: usize = 5_000;
+const MAX_HASH_BYTES: u64 = 16 * 1024 * 1024;
+
+fn snap_file(root: &Path, rel: &str, out: &mut Snapshot) {
+    if out.len() >= MAX_SNAPSHOT_FILES || out.contains_key(rel) {
+        return;
+    }
+    let full = root.join(rel);
+    let Ok(md) = std::fs::symlink_metadata(&full) else {
+        return;
+    };
+    if md.file_type().is_symlink() {
+        let target = std::fs::read_link(&full)
+            .map(|t| t.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.insert(rel.to_string(), format!("symlink:{target}"));
+    } else if md.is_dir() {
+        let Ok(rd) = std::fs::read_dir(&full) else {
+            return;
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        for n in names {
+            if n == ".git" {
+                continue;
+            }
+            let child = if rel.is_empty() {
+                n
+            } else {
+                format!("{}/{n}", rel.trim_end_matches('/'))
+            };
+            snap_file(root, &child, out);
+        }
+    } else if md.len() > MAX_HASH_BYTES {
+        out.insert(rel.to_string(), format!("large:{}", md.len()));
+    } else if let Ok(bytes) = std::fs::read(&full) {
+        out.insert(rel.to_string(), crate::context::sha256_hex(&bytes));
+    }
+}
+
+/// Hashes everything under `paths` and the files of `status` entries.
+fn snapshot(root: &Path, paths: &[String], status: &BTreeSet<String>) -> Snapshot {
+    let mut out = Snapshot::new();
+    for p in paths {
+        snap_file(root, p.trim_end_matches('/'), &mut out);
+    }
+    for e in status {
+        let p = entry_path(e);
+        // Renames are "new\told" in some formats; keep the first path.
+        let p = p.split('\t').next().unwrap_or(p);
+        snap_file(root, p.trim_end_matches('/'), &mut out);
+    }
+    out
+}
+
+/// Files added, removed or changed between two snapshots.
+fn snapshot_diff(before: &Snapshot, after: &Snapshot) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (k, v) in before {
+        if after.get(k) != Some(v) {
+            out.insert(k.clone());
+        }
+    }
+    for k in after.keys() {
+        if !before.contains_key(k) {
+            out.insert(k.clone());
+        }
+    }
+    out
 }
 
 /// Preview of one canonical root. `bin` is the resolved binary (tests
@@ -252,7 +407,8 @@ pub fn preview_root(
     let status = status_entries(root)?.ok_or_else(|| {
         AppError::InvalidInput("Spec Kit actions need a git repository (dirty check)".into())
     })?;
-    let paths = path_state(root, &affected_paths(&action, root), &status);
+    let documented = affected_paths(&action, root);
+    let paths = path_state(root, &documented, &status);
     let mut argv = vec!["specify".to_string()];
     argv.extend(args.iter().cloned());
     let dirty: Vec<&str> = paths
@@ -260,7 +416,9 @@ pub fn preview_root(
         .filter(|p| p.dirty)
         .map(|p| p.path.as_str())
         .collect();
-    let block_reason = if bin.is_none() {
+    let requires_ack = paths.iter().any(|p| p.ignored);
+    let bin_id = bin.as_deref().and_then(identity);
+    let block_reason = if bin_id.is_none() {
         Some(
             "Install Spec Kit yourself (`uv tool install specify-cli`); nostd never installs it"
                 .to_string(),
@@ -280,11 +438,13 @@ pub fn preview_root(
         argv,
         binary: bin.as_ref().map(|b| b.to_string_lossy().into_owned()),
         paths: paths.clone(),
+        requires_ack,
         blocked: block_reason.is_some(),
         block_reason,
         expires_ms: now_ms() + PREVIEW_TTL.as_millis() as i64,
     };
-    if let (Some(program), false) = (bin, out.blocked) {
+    if let (Some(bin), false) = (bin_id, out.blocked) {
+        let snap = snapshot(root, &documented, &status);
         let mut map = previews().lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, p| p.created.elapsed() < PREVIEW_TTL);
         map.insert(
@@ -294,9 +454,11 @@ pub fn preview_root(
                 repo_id: repo_id.into(),
                 root: root.to_path_buf(),
                 action,
-                program,
+                bin,
                 argv: args,
                 paths,
+                requires_ack,
+                snapshot: snap,
                 created: Instant::now(),
             },
         );
@@ -320,21 +482,35 @@ pub fn preview(
     )
 }
 
-/// Runs a stored preview. `workspace_id` must match the preview's.
+/// Runs a stored preview. `workspace_id` must match the preview's;
+/// `acknowledge_ignored` is required when the preview found gitignored
+/// documented paths. `resolve` re-resolves the binary (production: the
+/// allowlist), which must still be the previewed file (path, size, mtime).
 pub fn run(
     workspace_id: &str,
     preview_id: &str,
+    acknowledge_ignored: bool,
+    resolve: &dyn Fn() -> Option<PathBuf>,
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<ActionResult, AppError> {
-    let p = previews()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(preview_id)
-        .ok_or_else(|| AppError::NotFound("Spec Kit action preview (expired or used)".into()))?;
-    if p.workspace_id != workspace_id {
-        return Err(AppError::NotFound("Spec Kit action preview".into()));
-    }
+    let p = {
+        let mut map = previews().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = map.get(preview_id) else {
+            return Err(AppError::NotFound(
+                "Spec Kit action preview (expired or used)".into(),
+            ));
+        };
+        if p.workspace_id != workspace_id {
+            return Err(AppError::NotFound("Spec Kit action preview".into()));
+        }
+        if p.requires_ack && !acknowledge_ignored {
+            return Err(AppError::InvalidInput(
+                "Acknowledge the gitignored paths this action may change first".into(),
+            ));
+        }
+        map.remove(preview_id).expect("present")
+    };
     if p.created.elapsed() >= PREVIEW_TTL {
         return Err(AppError::Conflict(
             "The preview expired; preview again".into(),
@@ -344,44 +520,64 @@ pub fn run(
     if build_argv(&p.action)? != p.argv {
         return Err(AppError::Conflict("Preview argv mismatch".into()));
     }
+    if resolve().as_deref().and_then(identity) != Some(p.bin.clone()) {
+        return Err(AppError::Conflict(
+            "The specify binary changed since the preview (path, size or mtime); preview again"
+                .into(),
+        ));
+    }
+    let _lock = RepoLock::acquire(&p.root)?;
     let before = status_entries(&p.root)?
         .ok_or_else(|| AppError::Conflict("The repository is no longer a git repository".into()))?;
-    let now = path_state(
-        &p.root,
-        &p.paths.iter().map(|x| x.path.clone()).collect::<Vec<_>>(),
-        &before,
-    );
-    if now != p.paths || now.iter().any(|x| x.dirty) {
+    let documented: Vec<String> = p.paths.iter().map(|x| x.path.clone()).collect();
+    let now = path_state(&p.root, &documented, &before);
+    let before_snap = snapshot(&p.root, &documented, &before);
+    if now != p.paths || now.iter().any(|x| x.dirty) || before_snap != p.snapshot {
         return Err(AppError::Conflict(
             "The affected paths changed since the preview; preview again".into(),
         ));
     }
     let out = validation::run_argv(
-        &p.program,
+        &p.bin.path,
         &p.argv,
         &p.root,
-        &validation::child_path(&p.program),
+        &validation::child_path(&p.bin.path),
         timeout,
         cancel,
     )?;
     let after = status_entries(&p.root)?.unwrap_or_default();
-    let changed_paths: Vec<String> = after
+    let mut changed: BTreeSet<String> = after
         .difference(&before)
-        .map(|e| entry_path(e).to_string())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
+        .map(|e| entry_path(e).trim_end_matches('/').to_string())
         .collect();
-    let documented: Vec<&str> = p.paths.iter().map(|x| x.path.as_str()).collect();
-    let unexpected_paths: Vec<String> = changed_paths
+    // Content comparison: documented paths (including ignored ones), files
+    // dirty before, and anything git now reports.
+    let after_snap = snapshot(
+        &p.root,
+        &documented,
+        &before.union(&after).cloned().collect(),
+    );
+    changed.extend(snapshot_diff(&before_snap, &after_snap));
+    // A directory entry is redundant when its files are listed.
+    let changed_paths: Vec<String> = changed
         .iter()
         .filter(|c| {
-            !documented.iter().any(|d| path_touches(d, c))
-                && !c.starts_with(".specify/")
-                && c.as_str() != ".specify/"
+            !changed
+                .iter()
+                .any(|o| o != *c && o.starts_with(&format!("{c}/")))
         })
         .cloned()
         .collect();
-    let cli = speckit::detect_cli(Some(p.program.clone()), VERSION_TIMEOUT);
+    let unexpected_paths: Vec<String> = changed_paths
+        .iter()
+        .filter(|c| {
+            !documented
+                .iter()
+                .any(|d| path_touches(d, c) || d.trim_end_matches('/') == c.as_str())
+        })
+        .cloned()
+        .collect();
+    let cli = speckit::detect_cli(Some(p.bin.path.clone()), VERSION_TIMEOUT);
     let disc = speckit::discover_root(&p.root, &p.repo_id, cli)?;
     let artifacts_ok = match p.action {
         SpeckitAction::InitHere { .. } | SpeckitAction::IntegrationUpgrade { .. } => {

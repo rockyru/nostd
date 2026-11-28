@@ -237,7 +237,9 @@ fn secrets_and_bad_input_are_refused() {
         .unwrap()
         .memory;
     assert!(edit(&f.db, "w", &m.id, &body, None).is_err());
-    let e = edit(&f.db, "w", &m.id, "better", Some(MemoryKind::Decision)).unwrap();
+    let e = edit(&f.db, "w", &m.id, "better", Some(MemoryKind::Decision))
+        .unwrap()
+        .memory;
     assert_eq!((e.body.as_str(), e.kind), ("better", MemoryKind::Decision));
 }
 
@@ -411,4 +413,72 @@ fn delete_and_export() {
     assert_eq!(delete_all(&f.db, "w").unwrap(), 1);
     assert!(all(&f.db, "w").unwrap().is_empty());
     assert_eq!(all(&f.db, "x").unwrap().len(), 1);
+}
+
+#[test]
+fn task_proposals_have_origin_task_and_edits_recheck_conflicts() {
+    let f = fx();
+    let mut i = input(MemoryKind::Decision, "From the task", true);
+    i.task_id = Some("t1".into());
+    let p = create(&f.db, "w", &i, &f.roots).unwrap().memory;
+    assert_eq!(
+        (p.origin, p.status),
+        (MemoryOrigin::Task, MemoryStatus::Pending)
+    );
+    let a = create(
+        &f.db,
+        "w",
+        &input(MemoryKind::Convention, "One", false),
+        &f.roots,
+    )
+    .unwrap()
+    .memory;
+    let b = create(&f.db, "w", &input(MemoryKind::Fact, "Two", false), &f.roots)
+        .unwrap()
+        .memory;
+    // Editing b into a convention on the same range now contradicts a.
+    let e = edit(
+        &f.db,
+        "w",
+        &b.id,
+        "Two, now a convention",
+        Some(MemoryKind::Convention),
+    )
+    .unwrap();
+    assert_eq!(e.conflicts.len(), 1);
+    assert_eq!(e.conflicts[0].id, a.id);
+}
+
+#[test]
+fn retrieval_and_staleness_are_not_capped() {
+    let f = fx();
+    for n in 0..(MAX_LIST + 20) {
+        let mut i = input(MemoryKind::Fact, &format!("fact {n}"), n % 2 == 0);
+        i.files.clear();
+        create(&f.db, "w", &i, &f.roots).unwrap();
+    }
+    let approved = retrieval_items(&f.db, "w", &["r".to_string()], None, &f.roots).unwrap();
+    assert_eq!(approved.len(), (MAX_LIST + 20) / 2);
+    assert_eq!(live(&f.db, "w").unwrap().len(), MAX_LIST + 20);
+    assert_eq!(all(&f.db, "w").unwrap().len(), MAX_LIST);
+}
+
+#[test]
+fn hash_cache_follows_size_and_mtime() {
+    let f = fx();
+    let r = SourceFileRef {
+        repo_id: "r".into(),
+        path: "src/config.rs".into(),
+        start_line: 2,
+        end_line: 2,
+        content_hash: String::new(),
+    };
+    let h1 = hash_lines(&f.roots, &r).unwrap();
+    assert_eq!(hash_lines(&f.roots, &r).unwrap(), h1);
+    write(
+        &f.root,
+        "src/config.rs",
+        "pub fn parse_config() {}\n// changed line here!!\nfn other() {}\n",
+    );
+    assert_ne!(hash_lines(&f.roots, &r).unwrap(), h1);
 }

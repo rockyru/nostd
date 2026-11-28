@@ -74,8 +74,16 @@ fn init(key: &str) -> SpeckitAction {
     }
 }
 
-fn run_now(id: &str) -> Result<ActionResult, AppError> {
-    run("ws", id, Duration::from_secs(20), &AtomicBool::new(false))
+fn run_with(f: &Fx, id: &str, ack: bool, timeout: Duration) -> Result<ActionResult, AppError> {
+    let bin = f.bin.clone();
+    run(
+        "ws",
+        id,
+        ack,
+        &move || Some(bin.clone()),
+        timeout,
+        &AtomicBool::new(false),
+    )
 }
 
 #[test]
@@ -145,7 +153,7 @@ fn not_installed_disables_run() {
         .block_reason
         .unwrap()
         .contains("uv tool install specify-cli"));
-    assert!(run_now(&p.preview_id).is_err());
+    assert!(run_with(&f, &p.preview_id, false, Duration::from_secs(20)).is_err());
 }
 
 #[test]
@@ -158,7 +166,7 @@ fn init_runs_and_verifies_artifacts() {
         p.argv,
         ["specify", "init", "--here", "--integration", "claude"]
     );
-    let r = run_now(&p.preview_id).unwrap();
+    let r = run_with(&f, &p.preview_id, false, Duration::from_secs(20)).unwrap();
     assert!(r.success, "{}", r.message);
     assert_eq!(r.exit_code, Some(0));
     assert!(r.changed_paths.iter().any(|c| c.starts_with(".specify")));
@@ -170,7 +178,7 @@ fn init_runs_and_verifies_artifacts() {
     );
     assert!(!f.argv_log().contains("--force"));
     // A preview is single-use.
-    assert!(run_now(&p.preview_id).is_err());
+    assert!(run_with(&f, &p.preview_id, false, Duration::from_secs(20)).is_err());
 }
 
 #[test]
@@ -185,7 +193,7 @@ fn dirty_affected_path_blocks() {
         .paths
         .iter()
         .any(|x| x.path == ".claude/skills/" && x.dirty && x.exists));
-    assert!(run_now(&p.preview_id).is_err());
+    assert!(run_with(&f, &p.preview_id, false, Duration::from_secs(20)).is_err());
     assert_eq!(f.argv_log(), "");
     // Unrelated dirty files do not block.
     let f = fx();
@@ -201,7 +209,10 @@ fn dirty_state_change_after_preview_is_refused() {
     let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
     fs::create_dir_all(f.root.join(".github/prompts")).unwrap();
     fs::write(f.root.join(".github/prompts/p.md"), "x\n").unwrap();
-    assert!(matches!(run_now(&p.preview_id), Err(AppError::Conflict(_))));
+    assert!(matches!(
+        run_with(&f, &p.preview_id, false, Duration::from_secs(20)),
+        Err(AppError::Conflict(_))
+    ));
     assert_eq!(f.argv_log(), "");
 }
 
@@ -216,12 +227,15 @@ fn expired_preview_is_refused() {
             .checked_sub(PREVIEW_TTL + Duration::from_secs(1))
             .unwrap();
     }
-    assert!(run_now(&p.preview_id).is_err());
+    assert!(run_with(&f, &p.preview_id, false, Duration::from_secs(20)).is_err());
     // Another workspace cannot run a preview.
     let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
+    let bin = f.bin.clone();
     assert!(run(
         "other",
         &p.preview_id,
+        false,
+        &move || Some(bin.clone()),
         Duration::from_secs(5),
         &AtomicBool::new(false)
     )
@@ -233,7 +247,7 @@ fn exit_zero_without_artifacts_is_failure() {
     let f = fx();
     f.mode("noop");
     let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
-    let r = run_now(&p.preview_id).unwrap();
+    let r = run_with(&f, &p.preview_id, false, Duration::from_secs(20)).unwrap();
     assert_eq!(r.exit_code, Some(0));
     assert!(!r.success);
     assert!(r.message.contains("missing"));
@@ -245,7 +259,7 @@ fn nonzero_exit_is_failure() {
     let f = fx();
     f.mode("fail");
     let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
-    let r = run_now(&p.preview_id).unwrap();
+    let r = run_with(&f, &p.preview_id, false, Duration::from_secs(20)).unwrap();
     assert!(!r.success);
     assert_eq!(r.exit_code, Some(1));
     assert!(r.output.contains("failure"));
@@ -257,13 +271,7 @@ fn timeout_kills_the_run() {
     f.mode("sleep");
     let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
     let started = Instant::now();
-    let r = run(
-        "ws",
-        &p.preview_id,
-        Duration::from_millis(300),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    let r = run_with(&f, &p.preview_id, false, Duration::from_millis(300)).unwrap();
     assert!(r.timed_out);
     assert!(!r.success);
     assert!(started.elapsed() < Duration::from_secs(10));
@@ -274,7 +282,11 @@ fn upgrade_and_status() {
     let f = fx();
     f.mode("ok");
     let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
-    assert!(run_now(&p.preview_id).unwrap().success);
+    assert!(
+        run_with(&f, &p.preview_id, false, Duration::from_secs(20))
+            .unwrap()
+            .success
+    );
     git(&f.root, &["add", "."]);
     git(&f.root, &["commit", "-qm", "speckit"]);
     let up = SpeckitAction::IntegrationUpgrade {
@@ -283,7 +295,7 @@ fn upgrade_and_status() {
     };
     let p = preview_root("ws", "r", &f.root, up, Some(f.bin.clone())).unwrap();
     assert!(!p.paths.iter().any(|x| x.path == CONSTITUTION));
-    let r = run_now(&p.preview_id).unwrap();
+    let r = run_with(&f, &p.preview_id, false, Duration::from_secs(20)).unwrap();
     assert!(r.success, "{}", r.message);
     assert_eq!(r.changed_paths, [".specify/scripts/setup.sh"]);
     git(&f.root, &["commit", "-qam", "up"]);
@@ -296,7 +308,7 @@ fn upgrade_and_status() {
     )
     .unwrap();
     assert!(p.paths.is_empty());
-    let r = run_now(&p.preview_id).unwrap();
+    let r = run_with(&f, &p.preview_id, false, Duration::from_secs(20)).unwrap();
     assert!(r.success, "{}", r.message);
     assert!(r.output.contains("status ok"));
     assert!(r.changed_paths.is_empty());
@@ -306,4 +318,118 @@ fn upgrade_and_status() {
 fn not_a_git_repo_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     assert!(preview_root("ws", "r", tmp.path(), init("claude"), None).is_err());
+}
+
+#[test]
+fn specify_dir_is_in_the_dirty_check_and_content_changes_are_reported() {
+    let f = fx();
+    f.mode("ok");
+    fs::create_dir_all(f.root.join(".specify")).unwrap();
+    fs::write(f.root.join(".specify/init-options.json"), "{}\n").unwrap();
+    let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
+    assert!(p.blocked, "untracked .specify/ file must block");
+    assert!(p.paths.iter().any(|x| x.path == ".specify/" && x.dirty));
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-qm", "opts"]);
+    let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
+    assert!(!p.blocked);
+    let r = run_with(&f, &p.preview_id, false, Duration::from_secs(20)).unwrap();
+    assert!(r.success, "{}", r.message);
+    assert!(
+        r.changed_paths
+            .contains(&".specify/scripts/setup.sh".to_string()),
+        "{:?}",
+        r.changed_paths
+    );
+    assert!(r
+        .changed_paths
+        .contains(&".claude/skills/speckit.md".to_string()));
+    assert!(!r
+        .changed_paths
+        .contains(&".specify/init-options.json".to_string()));
+}
+
+#[test]
+fn ignored_paths_need_acknowledgement_and_are_hashed() {
+    let f = fx();
+    f.mode("ok");
+    fs::write(f.root.join(".gitignore"), ".claude/\n").unwrap();
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-qm", "ignore"]);
+    fs::create_dir_all(f.root.join(".claude/skills")).unwrap();
+    fs::write(f.root.join(".claude/skills/speckit.md"), "mine\n").unwrap();
+    let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
+    assert!(!p.blocked);
+    assert!(p.requires_ack);
+    assert!(p
+        .paths
+        .iter()
+        .any(|x| x.path == ".claude/skills/" && x.ignored && !x.dirty));
+    assert!(matches!(
+        run_with(&f, &p.preview_id, false, Duration::from_secs(20)),
+        Err(AppError::InvalidInput(_))
+    ));
+    assert_eq!(f.argv_log(), "");
+    // The preview survives a missing acknowledgement.
+    let r = run_with(&f, &p.preview_id, true, Duration::from_secs(20)).unwrap();
+    assert!(r.success);
+    // The ignored file was overwritten: reported through its hash.
+    assert!(
+        r.changed_paths
+            .contains(&".claude/skills/speckit.md".to_string()),
+        "{:?}",
+        r.changed_paths
+    );
+}
+
+#[test]
+fn ignored_file_edit_after_preview_is_refused() {
+    let f = fx();
+    fs::write(f.root.join(".gitignore"), ".claude/\n").unwrap();
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-qm", "ignore"]);
+    fs::create_dir_all(f.root.join(".claude/skills")).unwrap();
+    fs::write(f.root.join(".claude/skills/a.md"), "1\n").unwrap();
+    let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
+    fs::write(f.root.join(".claude/skills/a.md"), "2\n").unwrap();
+    assert!(matches!(
+        run_with(&f, &p.preview_id, true, Duration::from_secs(20)),
+        Err(AppError::Conflict(_))
+    ));
+}
+
+#[test]
+fn changed_binary_is_refused() {
+    let f = fx();
+    let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
+    let mut s = fs::read_to_string(&f.bin).unwrap();
+    s.push_str("# changed\n");
+    fs::write(&f.bin, s).unwrap();
+    assert!(matches!(
+        run_with(&f, &p.preview_id, false, Duration::from_secs(20)),
+        Err(AppError::Conflict(_))
+    ));
+    let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
+    assert!(run(
+        "ws",
+        &p.preview_id,
+        false,
+        &|| None,
+        Duration::from_secs(5),
+        &AtomicBool::new(false)
+    )
+    .is_err());
+    assert_eq!(f.argv_log(), "");
+}
+
+#[test]
+fn one_action_per_repository_at_a_time() {
+    let f = fx();
+    let _held = RepoLock::acquire(&f.root).unwrap();
+    let p = preview_root("ws", "r", &f.root, init("claude"), Some(f.bin.clone())).unwrap();
+    assert!(matches!(
+        run_with(&f, &p.preview_id, false, Duration::from_secs(5)),
+        Err(AppError::Conflict(_))
+    ));
+    assert!(RepoLock::acquire(&f.root).is_err());
 }

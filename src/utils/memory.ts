@@ -58,7 +58,8 @@ export function memorySourceLabel(m: MemoryRecord): string | null {
 export function memoryOriginLabel(m: MemoryRecord): string {
   if (m.origin === 'review') return 'from review';
   if (m.origin === 'agent_proposal') return 'agent proposal';
-  return m.sourceRefs.taskId ? 'from task' : 'added by you';
+  if (m.origin === 'task') return 'from task';
+  return 'added by you';
 }
 
 export function memoryExportFileName(workspaceName: string, nowMs: number): string {

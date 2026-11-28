@@ -295,12 +295,15 @@ pub async fn speckit_action_run(
     app: AppHandle,
     workspace_id: String,
     preview_id: String,
+    acknowledge_ignored: Option<bool>,
 ) -> Result<speckit_actions::ActionResult, AppError> {
     blocking(app, move |_s| {
         let flag = validation::register_op(&preview_id);
         let res = speckit_actions::run(
             &workspace_id,
             &preview_id,
+            acknowledge_ignored.unwrap_or(false),
+            &crate::platform::resolve_specify_binary,
             speckit_actions::RUN_TIMEOUT,
             &flag,
         );

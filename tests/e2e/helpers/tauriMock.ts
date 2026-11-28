@@ -2183,7 +2183,7 @@ export async function installTauriMock(
               id: `mem-${++memorySeq}`, workspaceId: String(args.workspaceId), repoId: (input.repoId as string) ?? null,
               kind: String(input.kind), body: String(input.body).trim(),
               sourceRefs: { files: [], taskId: (input.taskId as string) ?? null, reviewRunId: (input.reviewRunId as string) ?? null },
-              origin: input.reviewRunId ? 'review' : 'user', status: input.propose ? 'pending' : 'approved', statusReason: null,
+              origin: input.reviewRunId ? 'review' : input.propose && input.taskId ? 'task' : 'user', status: input.propose ? 'pending' : 'approved', statusReason: null,
               supersedesId: null, createdMs: Date.now(), updatedMs: Date.now(), expiresMs: null,
             };
             mockMemory.push(m);
@@ -2202,7 +2202,7 @@ export async function installTauriMock(
           case 'context_memory_edit': {
             const m = mockMemory.find((x) => x.id === args.memoryId)!;
             m.body = String(args.body);
-            return m;
+            return { memory: m, conflicts: [] };
           }
           case 'context_memory_delete': {
             const i = mockMemory.findIndex((x) => x.id === args.memoryId);

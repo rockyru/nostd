@@ -110,11 +110,13 @@ const actionPreview = shallowRef<SpeckitActionPreview | null>(null);
 const actionResult = shallowRef<SpeckitActionResult | null>(null);
 const actionConfirming = ref(false);
 const actionRunning = ref(false);
+const ackIgnored = ref(false);
 const cliMissing = computed(() => discovery.value?.cli.status === 'not_installed');
 const actionRequest = computed(() => buildSpeckitAction(actionKind.value, integration.value));
 watch([actionKind, integration, repoId], () => {
   actionPreview.value = null;
   actionConfirming.value = false;
+  ackIgnored.value = false;
 });
 
 function previewAction(): Promise<void> {
@@ -123,6 +125,7 @@ function previewAction(): Promise<void> {
     if (!a) return;
     actionResult.value = null;
     actionConfirming.value = false;
+    ackIgnored.value = false;
     actionPreview.value = await speckitActionPreview(props.workspaceId, repoId.value, a);
   });
 }
@@ -133,7 +136,7 @@ async function runAction(): Promise<void> {
   actionRunning.value = true;
   error.value = null;
   try {
-    actionResult.value = await speckitActionRun(props.workspaceId, p.previewId);
+    actionResult.value = await speckitActionRun(props.workspaceId, p.previewId, ackIgnored.value);
     actionPreview.value = null;
     actionConfirming.value = false;
     if (actionResult.value.success) void discover();
@@ -310,14 +313,19 @@ function cancelAction(): void {
         <div class="sk-meta">Binary: {{ actionPreview.binary ?? 'not installed' }}</div>
         <ul v-if="actionPreview.paths.length" class="sk-list" aria-label="Paths that may change">
           <li v-for="x in actionPreview.paths" :key="x.path" class="sk-meta" data-testid="speckit-action-path">
-            <code>{{ x.path }}</code> · {{ x.exists ? 'exists' : 'absent' }} · {{ x.dirty ? 'uncommitted changes' : 'clean' }}
+            <code>{{ x.path }}</code> · {{ x.exists ? 'exists' : 'absent' }} ·
+            {{ x.dirty ? 'uncommitted changes' : x.ignored ? 'gitignored (not tracked by git)' : 'clean' }}
           </li>
         </ul>
         <div v-else class="sk-meta">Read-only: no files should change.</div>
         <p v-if="actionPreview.blockReason" class="sk-warn" role="alert" data-testid="speckit-action-blocked">
           {{ actionPreview.blockReason }}
         </p>
-        <div v-else class="sk-row">
+        <label v-if="!actionPreview.blockReason && actionPreview.requiresAck" class="sk-meta" data-testid="speckit-action-ack">
+          <input v-model="ackIgnored" type="checkbox" />
+          I understand gitignored paths above may be changed; git cannot restore them.
+        </label>
+        <div v-if="!actionPreview.blockReason" class="sk-row">
           <button
             v-if="!actionConfirming"
             type="button"
@@ -332,7 +340,7 @@ function cancelAction(): void {
             <button
               type="button"
               class="sk-btn primary"
-              :disabled="actionRunning"
+              :disabled="actionRunning || (actionPreview.requiresAck && !ackIgnored)"
               data-testid="speckit-action-confirm"
               @click="runAction"
             >

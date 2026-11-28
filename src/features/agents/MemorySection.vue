@@ -104,8 +104,9 @@ function startEdit(m: MemoryRecord): void {
 
 function saveEdit(m: MemoryRecord): Promise<void> {
   return act(async () => {
-    await memoryEdit(wsId.value, m.id, editBody.value);
+    const r = await memoryEdit(wsId.value, m.id, editBody.value);
     editingId.value = null;
+    conflicts.value = r.conflicts.length ? { id: m.id, with: r.conflicts } : null;
   });
 }
 

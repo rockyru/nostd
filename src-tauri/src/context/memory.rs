@@ -21,6 +21,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,8 @@ pub enum MemoryOrigin {
     /// Reserved for CE-09 / MCP; nothing creates it yet.
     AgentProposal,
     Review,
+    /// Proposed from a task (pending until approved).
+    Task,
 }
 
 impl MemoryOrigin {
@@ -92,12 +95,14 @@ impl MemoryOrigin {
             Self::User => "user",
             Self::AgentProposal => "agent_proposal",
             Self::Review => "review",
+            Self::Task => "task",
         }
     }
     fn parse(s: &str) -> Self {
         match s {
             "agent_proposal" => Self::AgentProposal,
             "review" => Self::Review,
+            "task" => Self::Task,
             _ => Self::User,
         }
     }
@@ -304,11 +309,46 @@ fn valid_rel(path: &str) -> bool {
         && !path.split(['/', '\\']).any(|c| c == "..")
 }
 
-/// SHA-256 of the lines as read from disk now.
+type HashKey = (PathBuf, String, i64, i64);
+type HashEntry = (u64, Option<std::time::SystemTime>, String);
+const MAX_HASH_CACHE: usize = 10_000;
+
+/// Line-range hashes keyed by file, valid while size and mtime match.
+fn hash_cache() -> &'static Mutex<HashMap<HashKey, HashEntry>> {
+    static C: OnceLock<Mutex<HashMap<HashKey, HashEntry>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// SHA-256 of the lines as on disk now (cached by file size and mtime).
 fn hash_lines(roots: &Roots, f: &SourceFileRef) -> Result<String, String> {
     let root = roots
         .get(&f.repo_id)
         .ok_or_else(|| "repository not in the workspace".to_string())?;
+    let stat = std::fs::symlink_metadata(root.join(&f.path))
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| (m.len(), m.modified().ok()));
+    let key: HashKey = (root.clone(), f.path.clone(), f.start_line, f.end_line);
+    if let Some((len, mtime)) = stat {
+        let cache = hash_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((l, m, h)) = cache.get(&key) {
+            if *l == len && *m == mtime && mtime.is_some() {
+                return Ok(h.clone());
+            }
+        }
+    }
+    let h = hash_lines_uncached(root, f)?;
+    if let Some((len, mtime)) = stat {
+        let mut cache = hash_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_HASH_CACHE {
+            cache.clear();
+        }
+        cache.insert(key, (len, mtime, h.clone()));
+    }
+    Ok(h)
+}
+
+fn hash_lines_uncached(root: &std::path::Path, f: &SourceFileRef) -> Result<String, String> {
     let text = read_text_checked(root, &f.path).map_err(|_| "file unreadable".to_string())?;
     let lines = slice_lines(&text, f.start_line, f.end_line)
         .ok_or_else(|| "line range no longer exists".to_string())?;
@@ -428,12 +468,20 @@ pub fn get(db: &ContextDb, workspace_id: &str, id: &str) -> Result<Memory, AppEr
     .ok_or_else(|| AppError::NotFound(format!("Memory {id}")))
 }
 
-fn all(db: &ContextDb, workspace_id: &str) -> Result<Vec<Memory>, AppError> {
+/// Records of a workspace, newest first. `filter` is a fixed SQL fragment
+/// (never user input); `limit` only bounds the UI list.
+fn query(
+    db: &ContextDb,
+    workspace_id: &str,
+    filter: &str,
+    limit: Option<usize>,
+) -> Result<Vec<Memory>, AppError> {
     let conn = db.lock()?;
+    let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT {COLS} FROM context_memory WHERE workspace_id = ?1
-             ORDER BY updated_ms DESC, id LIMIT {MAX_LIST}"
+            "SELECT {COLS} FROM context_memory WHERE workspace_id = ?1{filter}
+             ORDER BY updated_ms DESC, id{limit}"
         ))
         .map_err(db_err)?;
     let rows = stmt
@@ -442,6 +490,22 @@ fn all(db: &ContextDb, workspace_id: &str) -> Result<Vec<Memory>, AppError> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
     Ok(rows)
+}
+
+/// The UI list (bounded).
+fn all(db: &ContextDb, workspace_id: &str) -> Result<Vec<Memory>, AppError> {
+    query(db, workspace_id, "", Some(MAX_LIST))
+}
+
+/// Every pending / approved record (unbounded): staleness, retrieval,
+/// conflicts and blockers.
+fn live(db: &ContextDb, workspace_id: &str) -> Result<Vec<Memory>, AppError> {
+    query(
+        db,
+        workspace_id,
+        " AND status IN ('pending', 'approved')",
+        None,
+    )
 }
 
 fn overlaps(a: &SourceFileRef, b: &SourceFileRef) -> bool {
@@ -456,7 +520,7 @@ fn conflicts_of(db: &ContextDb, m: &Memory) -> Result<Vec<Memory>, AppError> {
     if m.source_refs.files.is_empty() || m.kind == MemoryKind::Checkpoint {
         return Ok(Vec::new());
     }
-    Ok(all(db, &m.workspace_id)?
+    Ok(live(db, &m.workspace_id)?
         .into_iter()
         .filter(|o| {
             o.id != m.id
@@ -513,6 +577,8 @@ pub fn create(
         },
         origin: if input.review_run_id.is_some() {
             MemoryOrigin::Review
+        } else if input.propose && input.task_id.is_some() {
+            MemoryOrigin::Task
         } else {
             MemoryOrigin::User
         },
@@ -596,7 +662,7 @@ pub fn edit(
     id: &str,
     body: &str,
     kind: Option<MemoryKind>,
-) -> Result<Memory, AppError> {
+) -> Result<MemoryWithConflicts, AppError> {
     let m = get(db, workspace_id, id)?;
     let kind = kind.unwrap_or(m.kind);
     if (kind == MemoryKind::Checkpoint) != (m.kind == MemoryKind::Checkpoint) {
@@ -612,7 +678,17 @@ pub fn edit(
     )
     .map_err(db_err)?;
     drop(conn);
-    get(db, workspace_id, id)
+    let m = get(db, workspace_id, id)?;
+    // An edited approved record may now contradict another one.
+    let conflicts = if m.status == MemoryStatus::Approved {
+        conflicts_of(db, &m)?
+    } else {
+        Vec::new()
+    };
+    Ok(MemoryWithConflicts {
+        memory: m,
+        conflicts,
+    })
 }
 
 /// `new_id` (approved) replaces `old_id` (approved or stale): the old one
@@ -698,7 +774,7 @@ fn refresh(
     missing_is_stale: bool,
 ) -> Result<(), AppError> {
     let now = now_ms();
-    for m in all(db, workspace_id)? {
+    for m in live(db, workspace_id)? {
         if !matches!(m.status, MemoryStatus::Approved | MemoryStatus::Pending) {
             continue;
         }
@@ -758,7 +834,7 @@ struct ExportRecord<'a> {
 /// JSON export of the workspace's memory. Paths are repository-relative;
 /// no absolute path or workspace root is included.
 pub fn export(db: &ContextDb, workspace_id: &str) -> Result<String, AppError> {
-    let rows = all(db, workspace_id)?;
+    let rows = query(db, workspace_id, "", None)?;
     let records: Vec<ExportRecord<'_>> = rows
         .iter()
         .map(|m| ExportRecord {
@@ -826,7 +902,7 @@ pub fn retrieval_items(
     refresh(db, workspace_id, roots, false)?;
     let mut out = Vec::new();
     let mut checkpoint_taken = false;
-    for m in all(db, workspace_id)? {
+    for m in live(db, workspace_id)? {
         if m.status != MemoryStatus::Approved {
             continue;
         }
@@ -966,7 +1042,7 @@ pub fn open_blockers(
     workspace_id: &str,
     task_id: &str,
 ) -> Result<Vec<String>, AppError> {
-    Ok(all(db, workspace_id)?
+    Ok(live(db, workspace_id)?
         .into_iter()
         .filter(|m| {
             m.kind == MemoryKind::Blocker
@@ -1026,7 +1102,14 @@ pub fn restore(
     current: &CheckpointFacts,
 ) -> Result<SnapshotRestore, AppError> {
     check_id("task", task_id)?;
-    let checkpoint = all(db, workspace_id)?.into_iter().find(|m| {
+    let checkpoint = query(
+        db,
+        workspace_id,
+        " AND kind = 'checkpoint' AND status IN ('approved', 'stale')",
+        None,
+    )?
+    .into_iter()
+    .find(|m| {
         m.kind == MemoryKind::Checkpoint
             && m.source_refs.task_id.as_deref() == Some(task_id)
             && matches!(m.status, MemoryStatus::Approved | MemoryStatus::Stale)

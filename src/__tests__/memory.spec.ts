@@ -65,7 +65,7 @@ describe('memory utils (SC-14)', () => {
       memorySourceLabel(rec({ sourceRefs: { files: [{ ...f, endLine: 4 }, f], taskId: null, reviewRunId: null } })),
     ).toBe('src/a.rs:2-4 (+1)');
     expect(memoryOriginLabel(rec({ origin: 'review' }))).toBe('from review');
-    expect(memoryOriginLabel(rec({ sourceRefs: { files: [], taskId: 't', reviewRunId: null } }))).toBe('from task');
+    expect(memoryOriginLabel(rec({ origin: 'task' }))).toBe('from task');
     expect(memoryOriginLabel(rec())).toBe('added by you');
   });
 

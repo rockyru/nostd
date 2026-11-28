@@ -19,6 +19,18 @@ directories listed in a preview (`.claude/skills/`, `.github/agents/`,
 `.agents/skills/`) are all listed for every key, because the key → directory
 mapping has not been verified.
 
+Review hardening: `.specify/` as a whole (constitution, init options, any
+existing file) is part of the dirty check; every file under the documented
+paths and every file dirty before the run is content-hashed before and after
+and changes are reported from the hashes, not only from `git status`.
+Existing gitignored documented paths are listed and need an explicit
+acknowledgement (`acknowledgeIgnored`) to run. One action per repository at a
+time. The binary is re-resolved at run time and must match the previewed
+path, size and mtime.
+
+| FAKE double | claude | init_here with a gitignored `.claude/` | tested: ack required, overwrite reported by hash |
+| FAKE double | claude | init_here after the binary changed | tested: refused |
+
 | CLI version | Integration | Action | Status |
 | --- | --- | --- | --- |
 | any real release | claude | init_here | untested: CLI not installed on the build machine |

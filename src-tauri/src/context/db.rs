@@ -906,7 +906,7 @@ fn migrate(conn: &mut Connection) -> Result<(), AppError> {
                     ('decision', 'convention', 'fact', 'blocker', 'checkpoint', 'review_finding')),
                 body TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 4096),
                 source_refs TEXT NOT NULL DEFAULT '{}',
-                origin TEXT NOT NULL CHECK (origin IN ('user', 'agent_proposal', 'review')),
+                origin TEXT NOT NULL CHECK (origin IN ('user', 'agent_proposal', 'review', 'task')),
                 status TEXT NOT NULL CHECK (status IN
                     ('pending', 'approved', 'rejected', 'stale', 'superseded')),
                 status_reason TEXT,

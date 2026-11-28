@@ -1668,8 +1668,12 @@ export async function speckitActionPreview(
   return invoke<SpeckitActionPreview>('speckit_action_preview', { workspaceId, repoId, action });
 }
 
-export async function speckitActionRun(workspaceId: string, previewId: string): Promise<SpeckitActionResult> {
-  return invoke<SpeckitActionResult>('speckit_action_run', { workspaceId, previewId });
+export async function speckitActionRun(
+  workspaceId: string,
+  previewId: string,
+  acknowledgeIgnored = false,
+): Promise<SpeckitActionResult> {
+  return invoke<SpeckitActionResult>('speckit_action_run', { workspaceId, previewId, acknowledgeIgnored });
 }
 
 export async function speckitActionCancel(previewId: string): Promise<boolean> {
@@ -1909,8 +1913,8 @@ export async function memoryEdit(
   memoryId: string,
   body: string,
   kind: MemoryKind | null = null,
-): Promise<MemoryRecord> {
-  return invoke<MemoryRecord>('context_memory_edit', { workspaceId, memoryId, body, kind });
+): Promise<MemoryWithConflicts> {
+  return invoke<MemoryWithConflicts>('context_memory_edit', { workspaceId, memoryId, body, kind });
 }
 
 export async function memorySupersede(workspaceId: string, memoryId: string, supersedesId: string): Promise<MemoryRecord> {
