@@ -506,6 +506,34 @@ impl LspManager {
             .collect()
     }
 
+    /// Diagnostics already published for files under `root` by running
+    /// sessions, as `(relative path, diagnostic)` (SC-08 retrieval). Read
+    /// only; never starts a server. Bounded to `limit` entries.
+    pub fn diagnostics_under(&self, root: &Path, limit: usize) -> Vec<(String, LspDiagnostic)> {
+        let prefix = format!("{}/", path_to_file_uri(root));
+        let Ok(guard) = self.sessions.lock() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for handle in guard.values() {
+            let Ok(diags) = handle.diagnostics.lock() else {
+                continue;
+            };
+            for (uri, list) in diags.iter() {
+                let Some(rel) = uri.strip_prefix(&prefix) else {
+                    continue;
+                };
+                for d in list {
+                    if out.len() >= limit {
+                        return out;
+                    }
+                    out.push((rel.to_string(), d.clone()));
+                }
+            }
+        }
+        out
+    }
+
     pub fn stop_server(&self, server_id: &str) -> Result<(), AppError> {
         let handle = {
             let mut guard = self

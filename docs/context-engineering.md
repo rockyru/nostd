@@ -171,6 +171,8 @@ Do not silently summarize away acceptance criteria, security constraints or crit
 
 A package consists of task intent, applicable scoped instructions, evidence sections, source references, excluded categories, warnings, estimated tokens, root snapshots and a content digest. Canonical serialization and deterministic ordering enable reproducibility. A package is a snapshot, not a guarantee that the agent reads only those files.
 
+SC-08 implementation defaults (tunable, not measured): Economy 6k budget, 15 lexical candidates, 2 files per path term, 8 changed files; Balanced 12k, 40 / 5 / 20; Performance 12k, 30 lexical, 10 changed files located without running `git diff` (unless the diff is requested), 3 s time bound; Precision 24k, 80 / 8 / 40, tests/docs/contracts allocation 2.5k (code 5k) at the 12k reference; Manual uses explicit paths only (plus mandatory root `AGENTS.md` / `CLAUDE.md`). Allocations at 12k: instructions 2k, code 6k, tests/contracts 1.5k, diff/diagnostics 1k, manifest reserve 0.5k, scaled linearly with the budget; the unused 1k memory share and any unused category space go to the next best candidates under the hard cap. Token estimates are `chars/4-estimate`.
+
 ## 8. Persistent engineering memory and handoff
 
 Memory is not an unbounded transcript. Store compact, typed records: architectural decision, accepted convention, verified fact, unresolved blocker, task checkpoint and review finding. Each record includes workspace/root scope, source references, origin, confidence, approval state, created/updated time, validity condition and expiry if appropriate.

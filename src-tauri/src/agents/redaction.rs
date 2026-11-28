@@ -285,6 +285,92 @@ fn is_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.'
 }
 
+/// Source-code flavour of [`redact_secrets`] for context packaging (SC-08):
+/// `true` when `input` likely holds a credential. Uses the same detectors,
+/// but only their high-confidence forms, so ordinary code such as
+/// `fn check(password: &str)` or `` `Bearer ${token}` `` is not flagged:
+/// PEM blocks, known token prefixes and JWTs, URL userinfo passwords,
+/// literal bearer tokens, and quoted literals assigned to secret-looking
+/// names (`API_TOKEN = "..."`). Best effort, not a guarantee (CE §13).
+pub fn contains_likely_secret(input: &str) -> bool {
+    redact_pem_blocks(input) != input
+        || redact_prefixed_tokens(input) != input
+        || redact_url_userinfo(input) != input
+        || has_literal_bearer(input)
+        || has_quoted_secret_assignment(input)
+}
+
+fn has_literal_bearer(input: &str) -> bool {
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut idx = 0;
+    while let Some(rel) = lower[idx..].find("bearer ") {
+        let start = idx + rel + "bearer ".len();
+        let mut end = start;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_alphanumeric() || b"-._~+/=".contains(&bytes[end]))
+        {
+            end += 1;
+        }
+        let next = bytes.get(end).copied();
+        let delimited = next.is_none_or(|b| b.is_ascii_whitespace() || b"\"'`,;)".contains(&b));
+        if end - start >= 20 && delimited {
+            return true;
+        }
+        idx = start;
+    }
+    false
+}
+
+fn has_quoted_secret_assignment(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let boundary_ok = i == 0 || !is_name_char(bytes[i - 1]);
+        if !(boundary_ok && is_name_char(bytes[i])) {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < bytes.len() && is_name_char(bytes[i]) {
+            i += 1;
+        }
+        if !is_secret_name(&input[name_start..i].to_ascii_lowercase()) {
+            continue;
+        }
+        let mut sep = i;
+        while sep < bytes.len() && bytes[sep] == b' ' {
+            sep += 1;
+        }
+        if sep >= bytes.len() || !(bytes[sep] == b'=' || bytes[sep] == b':') {
+            continue;
+        }
+        sep += 1;
+        while sep < bytes.len() && bytes[sep] == b' ' {
+            sep += 1;
+        }
+        if sep < bytes.len() && (bytes[sep] == b'"' || bytes[sep] == b'\'') {
+            let quote = bytes[sep];
+            let start = sep + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end] != quote && bytes[end] != b'\n' {
+                end += 1;
+            }
+            let value = &input[start..end];
+            if end < bytes.len()
+                && bytes[end] == quote
+                && value.len() >= 8
+                && !value.chars().any(char::is_whitespace)
+                && !value.contains("${")
+                && !is_harmless_value(value)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,5 +455,27 @@ mod tests {
         assert!(r.contains("max_tokens: 4096"));
         assert!(r.contains("input_tokens=12"));
         assert!(r.contains("error: expected `;` at src/main.rs:10"));
+    }
+
+    #[test]
+    fn likely_secret_detection_ignores_ordinary_code() {
+        for code in [
+            "export function validatePassword(password: string): boolean {",
+            "headers: { Authorization: `Bearer ${token}` }",
+            "const message = 'password: must be at least 8 characters';",
+            "let token = getToken();",
+            "password = \"required\"",
+        ] {
+            assert!(!contains_likely_secret(code), "{code}");
+        }
+        for secret in [
+            "const API_TOKEN = \"q8Zr1vLx0pT4kW2n\";",
+            "gh = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'",
+            "postgres://app:hunter22@db.local/app",
+            "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+            "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345'",
+        ] {
+            assert!(contains_likely_secret(secret), "{secret}");
+        }
     }
 }

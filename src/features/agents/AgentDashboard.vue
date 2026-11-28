@@ -38,6 +38,8 @@ import AgentComposer, {
 } from './AgentComposer.vue';
 import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
 import AgentOrchestrationView from './AgentOrchestrationView.vue';
+import ContextPackageSection from './ContextPackageSection.vue';
+import { contextStrategyFor, lastPromptText } from '../../utils/contextPackage';
 import CodeReviewPanel from './CodeReviewPanel.vue';
 import { useReviewStore } from '../../stores/review';
 import { useGitHubStore } from '../../stores/github';
@@ -1456,6 +1458,26 @@ const acpAvailableModels = computed(() => {
 });
 
 const workflowConfig = computed(() => normalizeAgentWorkflowConfig(workspace.settings.agentWorkflow));
+
+// SC-08: nostd context package for the session's repository.
+const contextRepo = computed(() => {
+  const g = workspace.activeGroup;
+  if (!g) return null;
+  const env = sessionEnv.value?.sessionId === agents.activeSessionId ? sessionEnv.value : null;
+  const byRoot = env ? g.repos.find((r) => r.canonicalPath === env.workspaceRoot) : undefined;
+  return byRoot ?? g.repos.find((r) => r.workspaceId === workspace.focusedRepoId) ?? null;
+});
+const contextStrategy = computed(() => contextStrategyFor(workflowConfig.value));
+const contextLastPrompt = computed(() => lastPromptText(agents.userPrompts, agents.activeSessionId));
+
+async function openContextEvidence(repoId: string, relativePath: string, line: number): Promise<void> {
+  if (workspace.focusedRepoId !== repoId) await workspace.switchRepository(repoId);
+  await openFileInSplit(relativePath, line);
+}
+
+function attachContextPackage(name: string, content: string): void {
+  composerRef.value?.addTextAttachment(name, content);
+}
 const workflowActiveOrchestrator = computed(() =>
   findPreferredAntigravityModel(acpAvailableModels.value, workflowConfig.value),
 );
@@ -3460,6 +3482,16 @@ const orchestrationRunning = computed(
               {{ concurrentSharedSessions }} sessions share this working tree; their changes mix.
             </div>
           </section>
+
+          <ContextPackageSection
+            :workspace-id="workspace.activeGroup?.id ?? null"
+            :repo-id="contextRepo?.workspaceId ?? null"
+            :repo-name="contextRepo?.name ?? null"
+            :strategy="contextStrategy"
+            :last-prompt="contextLastPrompt"
+            @open-evidence="openContextEvidence"
+            @attach="attachContextPackage"
+          />
 
           <section class="insp-section insp-divider-top">
             <div class="insp-title-row">

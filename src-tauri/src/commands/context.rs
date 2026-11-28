@@ -211,3 +211,167 @@ pub async fn context_search(
     })
     .await
 }
+
+// ---------------------------------------------------------------------------
+// SC-08: retrieval, packages, preview and render.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::context::package::{
+    self as ctx_package, ContextManifest, ContextPackagePreview, ContextPackageSummary,
+};
+use crate::context::retrieve::{
+    ContextRequest, DiagnosticHint, RetrievalRoot, MAX_DIAGNOSTICS_PER_REPO,
+};
+use crate::runtime::lsp::LspManager;
+
+const MAX_PACKAGE_ID_LEN: usize = 64;
+
+fn check_package_id(id: &str) -> Result<(), AppError> {
+    if id.is_empty()
+        || id.len() > MAX_PACKAGE_ID_LEN
+        || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    {
+        return Err(AppError::InvalidInput("Invalid context package id".into()));
+    }
+    Ok(())
+}
+
+/// Request roots through `resolve_scope` (membership of *this* workspace,
+/// registered folder still in place), in request order.
+pub fn resolve_request_roots(
+    storage: &StorageService,
+    req: &ContextRequest,
+) -> Result<Vec<RootRef>, AppError> {
+    req.validate()?;
+    resolve_roots(storage, &req.workspace_id, req.repo_ids.clone())
+}
+
+/// Diagnostics already held by running LSP sessions (`None` if none
+/// covers the root). Never starts a server.
+fn lsp_hints(lsp: &LspManager, root: &std::path::Path) -> Option<Vec<DiagnosticHint>> {
+    let covered = lsp.list_active().iter().any(|s| {
+        std::fs::canonicalize(&s.workspace_root)
+            .map(|p| root.starts_with(&p) || p.starts_with(root))
+            .unwrap_or(false)
+    });
+    if !covered {
+        return None;
+    }
+    Some(
+        lsp.diagnostics_under(root, MAX_DIAGNOSTICS_PER_REPO)
+            .into_iter()
+            .map(|(rel, d)| DiagnosticHint {
+                relative_path: rel,
+                line: d.line.saturating_add(1),
+                severity: d.severity,
+            })
+            .collect(),
+    )
+}
+
+/// Repositories of a stored package that still resolve in its workspace.
+fn package_roots(
+    storage: &StorageService,
+    m: &ContextManifest,
+) -> (HashMap<String, PathBuf>, HashMap<String, String>) {
+    let mut roots = HashMap::new();
+    let mut names = HashMap::new();
+    for id in &m.body.repo_ids {
+        let scope = RepoScope {
+            workspace_id: m.body.workspace_id.clone(),
+            repo_ids: vec![id.clone()],
+            ..Default::default()
+        };
+        if let Ok(resolved) = scope::resolve_scope(storage, &scope) {
+            for r in resolved.repos {
+                names.insert(r.id.clone(), r.name);
+                roots.insert(r.id, r.canonical_root);
+            }
+        }
+    }
+    (roots, names)
+}
+
+/// Builds a context package (manifest only, no bodies) off the UI thread,
+/// with the strategy's time bound; cancel with `context_index_cancel(opId)`.
+#[tauri::command]
+pub async fn context_retrieve(
+    state: State<'_, AppState>,
+    context: State<'_, ContextService>,
+    request: ContextRequest,
+) -> Result<ContextManifest, AppError> {
+    let resolved = resolve_request_roots(&state.storage, &request)?;
+    let lsp = std::sync::Arc::clone(&state.lsp);
+    let ctx = context.inner().clone();
+    blocking(move || {
+        let roots: Vec<RetrievalRoot> = resolved
+            .into_iter()
+            .map(|r| RetrievalRoot {
+                diagnostics: lsp_hints(&lsp, &r.canonical_root),
+                repo_id: r.repo_id,
+                canonical_root: r.canonical_root,
+            })
+            .collect();
+        ctx.retrieve(&roots, &request)
+    })
+    .await
+}
+
+async fn load_manifest(
+    ctx: &ContextService,
+    package_id: &str,
+) -> Result<ContextManifest, AppError> {
+    check_package_id(package_id)?;
+    let ctx = ctx.clone();
+    let id = package_id.to_string();
+    blocking(move || ctx.package(&id)).await
+}
+
+/// Package bodies, re-validated against disk (stale, missing, denied and
+/// secret items carry no body).
+#[tauri::command]
+pub async fn context_package_preview(
+    state: State<'_, AppState>,
+    context: State<'_, ContextService>,
+    package_id: String,
+) -> Result<ContextPackagePreview, AppError> {
+    let ctx = context.inner().clone();
+    let manifest = load_manifest(&ctx, &package_id).await?;
+    let (roots, _) = package_roots(&state.storage, &manifest);
+    blocking(move || ctx.package_preview(&package_id, &roots)).await
+}
+
+/// One Markdown text block (untrusted-data header and provenance) for a
+/// composer attachment. Nothing is sent from here.
+#[tauri::command]
+pub async fn context_package_render(
+    state: State<'_, AppState>,
+    context: State<'_, ContextService>,
+    package_id: String,
+) -> Result<String, AppError> {
+    let ctx = context.inner().clone();
+    let manifest = load_manifest(&ctx, &package_id).await?;
+    let (roots, names) = package_roots(&state.storage, &manifest);
+    blocking(move || {
+        let preview = ctx.package_preview(&package_id, &roots)?;
+        Ok(ctx_package::render(&preview, &names))
+    })
+    .await
+}
+
+/// Newest packages of a workspace (metadata only).
+#[tauri::command]
+pub async fn context_package_list(
+    state: State<'_, AppState>,
+    context: State<'_, ContextService>,
+    workspace_id: String,
+) -> Result<Vec<ContextPackageSummary>, AppError> {
+    check_id("workspace", &workspace_id)?;
+    if !state.storage.workspace_group_exists(&workspace_id)? {
+        return Err(AppError::NotFound(format!("Workspace {workspace_id}")));
+    }
+    let ctx = context.inner().clone();
+    blocking(move || ctx.package_list(&workspace_id)).await
+}

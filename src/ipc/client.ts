@@ -1489,3 +1489,30 @@ export async function reviewImportLegacy(
 ): Promise<import('./types').ReviewLegacyImportCounts> {
   return invoke('review_import_legacy', { runs });
 }
+
+// SC-08: retrieval and context packages. Ids only; scope resolved in Rust.
+import type {
+  ContextManifest,
+  ContextPackagePreview,
+  ContextPackageSummary,
+  ContextRequest,
+} from './types';
+
+/** Builds a package off the UI thread; returns the manifest (no bodies). */
+export async function contextRetrieve(request: ContextRequest): Promise<ContextManifest> {
+  return invoke<ContextManifest>('context_retrieve', { request });
+}
+
+/** Bodies re-validated against disk (stale or changed items have none). */
+export async function contextPackagePreview(packageId: string): Promise<ContextPackagePreview> {
+  return invoke<ContextPackagePreview>('context_package_preview', { packageId });
+}
+
+/** One Markdown block (untrusted-data header, provenance) for an attachment. */
+export async function contextPackageRender(packageId: string): Promise<string> {
+  return invoke<string>('context_package_render', { packageId });
+}
+
+export async function contextPackageList(workspaceId: string): Promise<ContextPackageSummary[]> {
+  return invoke<ContextPackageSummary[]>('context_package_list', { workspaceId });
+}

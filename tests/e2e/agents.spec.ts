@@ -355,3 +355,49 @@ test.describe('agents workspace and provider picker', () => {
     expect(tracker.errors).toEqual([]);
   });
 });
+
+test.describe('nostd context package (SC-08)', () => {
+  test('builds a package in the Context tab and attaches it to the composer without sending', async ({
+    page,
+  }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+
+    const composer = page.getByPlaceholder('Ask anything about this project...');
+    await composer.fill('summarize this repository');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: summarize this repository');
+
+    await page.getByRole('tab', { name: 'Context' }).click();
+    // Existing sections stay; the package section comes below them.
+    await expect(page.getByText('CONTEXT WINDOW')).toBeVisible();
+    const section = page.getByTestId('context-package');
+    await expect(section).toBeVisible();
+    await expect(section.getByTestId('context-package-index')).toHaveText(
+      'Not indexed; enable in Settings → Context index',
+    );
+    await expect(section.getByTestId('context-package-strategy')).toHaveText('Balanced');
+    await expect(section.getByLabel('Query')).toHaveValue('summarize this repository');
+
+    await section.getByTestId('context-package-build').click();
+    await expect(section.getByTestId('context-package-tokens')).toHaveText('~1.4k / 12k est. tokens');
+    await expect(section).toContainText('provider may still read');
+    await expect(section).toContainText('Warning: 1 candidate(s) changed on disk');
+    await expect(section.getByTestId('context-package-excluded')).toContainText('2 possible secrets');
+    const evidence = section.getByTestId('context-package-evidence');
+    await expect(evidence.locator('li')).toHaveCount(3);
+    await expect(evidence).toContainText('src/main.ts:1-24');
+    await expect(evidence).toContainText('lexical');
+    await expect(evidence).toContainText('instructions');
+
+    await section.getByTestId('context-package-attach').click();
+    await expect(section).toContainText('Nothing is sent until you press Send');
+    await expect(page.locator('.cmp-file-chip', { hasText: 'nostd-context-0f3c2a1b.md' })).toBeVisible();
+    // Attaching does not send anything.
+    await expect(page.locator('.user-bubble')).toHaveCount(1);
+
+    tracker.assertClean();
+  });
+});

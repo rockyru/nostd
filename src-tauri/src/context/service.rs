@@ -132,6 +132,8 @@ struct Inner {
     deferred: HashMap<i64, u64>,
     next_token: u64,
     shutdown: bool,
+    /// SC-08: cancellation flags of running retrievals, by client op id.
+    retrievals: HashMap<String, Arc<AtomicBool>>,
 }
 
 struct Shared {
@@ -392,6 +394,10 @@ impl ContextService {
     /// Cancels every job of the operation. `false` if it is unknown or done.
     pub fn cancel(&self, op_id: &str) -> bool {
         let inner = self.shared.lock();
+        if let Some(flag) = inner.retrievals.get(op_id) {
+            flag.store(true, Ordering::SeqCst);
+            return true;
+        }
         let Some(op) = inner.ops.get(op_id) else {
             return false;
         };
@@ -430,7 +436,36 @@ impl ContextService {
             .into_iter()
             .map(|r| r.id)
             .collect();
+        self.shared.db.delete_packages_for_workspace(workspace_id)?;
         self.remove_root_ids(&ids)
+    }
+
+    /// Registers a retrieval's cancellation flag under `op_id` (SC-08).
+    /// A second retrieval with the same id replaces (and cancels) the first.
+    pub(crate) fn register_retrieval(&self, op_id: &str) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut inner = self.shared.lock();
+        if inner.shutdown {
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(old) = inner
+            .retrievals
+            .insert(op_id.to_string(), Arc::clone(&flag))
+        {
+            old.store(true, Ordering::SeqCst);
+        }
+        flag
+    }
+
+    pub(crate) fn finish_retrieval(&self, op_id: &str, flag: &Arc<AtomicBool>) {
+        let mut inner = self.shared.lock();
+        if inner
+            .retrievals
+            .get(op_id)
+            .is_some_and(|f| Arc::ptr_eq(f, flag))
+        {
+            inner.retrievals.remove(op_id);
+        }
     }
 
     fn remove_root_ids(&self, ids: &[i64]) -> Result<(), AppError> {
@@ -529,6 +564,9 @@ impl ContextService {
             }
             for run in inner.running.values() {
                 run.cancel.store(true, Ordering::SeqCst);
+            }
+            for flag in inner.retrievals.values() {
+                flag.store(true, Ordering::SeqCst);
             }
             std::mem::take(&mut inner.watchers)
         };

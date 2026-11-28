@@ -653,3 +653,24 @@ pub fn head_oid(root: &Path) -> Option<String> {
     let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !oid.is_empty() && oid.len() <= 64).then_some(oid)
 }
+
+/// Re-reads one file for packaging (SC-08 guard) under the same policy as
+/// indexing: deny list (also on the symlink target), root containment,
+/// size cap, binary and UTF-8 checks. Never reads a denied path.
+pub fn read_text_checked(root: &Path, rel: &str) -> Result<String, SkipReason> {
+    let path = match classify(root, rel) {
+        Candidate::Skip(reason) => return Err(reason),
+        Candidate::File { path, .. } => path,
+    };
+    let mut bytes = Vec::new();
+    let read = fs::File::open(&path)
+        .and_then(|f| f.take(MAX_INDEX_FILE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| SkipReason::Missing)?;
+    if read as u64 > MAX_INDEX_FILE_BYTES {
+        return Err(SkipReason::TooLarge);
+    }
+    if is_binary(&bytes) {
+        return Err(SkipReason::Binary);
+    }
+    String::from_utf8(bytes).map_err(|_| SkipReason::Binary)
+}

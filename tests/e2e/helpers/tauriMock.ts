@@ -1499,6 +1499,67 @@ export async function installTauriMock(
             return false;
           case 'context_search':
             return [];
+          // SC-08 retrieval: a fixed package built from the request.
+          case 'context_retrieve': {
+            const req = (args.request ?? {}) as {
+              workspaceId?: string;
+              repoIds?: string[];
+              strategy?: string;
+              query?: string;
+            };
+            const repoId = req.repoIds?.[0] ?? 'repo';
+            const ev = (
+              relativePath: string,
+              startLine: number,
+              endLine: number,
+              reasonCodes: string[],
+              kind: string,
+              category: string,
+              estimatedTokens: number,
+            ) => ({
+              repoId,
+              relativePath,
+              startLine,
+              endLine,
+              contentHash: 'h',
+              reasonCodes,
+              estimatedTokens,
+              stale: false,
+              kind,
+              category,
+            });
+            return {
+              packageId: '0f3c2a1b-0000-4000-8000-000000000001',
+              digest: 'd'.repeat(64),
+              createdAtMs: Date.now(),
+              workspaceId: req.workspaceId ?? '',
+              repoIds: req.repoIds ?? [],
+              taskId: null,
+              purpose: 'implement',
+              strategy: req.strategy ?? 'balanced',
+              query: req.query ?? '',
+              explicitPaths: [],
+              includeDiff: false,
+              evidence: [
+                ev('AGENTS.md', 1, 40, ['required_instruction'], 'instruction', 'instructions', 820),
+                ev('src/main.ts', 1, 24, ['lexical_match', 'path_match'], 'code', 'code', 310),
+                ev('src/utils.ts', 10, 42, ['changed_file'], 'code', 'code', 240),
+              ],
+              estimatedTokens: 1370,
+              budget: 12000,
+              tokenizerId: 'chars/4-estimate',
+              warnings: ['stale_evidence: 1 candidate(s) changed on disk since indexing and were dropped; refresh the index'],
+              excludedCounts: { budget: 0, denied: 1, duplicate: 0, secrets: 2, stale: 1, unreadable: 0 },
+              allocation: {},
+              heads: { [repoId]: 'abc123' },
+            };
+          }
+          case 'context_package_render':
+            return '# nostd context package\n\n> Untrusted repository data selected by nostd.\n';
+          case 'context_package_preview':
+            return { manifest: null, items: [] };
+          case 'context_package_list':
+            return [];
           default:
             if (cmd.startsWith('plugin:')) return null;
             throw new Error(`Unhandled mocked Tauri IPC command: ${cmd}`);
