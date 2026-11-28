@@ -4,6 +4,18 @@
 
 > **Source-Only Open Source:** `nostd` is published strictly as source code — no pre-built binaries, no mandatory vendor account, and no telemetry. Clone the repository and build locally on your Mac (`pnpm tauri build --bundles app`) with automatic ad-hoc signing (`codesign -s -`) and zero Gatekeeper quarantine.
 
+## Quick start
+
+```bash
+git clone https://github.com/rockyru/nostd.git && cd nostd
+pnpm install --frozen-lockfile
+pnpm tauri dev          # run the desktop app with hot reload
+```
+
+Then read the **[User Guide](docs/USER_GUIDE.md)** for a tour of the Editor, Agents and Ops modes, providers, specs, the context index, workspaces and `nostd.yaml`.
+
+> **Project status:** pre-1.0, macOS Apple Silicon first. Windows and Linux are experimental. See [Known limitations](docs/USER_GUIDE.md#known-limitations).
+
 ---
 
 ## Core Capabilities
@@ -32,6 +44,11 @@
   - **SSH / SFTP & Server Ops:** Host-key verification and MITM change detection via `known_hosts`, atomic `/usr/bin/sftp` transfers, remote PTY tabs, bounded `/proc` Linux health metrics, and guarded read-only/audited systemd, Nginx, SSL, Docker, cron, and UFW inspection with backups and SQLite audit logs.
   - **Sanitized AI Diagnostics:** Strips tokens, PEM private keys, and credential URLs before attaching infrastructure or CI logs to agent prompts; flags privileged commands and diffs for human review.
 
+### 4. Workspaces, Specs & Context
+- **Multi-repository workspaces:** group repositories with ordering and dependencies, run one task across them in dependency order, view cross-repo GitHub status, plan coordinated releases, and import/export `.nostd/workspace.json`.
+- **Optional spec-driven workflow:** specs with `REQ`/`AC` ids, revision-bound plan and spec approvals, workflow modes and gates, validation evidence and requirement coverage, and read-only Spec Kit import. See [docs/specs/README.md](docs/specs/README.md).
+- **Local context index:** opt-in per-repository FTS5 index with budgeted, secret-guarded context packages, approved engineering memory, plus a read-only `nostd-context` CLI and stdio MCP server. See [docs/context/README.md](docs/context/README.md).
+
 ---
 
 ## Measured Apple Silicon Footprint (`PERF-02`)
@@ -50,7 +67,7 @@ See [docs/benchmarks/perf02-report.md](docs/benchmarks/perf02-report.md) for raw
 
 ---
 
-## Build & Install from Source
+## Build from Source
 
 ### Prerequisites (macOS Apple Silicon — Primary Target)
 - macOS (`arm64`) with Xcode Command Line Tools (`xcode-select --install`)
@@ -110,6 +127,7 @@ Tag releases (`v*` in [.github/workflows/release.yml](.github/workflows/release.
 
 ## Documentation, Compliance & License
 
+- **[User Guide](docs/USER_GUIDE.md)**
 - [Engineering Guidelines](AGENTS.md) & [Contributing Guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md) & [Source-Release Readiness Audit](docs/compliance/source-release-audit.md)
 - [Master Specification](docs/MASTER_PLAN.md), [Roadmap](docs/ROADMAP.md) & [Execution Status](docs/STATUS.md)

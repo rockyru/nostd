@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/rockyru/nostd/security/advisories/new
+    about: Please report security issues privately, not as public issues.
+  - name: User guide
+    url: https://github.com/rockyru/nostd/blob/main/docs/USER_GUIDE.md
+    about: How to build and use nostd.
