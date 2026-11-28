@@ -248,6 +248,8 @@ function mountEditor(): void {
     monaco.editor.create(containerEl.value, {
       model,
       theme,
+      // Files from an agent's own worktree/repository are view-only here.
+      readOnly: !!props.tab.agentSource,
       automaticLayout: true,
       fontSize: props.fontSize,
       fontFamily: "'SF Mono', Menlo, Monaco, 'Cascadia Mono', monospace",

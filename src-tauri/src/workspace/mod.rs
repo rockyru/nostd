@@ -202,83 +202,17 @@ impl WorkspaceService {
     }
 
     pub fn read_file(&self, relative_path: &str) -> Result<FileContent, AppError> {
-        let root = self.current_root()?;
-        let norm = normalize_relative(relative_path)?;
-        let canonical = resolve_existing_path(&root, relative_path)?;
-
-        let meta = fs::metadata(&canonical)?;
-        if !meta.is_file() {
-            return Err(AppError::InvalidPath(format!(
-                "{relative_path} is not a regular file"
-            )));
-        }
-
-        if meta.len() > MAX_FILE_BYTES {
-            return Err(AppError::FileTooLarge {
-                max_bytes: MAX_FILE_BYTES,
-                actual_bytes: meta.len(),
-            });
-        }
-
-        let bytes = fs::read(&canonical)?;
-        if bytes.contains(&0) {
-            return Err(AppError::BinaryOrInvalidUtf8(relative_path.to_string()));
-        }
-
-        let content = String::from_utf8(bytes)
-            .map_err(|_| AppError::BinaryOrInvalidUtf8(relative_path.to_string()))?;
-
-        Ok(FileContent {
-            relative_path: path_to_slash(&norm),
-            content,
-            size_bytes: meta.len(),
-            modified_ms: modified_ms(&meta),
-        })
+        read_text_file_in(&self.current_root()?, relative_path)
     }
 
-    /// Reads an image or PDF for display. Only allowlisted media types, inside
-    /// the workspace (same traversal/symlink checks as `read_file`), up to
-    /// `MAX_MEDIA_BYTES`.
+    /// Reads an image or PDF for display (see [`read_media_file_in`]).
     pub fn read_media_file(&self, relative_path: &str) -> Result<MediaFile, AppError> {
-        use base64::{engine::general_purpose::STANDARD, Engine as _};
-
-        let root = self.current_root()?;
-        let norm = normalize_relative(relative_path)?;
-        let canonical = resolve_existing_path(&root, relative_path)?;
-        let mime = media_mime_type(&canonical).ok_or_else(|| {
-            AppError::InvalidPath(format!("{relative_path} is not a supported image or PDF"))
-        })?;
-        let meta = fs::metadata(&canonical)?;
-        if !meta.is_file() {
-            return Err(AppError::InvalidPath(format!(
-                "{relative_path} is not a regular file"
-            )));
-        }
-        if meta.len() > MAX_MEDIA_BYTES {
-            return Err(AppError::FileTooLarge {
-                max_bytes: MAX_MEDIA_BYTES,
-                actual_bytes: meta.len(),
-            });
-        }
-        let bytes = fs::read(&canonical)?;
-        Ok(MediaFile {
-            relative_path: path_to_slash(&norm),
-            mime_type: mime.to_string(),
-            data_base64: STANDARD.encode(&bytes),
-            size_bytes: meta.len(),
-        })
+        read_media_file_in(&self.current_root()?, relative_path)
     }
 
     /// Resolves an HTML file inside the workspace for opening in the browser.
     pub fn resolve_html_file(&self, relative_path: &str) -> Result<PathBuf, AppError> {
-        let root = self.current_root()?;
-        let canonical = resolve_existing_path(&root, relative_path)?;
-        if !is_html_path(&canonical) || !canonical.is_file() {
-            return Err(AppError::InvalidPath(format!(
-                "{relative_path} is not an HTML file"
-            )));
-        }
-        Ok(canonical)
+        resolve_html_file_in(&self.current_root()?, relative_path)
     }
 
     pub fn write_file(&self, relative_path: &str, content: &str) -> Result<SaveResult, AppError> {
@@ -521,6 +455,84 @@ pub fn list_directory_in(
     });
 
     Ok(entries)
+}
+
+/// Reads a UTF-8 text file under `root` (traversal/symlink checks, size cap,
+/// binary refused). Shared by the open folder and agent worktrees.
+pub fn read_text_file_in(root: &Path, relative_path: &str) -> Result<FileContent, AppError> {
+    let norm = normalize_relative(relative_path)?;
+    let canonical = resolve_existing_path(root, relative_path)?;
+
+    let meta = fs::metadata(&canonical)?;
+    if !meta.is_file() {
+        return Err(AppError::InvalidPath(format!(
+            "{relative_path} is not a regular file"
+        )));
+    }
+
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(AppError::FileTooLarge {
+            max_bytes: MAX_FILE_BYTES,
+            actual_bytes: meta.len(),
+        });
+    }
+
+    let bytes = fs::read(&canonical)?;
+    if bytes.contains(&0) {
+        return Err(AppError::BinaryOrInvalidUtf8(relative_path.to_string()));
+    }
+
+    let content = String::from_utf8(bytes)
+        .map_err(|_| AppError::BinaryOrInvalidUtf8(relative_path.to_string()))?;
+
+    Ok(FileContent {
+        relative_path: path_to_slash(&norm),
+        content,
+        size_bytes: meta.len(),
+        modified_ms: modified_ms(&meta),
+    })
+}
+
+/// Reads an image or PDF under `root` for display. Only allowlisted media
+/// types (same traversal/symlink checks as text reads), up to `MAX_MEDIA_BYTES`.
+pub fn read_media_file_in(root: &Path, relative_path: &str) -> Result<MediaFile, AppError> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let norm = normalize_relative(relative_path)?;
+    let canonical = resolve_existing_path(root, relative_path)?;
+    let mime = media_mime_type(&canonical).ok_or_else(|| {
+        AppError::InvalidPath(format!("{relative_path} is not a supported image or PDF"))
+    })?;
+    let meta = fs::metadata(&canonical)?;
+    if !meta.is_file() {
+        return Err(AppError::InvalidPath(format!(
+            "{relative_path} is not a regular file"
+        )));
+    }
+    if meta.len() > MAX_MEDIA_BYTES {
+        return Err(AppError::FileTooLarge {
+            max_bytes: MAX_MEDIA_BYTES,
+            actual_bytes: meta.len(),
+        });
+    }
+    let bytes = fs::read(&canonical)?;
+    Ok(MediaFile {
+        relative_path: path_to_slash(&norm),
+        mime_type: mime.to_string(),
+        data_base64: STANDARD.encode(&bytes),
+        size_bytes: meta.len(),
+    })
+}
+
+/// Resolves an existing `.html`/`.htm` file under `root`.
+pub fn resolve_html_file_in(root: &Path, relative_path: &str) -> Result<PathBuf, AppError> {
+    let canonical = resolve_existing_path(root, relative_path)?;
+    if !is_html_path(&canonical) || !canonical.is_file() {
+        return Err(AppError::InvalidPath(format!(
+            "{relative_path} is not an HTML file"
+        )));
+    }
+    Ok(canonical)
 }
 
 fn resolve_existing_path(root: &Path, relative_path: &str) -> Result<PathBuf, AppError> {

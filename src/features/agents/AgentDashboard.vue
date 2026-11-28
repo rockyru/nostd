@@ -24,6 +24,7 @@ import { useWorkspaceStore } from '../../stores/workspace';
 import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
 import { MarkdownHtmlCache } from '../../utils/markdownCache';
 import { renderMermaidIn } from '../../utils/mermaid';
+import { fileOpenKind } from '../../utils/fileKind';
 import { handleCodeCopyClick } from '../../utils/codeCopy';
 import {
   computeVirtualWindow,
@@ -127,6 +128,15 @@ interface ChatTimelineItem {
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 const review = useReviewStore();
+
+/**
+ * Folder the open session's agent works in: its isolated worktree or
+ * repository, else the open folder. File paths in the timeline (chips,
+ * changed files, tool steps) are relative to this.
+ */
+const sessionRoot = computed<string | null>(
+  () => agents.activeSession?.workdir || workspace.workspace?.canonicalPath || null,
+);
 const github = useGitHubStore();
 
 /** Emitted by the backend when a restored agent could not reopen its context. */
@@ -235,7 +245,7 @@ async function reviewChangesCard(entries: ChangesEntry[]): Promise<void> {
   if (gitEntry) {
     await openChangeDiffInSplit(gitEntry.relativePath, gitEntry.staged, gitEntry.unstaged);
   } else {
-    await openFileInSplit(first.openPath);
+    await openAgentFileInSplit(first.openPath);
   }
 }
 
@@ -876,7 +886,7 @@ const loadingStatusLabel = computed(() => {
 /** Live execution telemetry for the in-flight turn (replaces a bare "Thinking"). */
 const turnTelemetry = computed(() =>
   computeTurnTelemetry(chatTimeline.value, {
-    workspaceRoot: workspace.workspace?.canonicalPath,
+    workspaceRoot: sessionRoot.value,
     compacting: loadingStatusLabel.value === 'Compacting conversation',
   }),
 );
@@ -1132,7 +1142,7 @@ const timelineBlocks = computed<TimelineBlock[]>(() => {
     }
   }
 
-  const root = workspace.workspace?.canonicalPath;
+  const root = sessionRoot.value;
   const lastIdx = draftBlocks.length - 1;
   return draftBlocks.map((block, bIdx) => {
     if (block.kind === 'tools') {
@@ -1215,7 +1225,7 @@ function toolInput(item: { raw?: unknown }): Record<string, unknown> | null {
 function toolDetail(item: { title?: string; raw?: unknown }): string {
   const input = toolInput(item);
   if (!input) return '';
-  const root = workspace.workspace?.canonicalPath;
+  const root = sessionRoot.value;
   for (const key of ['command', 'CommandLine', 'file_path', 'path', 'Path', 'pattern', 'url', 'query', 'description']) {
     const v = input[key];
     if (typeof v === 'string' && v.trim()) {
@@ -1288,7 +1298,7 @@ watch(
 
 const markdownCache = new MarkdownHtmlCache();
 function cachedMarkdownHtml(text: string, isStreaming = false): string {
-  return markdownCache.render(text, workspace.workspace?.canonicalPath ?? null, isStreaming);
+  return markdownCache.render(text, sessionRoot.value, isStreaming);
 }
 
 // Render ```mermaid blocks as diagrams once the timeline settles. The reply
@@ -1318,7 +1328,7 @@ function onAssistantMarkdownClick(ev: MouseEvent): void {
   ev.preventDefault();
   const lineRaw = target.dataset.fileLine;
   const line = lineRaw ? Number(lineRaw) : undefined;
-  void openFileInSplit(filePath, Number.isFinite(line) ? line : undefined);
+  void openAgentFileInSplit(filePath, Number.isFinite(line) ? line : undefined);
 }
 
 const openRawEvents = ref<Record<string, boolean>>({});
@@ -1905,6 +1915,22 @@ async function openFileInSplit(relativePath: string, line?: number): Promise<voi
   }
 }
 
+/**
+ * Opens a file the agent mentioned or changed, resolved against the session's
+ * own folder. HTML goes to the browser (no editor split); everything else
+ * opens in the split editor (read-only when it lives in an agent worktree).
+ */
+async function openAgentFileInSplit(path: string, line?: number): Promise<void> {
+  if (!props.compact && fileOpenKind(path) !== 'html') {
+    agents.splitEditor = true;
+  }
+  await workspace.openAgentFile(
+    agents.activeSession?.workdir ?? null,
+    path,
+    line && line > 0 ? line : undefined,
+  );
+}
+
 const inspectorContextSummary = computed<{
   pct: number;
   usedLabel: string;
@@ -2406,7 +2432,7 @@ const orchestrationRunning = computed(
               :ref="(el) => bindTimelineBlockEl(block.id, el)"
               v-memo="[
                 block.id,
-                workspace.workspace?.canonicalPath ?? '',
+                sessionRoot ?? '',
                 agents.loading && virtualWindow.startIndex + vIdx === timelineBlocks.length - 1,
                 block.kind === 'tools'
                   ? `${Boolean(openToolGroups[block.id])}:${block.isLive ? telemetryElapsed : ''}:${block.items.length}:${block.items.map((s) => `${s.kind}:${s.title ?? ''}:${s.status ?? ''}:${s.text?.length ?? 0}:${Boolean(openRawEvents[s.id])}`).join(',')}`
@@ -2712,8 +2738,12 @@ const orchestrationRunning = computed(
                       <button
                         type="button"
                         class="changes-open-btn"
-                        :title="`Open ${entry.openPath} in Split Editor`"
-                        @click="openFileInSplit(entry.openPath)"
+                        :title="
+                          fileOpenKind(entry.openPath) === 'html'
+                            ? `Open ${entry.openPath} in the browser`
+                            : `Open ${entry.openPath} in Split Editor`
+                        "
+                        @click="openAgentFileInSplit(entry.openPath)"
                       >
                         Open
                       </button>
@@ -2734,7 +2764,7 @@ const orchestrationRunning = computed(
                         <ToolDiffView
                           :diff="op.diff"
                           :status="op.status"
-                          @open="openFileInSplit"
+                          @open="openAgentFileInSplit"
                         />
                         <details class="diff-raw" @toggle="onToggleRawEvent(op.stepId, $event)">
                           <summary class="mono-muted">Raw event</summary>

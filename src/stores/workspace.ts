@@ -32,6 +32,9 @@ import {
   openInExternalEditor as ipcOpenInExternalEditor,
   openWorkspace as ipcOpenWorkspace,
   pickWorkspaceFolder,
+  agentOpenHtmlInBrowser,
+  agentReadFile,
+  agentReadMediaFile,
   ipcErrorCode,
   openHtmlInBrowser,
   readFile,
@@ -47,6 +50,7 @@ import {
 import type {
   AppSettings,
   DirEntry,
+  FileContent,
   ExternalEditorId,
   ExternalEditorInfo,
   GitBranchInfo,
@@ -64,6 +68,7 @@ import type {
 } from '../ipc/types';
 import { detectLanguage } from '../features/editor/monacoWorkers';
 import { fileOpenKind } from '../utils/fileKind';
+import { toWorkspaceRelative } from '../utils/toolDiff';
 import {
   DEFAULT_AGENT_WORKFLOW_CONFIG,
   normalizeAgentWorkflowConfig,
@@ -88,6 +93,12 @@ export interface EditorTab {
   view?: 'text' | 'image' | 'pdf' | 'unsupported';
   /** Bytes for `image`/`pdf` tabs. */
   media?: { mimeType: string; dataBase64: string; sizeBytes: number } | null;
+  /**
+   * Set for a read-only file from an agent's own folder (isolated worktree or
+   * another repository). Such tabs are keyed by absolute path, can't be
+   * saved, and aren't restored on the next launch.
+   */
+  agentSource?: { workdir: string; relativePath: string } | null;
 }
 
 /** A read-only tab that shows a file in the media viewer (no text content). */
@@ -592,13 +603,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   async function persistTabsNow(): Promise<void> {
     if (!workspaceId.value) return;
-    const payload: PersistedTab[] = openTabs.value.map((tab, idx) => ({
-      relativePath: tab.relativePath,
-      tabOrder: idx,
-      cursorLine: tab.relativePath === activeTabPath.value ? cursorPosition.value.line : 1,
-      cursorCol: tab.relativePath === activeTabPath.value ? cursorPosition.value.column : 1,
-      isActive: tab.relativePath === activeTabPath.value,
-    }));
+    // Read-only agent-folder tabs are not part of the folder's session.
+    const payload: PersistedTab[] = openTabs.value
+      .filter((tab) => !tab.agentSource)
+      .map((tab, idx) => ({
+        relativePath: tab.relativePath,
+        tabOrder: idx,
+        cursorLine: tab.relativePath === activeTabPath.value ? cursorPosition.value.line : 1,
+        cursorCol: tab.relativePath === activeTabPath.value ? cursorPosition.value.column : 1,
+        isActive: tab.relativePath === activeTabPath.value,
+      }));
     try {
       await saveOpenTabs(workspaceId.value, payload);
     } catch {
@@ -869,6 +883,102 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  /** True when `dir` is the open folder (or unset, meaning the open folder). */
+  function isOpenFolder(dir: string | null | undefined): boolean {
+    return !dir || dir === workspace.value?.canonicalPath;
+  }
+
+  /** Text of a file in an agent session's folder (the open folder or its own). */
+  async function readSessionText(
+    workdir: string | null | undefined,
+    relativePath: string,
+  ): Promise<FileContent> {
+    return isOpenFolder(workdir) ? readFile(relativePath) : agentReadFile(workdir!, relativePath);
+  }
+
+  /**
+   * Opens a file an agent produced. `path` may be absolute or relative to the
+   * session folder `workdir`. HTML opens in the browser; images/PDFs in the
+   * media viewer; anything else in the editor. Files in the open folder open
+   * as normal tabs; files in an agent's own worktree/repository open
+   * read-only.
+   */
+  async function openAgentFile(
+    workdir: string | null | undefined,
+    path: string,
+    line?: number,
+  ): Promise<void> {
+    const root = workdir || workspace.value?.canonicalPath || null;
+    const rel = toWorkspaceRelative(path, root);
+    if (!rel) {
+      errorBanner.value = `${path} is outside the agent's folder, so it can't be opened here.`;
+      return;
+    }
+    const kind = fileOpenKind(rel);
+    if (isOpenFolder(workdir)) {
+      if (kind === 'html') await openInBrowser(rel);
+      else await openFile(rel, line);
+      return;
+    }
+
+    const folder = root!;
+    const key = `${folder}/${rel}`;
+    const existing = openTabs.value.find((t) => t.relativePath === key);
+    if (existing) {
+      activeTabPath.value = key;
+      if (line !== undefined) {
+        revealLine.value = line;
+        revealSeq.value += 1;
+      }
+      return;
+    }
+    const label = `${rel.split('/').pop() ?? rel} · ${folder.split('/').pop() ?? folder}`;
+    const agentSource = { workdir: folder, relativePath: rel };
+    try {
+      clearError();
+      if (kind === 'html') {
+        await agentOpenHtmlInBrowser(folder, rel);
+        statusMessage.value = `Opened ${rel} in the browser`;
+        return;
+      }
+      let tab: EditorTab;
+      if (kind === 'image' || kind === 'pdf') {
+        const media = await agentReadMediaFile(folder, rel);
+        tab = makeViewerTab(key, kind, {
+          mimeType: media.mimeType,
+          dataBase64: media.dataBase64,
+          sizeBytes: media.sizeBytes,
+        });
+      } else {
+        try {
+          const file = await agentReadFile(folder, rel);
+          tab = {
+            ...makeViewerTab(key, 'unsupported'),
+            view: 'text',
+            content: file.content,
+            savedContent: file.content,
+            language: detectLanguage(rel),
+            modifiedMs: file.modifiedMs,
+          };
+        } catch (err) {
+          if (ipcErrorCode(err) !== 'BINARY_OR_INVALID_UTF8') throw err;
+          tab = makeViewerTab(key, 'unsupported');
+        }
+      }
+      tab.name = label;
+      tab.agentSource = agentSource;
+      openTabs.value = [...openTabs.value, tab];
+      activeTabPath.value = key;
+      if (line !== undefined) {
+        revealLine.value = line;
+        revealSeq.value += 1;
+      }
+      statusMessage.value = `Opened ${rel} from ${folder} (read-only)`;
+    } catch (err) {
+      setError(err);
+    }
+  }
+
   /** Opens an `.html`/`.htm` workspace file in the default browser. */
   async function openInBrowser(relativePath: string): Promise<void> {
     try {
@@ -973,6 +1083,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   async function saveActiveTab(force = false): Promise<boolean> {
     const tab = activeTab.value;
     if (!tab) return false;
+    if (tab.agentSource || (tab.view && tab.view !== 'text')) {
+      statusMessage.value = `${tab.name} is read-only here`;
+      return false;
+    }
 
     try {
       clearError();
@@ -1347,6 +1461,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     deleteEntry,
     openFile,
     openInBrowser,
+    openAgentFile,
+    readSessionText,
     updateTabContent,
     saveActiveTab,
     reloadTabFromDisk,

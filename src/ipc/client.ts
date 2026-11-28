@@ -126,6 +126,22 @@ export async function openHtmlInBrowser(relativePath: string): Promise<void> {
   return invoke<void>('open_html_in_browser', { relativePath });
 }
 
+/**
+ * Read-only file access in an agent session's folder (its repository or
+ * isolated worktree). The backend accepts only allowed session folders.
+ */
+export async function agentReadFile(workdir: string, relativePath: string): Promise<FileContent> {
+  return invoke<FileContent>('agent_read_file', { workdir, relativePath });
+}
+
+export async function agentReadMediaFile(workdir: string, relativePath: string): Promise<MediaFile> {
+  return invoke<MediaFile>('agent_read_media_file', { workdir, relativePath });
+}
+
+export async function agentOpenHtmlInBrowser(workdir: string, relativePath: string): Promise<void> {
+  return invoke<void>('agent_open_html_in_browser', { workdir, relativePath });
+}
+
 /** The machine-readable code of an IPC error, when it has one. */
 export function ipcErrorCode(err: unknown): string | null {
   if (typeof err === 'object' && err !== null && 'code' in err) {
