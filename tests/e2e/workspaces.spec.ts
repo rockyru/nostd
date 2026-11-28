@@ -198,7 +198,7 @@ test.describe('multi-repository workspaces', () => {
     await sidebar.getByTestId('new-session-btn').click();
     const composer = page.getByPlaceholder('Ask anything about this project...');
     await composer.fill('add a login endpoint');
-    await page.getByRole('button', { name: '↑' }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
 
     // The backend is asked for that repository, and the session is tagged with it.
     await expect(sidebar.getByTestId('session-repo-tag').first()).toHaveText('pulse-api');
