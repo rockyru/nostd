@@ -804,6 +804,8 @@ The SC series merges both specification roadmaps. The full acceptance criteria a
 | SC-17 | SDD-12, CE-10 | Benchmarks and hardening | P2 |
 | SC-18 | CE-11 | Optional local semantic retrieval | P2 |
 
+SC-18 optional semantic retrieval: deferred — not built; revisit only if SC-17 shows lexical retrieval falls short (CE §6).
+
 Exit gates:
 - Direct mode and every W-series workflow behave exactly as before.
 - No SDD task starts before its required approvals.

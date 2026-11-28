@@ -8,3 +8,5 @@ This directory stores raw CSV/JSON measurements and methodology reports per [MAS
 - `perf02-active-multihost.csv`: Raw `PERF-02` active-workspace (`nostd.app` vs clean VS Code), 3-host concurrent Alpine SSH/SFTP, and 1–2 concurrent fake ACP agent measurements.
 - `perf02-summary.json`: Structured `PERF-02` summary statistics, environment metadata, and `/usr/bin/footprint` sample.
 - `perf02-report.md`: `PERF-02` active-workspace, multi-host SSH/SFTP, and concurrent agent benchmark report and caveats.
+- `sc17-raw.csv`: Raw SC-17 context index, retrieval, cancellation and spec list measurements (`cargo run --release --example sc_bench`).
+- `sc17-report.md`: SC-17 method, results against the CE/SDD proposed targets, caveats, and the not-yet-run agent outcome protocol.

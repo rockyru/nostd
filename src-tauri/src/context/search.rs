@@ -88,8 +88,21 @@ pub fn search_db(
         &fts_expression(&terms),
         limit.clamp(1, MAX_SEARCH_LIMIT),
     )?;
-    Ok(rows.into_iter().map(|r| to_hit(r, &terms)).collect())
+    // The index holds raw text: secret-looking snippets are withheld
+    // (SC-17 hardening; retrieval and preview already scan bodies).
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let mut h = to_hit(r, &terms);
+            if crate::context::retrieve::contains_secret(&h.snippet) {
+                h.snippet = WITHHELD_SNIPPET.into();
+            }
+            h
+        })
+        .collect())
 }
+
+pub const WITHHELD_SNIPPET: &str = "[withheld: possible secret]";
 
 pub fn to_hit(row: SearchRow, terms: &[String]) -> ContextSearchHit {
     let lines: Vec<&str> = row.body.lines().collect();

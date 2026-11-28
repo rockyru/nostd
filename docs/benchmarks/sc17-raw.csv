@@ -1,0 +1,401 @@
+metric,fixture,iteration,value,unit
+baseline_process_rss_mib,none,0,10.516,MiB
+cold_index_ms,handmade,0,31.096,ms
+index_peak_rss_mib,handmade,0,12.281,MiB
+cold_index_ms,handmade,1,23.330,ms
+index_peak_rss_mib,handmade,1,12.359,MiB
+cold_index_ms,handmade,2,23.956,ms
+index_peak_rss_mib,handmade,2,12.250,MiB
+indexed_files,handmade,0,10.000,files
+indexed_chunks,handmade,0,10.000,chunks
+context_db_mib,handmade,0,0.125,MiB
+retrieve_ms,handmade,0,16.391,ms
+rank,handmade,0,1.000,rank (0 = not found)
+retrieve_ms,handmade,1,16.812,ms
+rank,handmade,1,1.000,rank (0 = not found)
+retrieve_ms,handmade,2,16.432,ms
+rank,handmade,2,1.000,rank (0 = not found)
+retrieve_ms,handmade,3,16.113,ms
+rank,handmade,3,1.000,rank (0 = not found)
+retrieve_ms,handmade,4,16.031,ms
+rank,handmade,4,1.000,rank (0 = not found)
+retrieve_ms,handmade,5,16.051,ms
+rank,handmade,5,1.000,rank (0 = not found)
+retrieve_ms,handmade,6,16.539,ms
+rank,handmade,6,1.000,rank (0 = not found)
+retrieve_ms,handmade,7,16.552,ms
+rank,handmade,7,1.000,rank (0 = not found)
+retrieve_ms,handmade,8,16.492,ms
+rank,handmade,8,1.000,rank (0 = not found)
+retrieve_ms,handmade,9,16.092,ms
+rank,handmade,9,1.000,rank (0 = not found)
+retrieve_ms,handmade,10,16.694,ms
+rank,handmade,10,1.000,rank (0 = not found)
+retrieve_ms,handmade,11,16.995,ms
+rank,handmade,11,2.000,rank (0 = not found)
+retrieve_ms,handmade,12,16.411,ms
+rank,handmade,12,2.000,rank (0 = not found)
+retrieve_ms,handmade,13,16.869,ms
+rank,handmade,13,1.000,rank (0 = not found)
+retrieve_ms,handmade,14,16.462,ms
+rank,handmade,14,0.000,rank (0 = not found)
+retrieve_ms,handmade,15,16.942,ms
+retrieve_ms,handmade,16,16.381,ms
+retrieve_ms,handmade,17,16.709,ms
+retrieve_ms,handmade,18,16.447,ms
+retrieve_ms,handmade,19,16.549,ms
+retrieve_ms,handmade,20,16.601,ms
+retrieve_ms,handmade,21,16.679,ms
+retrieve_ms,handmade,22,16.255,ms
+retrieve_ms,handmade,23,16.643,ms
+retrieve_ms,handmade,24,16.599,ms
+retrieve_ms,handmade,25,16.245,ms
+retrieve_ms,handmade,26,16.863,ms
+retrieve_ms,handmade,27,16.954,ms
+retrieve_ms,handmade,28,17.205,ms
+retrieve_ms,handmade,29,16.658,ms
+retrieve_ms,handmade,30,16.986,ms
+retrieve_ms,handmade,31,16.517,ms
+retrieve_ms,handmade,32,16.559,ms
+retrieve_ms,handmade,33,16.924,ms
+retrieve_ms,handmade,34,16.477,ms
+retrieve_ms,handmade,35,17.062,ms
+retrieve_ms,handmade,36,16.416,ms
+retrieve_ms,handmade,37,16.706,ms
+retrieve_ms,handmade,38,16.152,ms
+retrieve_ms,handmade,39,16.491,ms
+retrieve_ms,handmade,40,16.705,ms
+retrieve_ms,handmade,41,17.233,ms
+retrieve_ms,handmade,42,16.700,ms
+retrieve_ms,handmade,43,16.541,ms
+retrieve_ms,handmade,44,16.507,ms
+retrieve_ms,handmade,45,17.103,ms
+retrieve_ms,handmade,46,16.620,ms
+retrieve_ms,handmade,47,16.558,ms
+retrieve_ms,handmade,48,16.507,ms
+retrieve_ms,handmade,49,16.424,ms
+retrieve_ms,handmade,50,17.440,ms
+retrieve_ms,handmade,51,17.205,ms
+retrieve_ms,handmade,52,17.094,ms
+retrieve_ms,handmade,53,16.581,ms
+retrieve_ms,handmade,54,16.210,ms
+retrieve_ms,handmade,55,16.177,ms
+retrieve_ms,handmade,56,16.866,ms
+retrieve_ms,handmade,57,16.542,ms
+retrieve_ms,handmade,58,16.598,ms
+retrieve_ms,handmade,59,16.573,ms
+retrieve_ms,handmade,60,16.677,ms
+retrieve_ms,handmade,61,16.439,ms
+retrieve_ms,handmade,62,16.653,ms
+retrieve_ms,handmade,63,17.447,ms
+retrieve_ms,handmade,64,16.710,ms
+retrieve_ms,handmade,65,17.095,ms
+retrieve_ms,handmade,66,17.093,ms
+retrieve_ms,handmade,67,16.470,ms
+retrieve_ms,handmade,68,16.837,ms
+retrieve_ms,handmade,69,16.386,ms
+retrieve_ms,handmade,70,16.454,ms
+retrieve_ms,handmade,71,16.691,ms
+retrieve_ms,handmade,72,16.253,ms
+retrieve_ms,handmade,73,16.453,ms
+retrieve_ms,handmade,74,16.271,ms
+recall_at_5,handmade,0,0.933,ratio
+precision_at_5,handmade,0,0.187,ratio
+mrr,handmade,0,0.867,ratio
+fixture_files,small,0,201.000,files
+cold_index_ms,small,0,34.973,ms
+index_peak_rss_mib,small,0,14.219,MiB
+cold_index_ms,small,1,45.290,ms
+index_peak_rss_mib,small,1,14.203,MiB
+cold_index_ms,small,2,45.159,ms
+index_peak_rss_mib,small,2,14.266,MiB
+indexed_files,small,0,201.000,files
+indexed_chunks,small,0,216.000,chunks
+incremental_10_edits_ms,small,0,28.660,ms
+incremental_10_edits_ms,small,1,23.218,ms
+incremental_10_edits_ms,small,2,19.473,ms
+context_db_mib,small,0,1.242,MiB
+retrieve_ms,small,0,17.842,ms
+rank,small,0,1.000,rank (0 = not found)
+retrieve_ms,small,1,17.280,ms
+rank,small,1,1.000,rank (0 = not found)
+retrieve_ms,small,2,22.793,ms
+rank,small,2,1.000,rank (0 = not found)
+retrieve_ms,small,3,18.471,ms
+rank,small,3,1.000,rank (0 = not found)
+retrieve_ms,small,4,16.811,ms
+rank,small,4,1.000,rank (0 = not found)
+retrieve_ms,small,5,16.678,ms
+rank,small,5,2.000,rank (0 = not found)
+retrieve_ms,small,6,22.172,ms
+rank,small,6,1.000,rank (0 = not found)
+retrieve_ms,small,7,22.614,ms
+rank,small,7,2.000,rank (0 = not found)
+retrieve_ms,small,8,17.208,ms
+rank,small,8,2.000,rank (0 = not found)
+retrieve_ms,small,9,24.564,ms
+rank,small,9,1.000,rank (0 = not found)
+retrieve_ms,small,10,18.515,ms
+retrieve_ms,small,11,17.316,ms
+retrieve_ms,small,12,22.541,ms
+retrieve_ms,small,13,17.478,ms
+retrieve_ms,small,14,17.537,ms
+retrieve_ms,small,15,17.098,ms
+retrieve_ms,small,16,22.408,ms
+retrieve_ms,small,17,23.329,ms
+retrieve_ms,small,18,17.754,ms
+retrieve_ms,small,19,24.787,ms
+retrieve_ms,small,20,17.914,ms
+retrieve_ms,small,21,17.533,ms
+retrieve_ms,small,22,23.282,ms
+retrieve_ms,small,23,17.459,ms
+retrieve_ms,small,24,17.273,ms
+retrieve_ms,small,25,17.717,ms
+retrieve_ms,small,26,22.312,ms
+retrieve_ms,small,27,22.900,ms
+retrieve_ms,small,28,17.626,ms
+retrieve_ms,small,29,24.055,ms
+retrieve_ms,small,30,17.375,ms
+retrieve_ms,small,31,17.784,ms
+retrieve_ms,small,32,22.973,ms
+retrieve_ms,small,33,17.654,ms
+retrieve_ms,small,34,17.591,ms
+retrieve_ms,small,35,17.097,ms
+retrieve_ms,small,36,22.522,ms
+retrieve_ms,small,37,22.152,ms
+retrieve_ms,small,38,17.784,ms
+retrieve_ms,small,39,24.190,ms
+retrieve_ms,small,40,17.216,ms
+retrieve_ms,small,41,17.502,ms
+retrieve_ms,small,42,23.002,ms
+retrieve_ms,small,43,17.647,ms
+retrieve_ms,small,44,17.195,ms
+retrieve_ms,small,45,16.798,ms
+retrieve_ms,small,46,21.430,ms
+retrieve_ms,small,47,23.062,ms
+retrieve_ms,small,48,17.493,ms
+retrieve_ms,small,49,24.259,ms
+recall_at_5,small,0,1.000,ratio
+precision_at_5,small,0,0.200,ratio
+mrr,small,0,0.850,ratio
+fixture_files,medium,0,2981.000,files
+cold_index_ms,medium,0,354.622,ms
+index_peak_rss_mib,medium,0,16.281,MiB
+cold_index_ms,medium,1,367.143,ms
+index_peak_rss_mib,medium,1,16.203,MiB
+cold_index_ms,medium,2,356.350,ms
+index_peak_rss_mib,medium,2,16.250,MiB
+indexed_files,medium,0,2981.000,files
+indexed_chunks,medium,0,3329.000,chunks
+incremental_10_edits_ms,medium,0,60.574,ms
+incremental_10_edits_ms,medium,1,50.197,ms
+incremental_10_edits_ms,medium,2,49.687,ms
+context_db_mib,medium,0,15.312,MiB
+retrieve_ms,medium,0,18.535,ms
+rank,medium,0,2.000,rank (0 = not found)
+retrieve_ms,medium,1,18.457,ms
+rank,medium,1,1.000,rank (0 = not found)
+retrieve_ms,medium,2,18.198,ms
+rank,medium,2,1.000,rank (0 = not found)
+retrieve_ms,medium,3,18.282,ms
+rank,medium,3,1.000,rank (0 = not found)
+retrieve_ms,medium,4,18.331,ms
+rank,medium,4,1.000,rank (0 = not found)
+retrieve_ms,medium,5,18.311,ms
+rank,medium,5,2.000,rank (0 = not found)
+retrieve_ms,medium,6,27.354,ms
+rank,medium,6,2.000,rank (0 = not found)
+retrieve_ms,medium,7,19.243,ms
+rank,medium,7,1.000,rank (0 = not found)
+retrieve_ms,medium,8,18.246,ms
+rank,medium,8,2.000,rank (0 = not found)
+retrieve_ms,medium,9,18.084,ms
+rank,medium,9,1.000,rank (0 = not found)
+retrieve_ms,medium,10,18.434,ms
+rank,medium,10,1.000,rank (0 = not found)
+retrieve_ms,medium,11,26.752,ms
+rank,medium,11,2.000,rank (0 = not found)
+retrieve_ms,medium,12,18.632,ms
+rank,medium,12,1.000,rank (0 = not found)
+retrieve_ms,medium,13,18.114,ms
+rank,medium,13,1.000,rank (0 = not found)
+retrieve_ms,medium,14,17.946,ms
+rank,medium,14,2.000,rank (0 = not found)
+retrieve_ms,medium,15,18.437,ms
+rank,medium,15,2.000,rank (0 = not found)
+retrieve_ms,medium,16,18.268,ms
+rank,medium,16,1.000,rank (0 = not found)
+retrieve_ms,medium,17,20.496,ms
+rank,medium,17,2.000,rank (0 = not found)
+retrieve_ms,medium,18,27.247,ms
+rank,medium,18,2.000,rank (0 = not found)
+retrieve_ms,medium,19,19.903,ms
+rank,medium,19,1.000,rank (0 = not found)
+retrieve_ms,medium,20,18.471,ms
+retrieve_ms,medium,21,18.906,ms
+retrieve_ms,medium,22,18.442,ms
+retrieve_ms,medium,23,18.161,ms
+retrieve_ms,medium,24,18.020,ms
+retrieve_ms,medium,25,18.143,ms
+retrieve_ms,medium,26,27.122,ms
+retrieve_ms,medium,27,19.196,ms
+retrieve_ms,medium,28,18.573,ms
+retrieve_ms,medium,29,17.802,ms
+retrieve_ms,medium,30,18.379,ms
+retrieve_ms,medium,31,26.521,ms
+retrieve_ms,medium,32,18.783,ms
+retrieve_ms,medium,33,17.894,ms
+retrieve_ms,medium,34,17.739,ms
+retrieve_ms,medium,35,17.688,ms
+retrieve_ms,medium,36,17.743,ms
+retrieve_ms,medium,37,18.235,ms
+retrieve_ms,medium,38,27.064,ms
+retrieve_ms,medium,39,19.653,ms
+retrieve_ms,medium,40,18.020,ms
+retrieve_ms,medium,41,18.073,ms
+retrieve_ms,medium,42,17.874,ms
+retrieve_ms,medium,43,17.681,ms
+retrieve_ms,medium,44,18.151,ms
+retrieve_ms,medium,45,17.734,ms
+retrieve_ms,medium,46,26.888,ms
+retrieve_ms,medium,47,18.438,ms
+retrieve_ms,medium,48,17.713,ms
+retrieve_ms,medium,49,17.927,ms
+retrieve_ms,medium,50,18.226,ms
+retrieve_ms,medium,51,26.615,ms
+retrieve_ms,medium,52,18.596,ms
+retrieve_ms,medium,53,18.450,ms
+retrieve_ms,medium,54,17.981,ms
+retrieve_ms,medium,55,18.397,ms
+retrieve_ms,medium,56,18.484,ms
+retrieve_ms,medium,57,18.167,ms
+retrieve_ms,medium,58,26.365,ms
+retrieve_ms,medium,59,19.330,ms
+retrieve_ms,medium,60,18.408,ms
+retrieve_ms,medium,61,18.038,ms
+retrieve_ms,medium,62,17.962,ms
+retrieve_ms,medium,63,18.020,ms
+retrieve_ms,medium,64,18.495,ms
+retrieve_ms,medium,65,17.877,ms
+retrieve_ms,medium,66,27.083,ms
+retrieve_ms,medium,67,18.600,ms
+retrieve_ms,medium,68,18.105,ms
+retrieve_ms,medium,69,18.350,ms
+retrieve_ms,medium,70,18.230,ms
+retrieve_ms,medium,71,27.018,ms
+retrieve_ms,medium,72,18.500,ms
+retrieve_ms,medium,73,18.654,ms
+retrieve_ms,medium,74,18.425,ms
+retrieve_ms,medium,75,17.710,ms
+retrieve_ms,medium,76,17.841,ms
+retrieve_ms,medium,77,17.459,ms
+retrieve_ms,medium,78,26.597,ms
+retrieve_ms,medium,79,20.649,ms
+retrieve_ms,medium,80,18.296,ms
+retrieve_ms,medium,81,18.079,ms
+retrieve_ms,medium,82,18.437,ms
+retrieve_ms,medium,83,18.399,ms
+retrieve_ms,medium,84,19.181,ms
+retrieve_ms,medium,85,18.042,ms
+retrieve_ms,medium,86,27.624,ms
+retrieve_ms,medium,87,18.623,ms
+retrieve_ms,medium,88,17.919,ms
+retrieve_ms,medium,89,18.097,ms
+retrieve_ms,medium,90,18.155,ms
+retrieve_ms,medium,91,27.077,ms
+retrieve_ms,medium,92,18.202,ms
+retrieve_ms,medium,93,18.445,ms
+retrieve_ms,medium,94,18.099,ms
+retrieve_ms,medium,95,17.504,ms
+retrieve_ms,medium,96,18.150,ms
+retrieve_ms,medium,97,18.098,ms
+retrieve_ms,medium,98,26.689,ms
+retrieve_ms,medium,99,19.779,ms
+recall_at_5,medium,0,1.000,ratio
+precision_at_5,medium,0,0.200,ratio
+mrr,medium,0,0.775,ratio
+cancel_to_idle_ms,medium,0,1.613,ms
+cancel_to_idle_ms,medium,1,1.781,ms
+cancel_to_idle_ms,medium,2,10.828,ms
+cancel_to_idle_ms,medium,3,10.041,ms
+cancel_to_idle_ms,medium,4,0.126,ms
+fixture_files,pair,0,826.000,files
+cold_index_ms,pair,0,80.449,ms
+index_peak_rss_mib,pair,0,16.469,MiB
+cold_index_ms,pair,1,87.689,ms
+index_peak_rss_mib,pair,1,16.500,MiB
+cold_index_ms,pair,2,96.614,ms
+index_peak_rss_mib,pair,2,16.391,MiB
+indexed_files,pair,0,826.000,files
+indexed_chunks,pair,0,930.000,chunks
+context_db_mib,pair,0,4.324,MiB
+retrieve_ms,pair,0,33.572,ms
+rank,pair,0,1.000,rank (0 = not found)
+retrieve_ms,pair,1,33.235,ms
+rank,pair,1,1.000,rank (0 = not found)
+retrieve_ms,pair,2,34.394,ms
+rank,pair,2,1.000,rank (0 = not found)
+retrieve_ms,pair,3,32.893,ms
+rank,pair,3,1.000,rank (0 = not found)
+retrieve_ms,pair,4,33.550,ms
+rank,pair,4,1.000,rank (0 = not found)
+retrieve_ms,pair,5,33.449,ms
+rank,pair,5,1.000,rank (0 = not found)
+retrieve_ms,pair,6,33.762,ms
+retrieve_ms,pair,7,33.126,ms
+retrieve_ms,pair,8,33.443,ms
+retrieve_ms,pair,9,33.645,ms
+retrieve_ms,pair,10,32.474,ms
+retrieve_ms,pair,11,32.990,ms
+retrieve_ms,pair,12,33.394,ms
+retrieve_ms,pair,13,33.240,ms
+retrieve_ms,pair,14,33.500,ms
+retrieve_ms,pair,15,33.183,ms
+retrieve_ms,pair,16,32.836,ms
+retrieve_ms,pair,17,33.313,ms
+retrieve_ms,pair,18,33.008,ms
+retrieve_ms,pair,19,33.065,ms
+retrieve_ms,pair,20,36.060,ms
+retrieve_ms,pair,21,33.437,ms
+retrieve_ms,pair,22,33.936,ms
+retrieve_ms,pair,23,33.844,ms
+retrieve_ms,pair,24,32.671,ms
+retrieve_ms,pair,25,33.245,ms
+retrieve_ms,pair,26,33.706,ms
+retrieve_ms,pair,27,35.520,ms
+retrieve_ms,pair,28,41.817,ms
+retrieve_ms,pair,29,38.067,ms
+recall_at_5,pair,0,1.000,ratio
+precision_at_5,pair,0,0.200,ratio
+mrr,pair,0,1.000,ratio
+spec_create_1000_ms,specs,0,23345.717,ms
+spec_list_page_ms,specs,0,29.479,ms
+spec_list_page_ms,specs,1,31.947,ms
+spec_list_page_ms,specs,2,29.967,ms
+spec_list_page_ms,specs,3,29.437,ms
+spec_list_page_ms,specs,4,29.433,ms
+spec_list_page_ms,specs,5,29.777,ms
+spec_list_page_ms,specs,6,29.910,ms
+spec_list_page_ms,specs,7,29.316,ms
+spec_list_page_ms,specs,8,30.835,ms
+spec_list_page_ms,specs,9,29.285,ms
+spec_list_page_ms,specs,10,29.358,ms
+spec_list_page_ms,specs,11,29.611,ms
+spec_list_page_ms,specs,12,29.436,ms
+spec_list_page_ms,specs,13,29.578,ms
+spec_list_page_ms,specs,14,29.283,ms
+spec_list_page_ms,specs,15,29.617,ms
+spec_list_page_ms,specs,16,29.105,ms
+spec_list_page_ms,specs,17,29.451,ms
+spec_list_page_ms,specs,18,29.396,ms
+spec_list_page_ms,specs,19,29.585,ms
+spec_list_page_ms,specs,20,29.703,ms
+spec_list_page_ms,specs,21,29.983,ms
+spec_list_page_ms,specs,22,29.259,ms
+spec_list_page_ms,specs,23,29.502,ms
+spec_list_page_ms,specs,24,29.434,ms
+spec_list_page_ms,specs,25,29.351,ms
+spec_list_page_ms,specs,26,29.321,ms
+spec_list_page_ms,specs,27,29.192,ms
+spec_list_page_ms,specs,28,29.371,ms
+spec_list_page_ms,specs,29,29.366,ms

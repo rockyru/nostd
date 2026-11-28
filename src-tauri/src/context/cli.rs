@@ -539,18 +539,6 @@ fn bound_text_to(text: String, max: usize) -> (String, bool) {
     (out, true)
 }
 
-/// Search hits with possible secrets withheld (the index holds raw text).
-fn safe_hits(hits: Vec<ContextSearchHit>) -> Vec<ContextSearchHit> {
-    hits.into_iter()
-        .map(|mut h| {
-            if contains_secret(&h.snippet) {
-                h.snippet = "[withheld: possible secret]".into();
-            }
-            h
-        })
-        .collect()
-}
-
 pub fn run_search(
     env: &Env,
     workspace: &str,
@@ -561,7 +549,7 @@ pub fn run_search(
     let scoped = resolve(env, workspace, repos)?;
     let ids: Vec<String> = scoped.iter().map(|r| r.repo_id.clone()).collect();
     let hits = search::search_db(&env.db, workspace, &ids, query, limit)?;
-    Ok((safe_hits(hits), scoped))
+    Ok((hits, scoped))
 }
 
 /// Search hits as one untrusted-data text block.

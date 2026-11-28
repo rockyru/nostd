@@ -14,6 +14,9 @@ pub mod storage;
 pub mod terminal;
 pub mod workspace;
 
+#[cfg(test)]
+mod sc_hardening_tests;
+
 use std::sync::Arc;
 
 use tauri::{Manager, RunEvent};
