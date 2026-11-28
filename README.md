@@ -78,6 +78,20 @@ cp -R src-tauri/target/release/bundle/macos/nostd.app /Applications/
 
 **Optional BYO Code Signing:** Local builds do not require an Apple Developer certificate. If you prefer persistent macOS Keychain ACLs across rebuilds or need internal distribution on your own Macs, export `APPLE_SIGNING_IDENTITY` (and related notarization variables supported by Tauri v2) when running `pnpm tauri build`.
 
+### Windows (Experimental, Untested)
+
+Windows 10/11 x64 builds from source with the MSVC Rust toolchain, Node.js 22+, pnpm and Git for Windows:
+
+```powershell
+git clone https://github.com/rockyru/nostd.git
+cd nostd
+pnpm install --frozen-lockfile
+pnpm tauri dev                       # run in development mode
+pnpm tauri build --bundles nsis      # or build an unsigned installer
+```
+
+See **[docs/WINDOWS.md](docs/WINDOWS.md)** for full prerequisites, agent CLI setup, what to test, and troubleshooting.
+
 ### Cross-Platform Support (Experimental)
 OS abstractions live in [src-tauri/src/platform.rs](src-tauri/src/platform.rs) alongside manual-dispatch Linux (`ubuntu-24.04`) and Windows (`windows-latest`) checks in [.github/workflows/cross-platform.yml](.github/workflows/cross-platform.yml). macOS `arm64` remains the primary supported desktop target.
 
