@@ -163,9 +163,17 @@ pub fn preview(m: ContextManifest, roots: &HashMap<String, PathBuf>) -> ContextP
                 return (PreviewStatus::Missing, None);
             };
             let current = if ev.kind == EvidenceKind::Diff {
+                // A run worktree recorded at build time, if it still exists.
+                let droot = m
+                    .body
+                    .diff_roots
+                    .get(&ev.repo_id)
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+                    .unwrap_or_else(|| root.clone());
                 diffs
                     .entry(ev.repo_id.clone())
-                    .or_insert_with(|| diff_sections(root))
+                    .or_insert_with(|| diff_sections(&droot))
                     .get(&ev.relative_path)
                     .map(|(b, _)| b.clone())
             } else {

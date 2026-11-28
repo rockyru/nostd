@@ -9,6 +9,9 @@
 //! disk like any other item. The retrieval scope is the task's repositories
 //! only; the spec's home repository is added to the package for its spec
 //! lines alone (never searched) when it is not one of them.
+//!
+//! Items are single lines: the SC-04 parser has no continuation lines, so
+//! the item line is the requirement / AC text in full.
 
 use serde::{Deserialize, Serialize};
 
@@ -252,4 +255,25 @@ pub fn set_task_requirements(
         }
     }
     storage.set_task_requirements(workspace_id, task_id, expected_revision, keys)
+}
+
+/// The linked worktree of `repo_id` that `dir` is in (`None` for the root
+/// itself, a foreign directory, or a repository outside the workspace).
+pub fn run_worktree(
+    storage: &StorageService,
+    workspace_id: &str,
+    repo_id: &str,
+    dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let resolved = crate::workspace::scope::resolve_scope(
+        storage,
+        &crate::workspace::scope::RepoScope {
+            workspace_id: workspace_id.into(),
+            repo_ids: vec![repo_id.into()],
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let (repo, found) = resolved.repo_for_dir(dir).ok()??;
+    (repo.id == repo_id && found != repo.canonical_root).then_some(found)
 }

@@ -282,6 +282,10 @@ async function saveWaiver(): Promise<void> {
             <span><span class="ev-key">{{ a.key }}</span> {{ a.text }}</span>
           </label>
         </fieldset>
+        <p class="ev-warn-text" data-testid="evidence-run-warning">
+          Runs repository code with your user permissions. No sandbox; network and your home directory are
+          accessible.
+        </p>
         <div v-if="!declared" class="ev-hint">Reading nostd.yaml…</div>
         <template v-else>
           <div v-if="!declared.configFound" class="ev-hint">
@@ -437,12 +441,15 @@ async function saveWaiver(): Promise<void> {
                   <span aria-hidden="true">{{ COVERAGE_STATE_ICON[c.state] }}</span> {{ COVERAGE_STATE_LABEL[c.state] }}
                 </span>
               </div>
+              <div v-if="c.reason" class="ev-meta">{{ c.reason }}</div>
               <ul v-if="rowsFor(c).length" class="ev-rows">
                 <li v-for="e in rowsFor(c)" :key="e.id" class="ev-meta" data-testid="evidence-row">
                   {{ EVIDENCE_KIND_LABEL[e.kind] }}{{ e.commandId ? ` ${e.commandId}` : "" }} ·
                   {{ EVIDENCE_RESULT_LABEL[e.result] }} · {{ repoName(e.repoId) }} · {{ when(e.observedMs) }} ·
                   <code :title="`tree ${e.treeId ?? 'none'}, spec ${e.specRevisionHash}`">{{ shortFingerprint(e.treeId, e.specRevisionHash) }}</code>
+                  <template v-if="e.location"> · worktree</template>
                   <template v-if="e.note"> · {{ e.note }}</template>
+                  <template v-if="e.unverifiedReason"> · {{ e.unverifiedReason }}</template>
                 </li>
               </ul>
             </li>
@@ -589,6 +596,11 @@ async function saveWaiver(): Promise<void> {
 }
 .ev-rows {
   padding-left: 14px;
+}
+.ev-warn-text {
+  margin: 0;
+  color: var(--warn);
+  font-size: 11px;
 }
 .ev-warn {
   color: var(--warn);

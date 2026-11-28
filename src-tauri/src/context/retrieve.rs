@@ -344,6 +344,16 @@ pub struct RetrievalRoot {
     pub canonical_root: PathBuf,
     /// `None`: no LSP session covers this root (recorded as a warning).
     pub diagnostics: Option<Vec<DiagnosticHint>>,
+    /// Directory whose working-tree changes and diff are used instead of
+    /// the root (a task run's linked worktree, resolved by the caller
+    /// through `repo_for_dir`).
+    pub diff_root: Option<PathBuf>,
+}
+
+impl RetrievalRoot {
+    fn change_root(&self) -> &Path {
+        self.diff_root.as_deref().unwrap_or(&self.canonical_root)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -405,6 +415,9 @@ pub struct Assembled {
     /// canonical JSON (and digest) is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_context: Option<TaskContextMeta>,
+    /// Worktree a repository's diff was taken from (absent: its root).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub diff_roots: BTreeMap<String, String>,
 }
 
 /// What a task stage package was built from (part of the digest).
@@ -1239,7 +1252,7 @@ pub fn retrieve_with(
                 if timed_out {
                     break;
                 }
-                let Ok(st) = crate::git::git_status(&ctx.root.canonical_root) else {
+                let Ok(st) = crate::git::git_status(ctx.root.change_root()) else {
                     continue;
                 };
                 if !st.is_repo {
@@ -1260,7 +1273,7 @@ pub fn retrieve_with(
                 changed.retain(|p| !is_denied(p));
                 changed.truncate(params.changed_files);
                 let sections = if params.use_diff_hunks || req.include_diff {
-                    diff_sections(&ctx.root.canonical_root)
+                    diff_sections(ctx.root.change_root())
                 } else {
                     BTreeMap::new()
                 };
@@ -1372,7 +1385,7 @@ pub fn retrieve_with(
         let body = if key.kind == EvidenceKind::Diff {
             let sections = diffs
                 .entry(key.repo_id.clone())
-                .or_insert_with(|| diff_sections(&ctx.root.canonical_root));
+                .or_insert_with(|| diff_sections(ctx.root.change_root()));
             match sections.get(&key.path) {
                 Some((b, _)) => b.clone(),
                 None => {
@@ -1563,6 +1576,14 @@ pub fn retrieve_with(
         allocation: alloc,
         heads,
         task_context: None,
+        diff_roots: roots
+            .iter()
+            .filter_map(|r| {
+                r.diff_root
+                    .as_ref()
+                    .map(|d| (r.repo_id.clone(), d.to_string_lossy().into_owned()))
+            })
+            .collect(),
     })
 }
 

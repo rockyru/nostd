@@ -226,6 +226,7 @@ test.describe('evidence and coverage (SC-10)', () => {
 
     // The exact argv is shown before anything runs.
     await ev.getByTestId('evidence-run-open').click();
+    await expect(ev.getByTestId('evidence-run-warning')).toContainText('No sandbox; network and your home directory are');
     await expect(ev.getByTestId('evidence-argv')).toHaveText('pnpm test -- --grep "login page"');
     await expect(ev.getByTestId('evidence-run-result')).toHaveCount(0);
     await ev.getByTestId('evidence-run-unit').click();

@@ -49,6 +49,8 @@ pub struct CriterionCoverage {
     pub text: String,
     pub mandatory: bool,
     pub state: CoverageState,
+    /// Why the state is unverified or stale, when known.
+    pub reason: Option<String>,
     /// Evidence rows linked to this criterion (newest first).
     pub evidence_ids: Vec<String>,
 }
@@ -98,8 +100,28 @@ pub struct TraceabilityView {
     pub current_trees: HashMap<String, Option<String>>,
 }
 
-fn fresh(e: &EvidenceRow, spec_hash: &str, trees: &HashMap<String, Option<String>>) -> bool {
-    e.spec_revision_hash == spec_hash && trees.get(&e.repo_id) == Some(&e.tree_id)
+/// Key of the place an observation ran: the repository root, or one of its
+/// linked worktrees.
+pub fn location_key(repo_id: &str, location: Option<&str>) -> String {
+    match location {
+        None => repo_id.to_string(),
+        Some(p) => format!("{repo_id}@{p}"),
+    }
+}
+
+/// Current tree id of each location (`None`: not computable, or gone).
+pub type Trees = HashMap<String, Option<String>>;
+
+/// A `None` tree id on either side is never fresh.
+fn fresh(e: &EvidenceRow, spec_hash: &str, trees: &Trees) -> bool {
+    let Some(tree) = &e.tree_id else {
+        return false;
+    };
+    e.spec_revision_hash == spec_hash
+        && matches!(
+            trees.get(&location_key(&e.repo_id, e.location.as_deref())),
+            Some(Some(now)) if now == tree
+        )
 }
 
 fn waiver_for<'a>(
@@ -130,7 +152,7 @@ fn criterion_state(
     evidence: &[EvidenceRow],
     waivers: &[WaiverRow],
     spec_hash: &str,
-    trees: &HashMap<String, Option<String>>,
+    trees: &Trees,
 ) -> CriterionCoverage {
     // Newest first (as stored); stable on ties.
     let mut linked: Vec<&EvidenceRow> = evidence
@@ -144,14 +166,33 @@ fn criterion_state(
         ac.requirement_key.as_deref(),
         Some(ac.key.as_str()),
     );
+    let mut reason = None;
+    // Rows that could never be fingerprinted only explain an unverified state.
+    let usable: Vec<&&EvidenceRow> = linked.iter().filter(|e| e.tree_id.is_some()).collect();
     let state = match waived {
         Some(WaiverKind::NotApplicable) => CoverageState::NotApplicable,
         Some(WaiverKind::Waived) => CoverageState::Waived,
-        None => match linked.iter().find(|e| fresh(e, spec_hash, trees)) {
+        None => match usable.iter().find(|e| fresh(e, spec_hash, trees)) {
             Some(e) if e.result == EvidenceResult::Pass => CoverageState::Verified,
             Some(_) => CoverageState::Failed,
-            None if linked.is_empty() => CoverageState::Unverified,
-            None => CoverageState::Stale,
+            None if usable.is_empty() => {
+                reason = linked.iter().find_map(|e| e.unverified_reason.clone());
+                CoverageState::Unverified
+            }
+            None => {
+                let newest = usable[0];
+                let key = location_key(&newest.repo_id, newest.location.as_deref());
+                reason = Some(
+                    if newest.location.is_some() && trees.get(&key) == Some(&None) {
+                        "worktree removed".to_string()
+                    } else if newest.spec_revision_hash != spec_hash {
+                        "spec.md changed since the evidence was recorded".to_string()
+                    } else {
+                        "files changed since the evidence was recorded".to_string()
+                    },
+                );
+                CoverageState::Stale
+            }
         },
     };
     CriterionCoverage {
@@ -160,6 +201,7 @@ fn criterion_state(
         text: ac.text.clone(),
         mandatory: ac.mandatory,
         state,
+        reason,
         evidence_ids: linked.iter().map(|e| e.id.clone()).collect(),
     }
 }
@@ -171,7 +213,7 @@ pub fn compute_coverage(
     evidence: &[EvidenceRow],
     waivers: &[WaiverRow],
     spec_hash: &str,
-    trees: &HashMap<String, Option<String>>,
+    trees: &Trees,
 ) -> Coverage {
     let mut summary = CoverageSummary::default();
     let mut out = Vec::with_capacity(requirements.len());
@@ -246,6 +288,37 @@ pub fn current_tree(storage: &StorageService, workspace_id: &str, repo_id: &str)
     crate::git::review_tree_id(root, crate::git::ReviewDiffScope::WorkingTree).ok()
 }
 
+/// Current tree id of a location: the root, or a linked worktree that must
+/// still exist and still belong to the repository (`repo_for_dir`).
+pub fn current_location_tree(
+    storage: &StorageService,
+    workspace_id: &str,
+    repo_id: &str,
+    location: Option<&str>,
+) -> Option<String> {
+    let Some(path) = location else {
+        return current_tree(storage, workspace_id, repo_id);
+    };
+    let resolved = scope::resolve_scope(
+        storage,
+        &RepoScope {
+            workspace_id: workspace_id.into(),
+            repo_ids: vec![repo_id.into()],
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let dir = std::path::Path::new(path);
+    if !dir.is_dir() {
+        return None;
+    }
+    let (repo, found) = resolved.repo_for_dir(dir).ok()??;
+    if repo.id != repo_id {
+        return None;
+    }
+    crate::git::review_tree_id(&found, crate::git::ReviewDiffScope::WorkingTree).ok()
+}
+
 /// The current spec.md parse and hash of a spec of this workspace.
 pub(crate) struct SpecNow {
     pub key: String,
@@ -300,26 +373,27 @@ pub fn traceability_get(
     spec_id: &str,
 ) -> Result<TraceabilityView, AppError> {
     let now = spec_now(storage, workspace_id, spec_id)?;
-    let evidence = storage.list_evidence(spec_id)?;
+    let all = storage.list_all_evidence(spec_id)?;
     let waivers = storage.list_waivers(spec_id)?;
-    let mut trees: HashMap<String, Option<String>> = HashMap::new();
-    for e in &evidence {
-        if !trees.contains_key(&e.repo_id) {
-            trees.insert(
-                e.repo_id.clone(),
-                current_tree(storage, workspace_id, &e.repo_id),
-            );
-        }
+    let mut trees: Trees = HashMap::new();
+    for e in &all {
+        let key = location_key(&e.repo_id, e.location.as_deref());
+        trees.entry(key).or_insert_with(|| {
+            current_location_tree(storage, workspace_id, &e.repo_id, e.location.as_deref())
+        });
     }
+    let evidence = all.clone();
     let hash = now.hash.clone().unwrap_or_default();
     let coverage = compute_coverage(
         &now.requirements,
         &now.criteria,
-        &evidence,
+        &all,
         &waivers,
         &hash,
         &trees,
     );
+    let mut evidence = evidence;
+    evidence.truncate(1_000);
     Ok(TraceabilityView {
         spec_id: spec_id.into(),
         spec_key: now.key,
@@ -381,6 +455,7 @@ pub fn add_manual_evidence(
         output: None,
         note: Some(note.to_string()),
         recorded_by: "local_user".into(),
+        location: None,
     })
 }
 

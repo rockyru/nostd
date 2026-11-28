@@ -110,6 +110,11 @@ pub struct EvidenceRow {
     pub output_ref: Option<String>,
     pub note: Option<String>,
     pub recorded_by: String,
+    /// Canonical path of the linked worktree the observation ran in
+    /// (`None` = the repository root).
+    pub location: Option<String>,
+    /// Why this row can never verify (e.g. no tree id could be computed).
+    pub unverified_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -143,6 +148,7 @@ pub struct EvidenceInput {
     pub output: Option<String>,
     pub note: Option<String>,
     pub recorded_by: String,
+    pub location: Option<String>,
 }
 
 /// `PREFIX-` + 3..=6 digits (the spec parser's key format).
@@ -159,9 +165,21 @@ pub fn validate_spec_key(prefix: &str, key: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Last `max` bytes of `s` on a char boundary, redacted.
+/// Last `max` bytes of `s`, redacted before it is cut (the cut lands on a
+/// line boundary when there is one).
 pub fn bounded_tail(s: &str, max: usize) -> String {
     let red = redact_secrets(s);
+    if red.len() > max {
+        let mut start = red.len() - max;
+        while !red.is_char_boundary(start) {
+            start += 1;
+        }
+        if let Some(nl) = red[start..].find('\n') {
+            if nl + 1 < red.len() - start {
+                return red[start + nl + 1..].to_string();
+            }
+        }
+    }
     if red.len() <= max {
         return red;
     }
@@ -186,7 +204,7 @@ fn clean_note(note: Option<&str>) -> Result<Option<String>, AppError> {
 
 const EVIDENCE_COLUMNS: &str = "id, spec_id, task_id, criterion_key, requirement_key, repo_id, \
     run_id, kind, command_id, result, tree_id, spec_revision_hash, observed_ms, output_ref, note, \
-    recorded_by";
+    recorded_by, location, unverified_reason";
 
 fn row_to_evidence(r: &Row<'_>) -> rusqlite::Result<EvidenceRow> {
     Ok(EvidenceRow {
@@ -206,6 +224,8 @@ fn row_to_evidence(r: &Row<'_>) -> rusqlite::Result<EvidenceRow> {
         output_ref: r.get(13)?,
         note: r.get(14)?,
         recorded_by: r.get(15)?,
+        location: r.get(16)?,
+        unverified_reason: r.get(17)?,
     })
 }
 
@@ -235,6 +255,12 @@ impl StorageService {
             .as_deref()
             .map(|o| bounded_tail(o, MAX_OUTPUT_REF_BYTES));
         let observed = now_ms() as i64;
+        // Without a tree id the observation cannot be tied to the files it
+        // saw: it is kept for the record but never verifies anything.
+        let unverified_reason: Option<&str> = input
+            .tree_id
+            .is_none()
+            .then_some("No Git tree id could be computed for the files at run time");
         let keys: Vec<Option<&String>> = if input.criterion_keys.is_empty() {
             vec![None]
         } else {
@@ -249,7 +275,7 @@ impl StorageService {
                 tx.execute(
                     &format!(
                         "INSERT INTO evidence ({EVIDENCE_COLUMNS}) VALUES
-                         (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+                         (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
                     ),
                     params![
                         id,
@@ -268,6 +294,8 @@ impl StorageService {
                         output,
                         note,
                         input.recorded_by,
+                        input.location,
+                        unverified_reason,
                     ],
                 )
                 .map_err(map_sqlite_err)?;
@@ -275,12 +303,21 @@ impl StorageService {
             }
             tx.commit().map_err(map_sqlite_err)?;
         }
-        let all = self.list_evidence(&input.spec_id)?;
+        let all = self.list_all_evidence(&input.spec_id)?;
         Ok(all.into_iter().filter(|e| ids.contains(&e.id)).collect())
     }
 
-    /// Newest first.
+    /// Newest first, capped for display.
     pub fn list_evidence(&self, spec_id: &str) -> Result<Vec<EvidenceRow>, AppError> {
+        self.query_evidence(spec_id, MAX_EVIDENCE_RETURNED)
+    }
+
+    /// Every row of a spec (coverage is computed over all of them).
+    pub fn list_all_evidence(&self, spec_id: &str) -> Result<Vec<EvidenceRow>, AppError> {
+        self.query_evidence(spec_id, -1)
+    }
+
+    fn query_evidence(&self, spec_id: &str, limit: i64) -> Result<Vec<EvidenceRow>, AppError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(&format!(
@@ -289,7 +326,7 @@ impl StorageService {
             ))
             .map_err(map_sqlite_err)?;
         let rows = stmt
-            .query_map(params![spec_id, MAX_EVIDENCE_RETURNED], row_to_evidence)
+            .query_map(params![spec_id, limit], row_to_evidence)
             .map_err(map_sqlite_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_sqlite_err);
@@ -332,6 +369,11 @@ impl StorageService {
                     "This evidence is already linked".into(),
                 ));
             }
+            if row.kind != EvidenceKind::ValidationCommand {
+                return Err(AppError::InvalidInput(
+                    "Only validation command results can be linked afterwards".into(),
+                ));
+            }
             if row.result != EvidenceResult::Pass {
                 return Err(AppError::InvalidInput(
                     "Only a passing result can be linked afterwards".into(),
@@ -348,7 +390,8 @@ impl StorageService {
                         "INSERT INTO evidence ({EVIDENCE_COLUMNS})
                          SELECT ?2, spec_id, task_id, ?3, requirement_key, repo_id, run_id, kind,
                             command_id, result, tree_id, spec_revision_hash, observed_ms,
-                            output_ref, note, recorded_by FROM evidence WHERE id = ?1"
+                            output_ref, note, recorded_by, location, unverified_reason
+                         FROM evidence WHERE id = ?1"
                     ),
                     params![evidence_id, Uuid::new_v4().to_string(), k],
                 )

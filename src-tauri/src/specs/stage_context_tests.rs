@@ -152,6 +152,7 @@ fn build(
     let roots: Vec<RetrievalRoot> = resolved
         .into_iter()
         .map(|r| RetrievalRoot {
+            diff_root: None,
             repo_id: r.repo_id,
             canonical_root: r.canonical_root,
             diagnostics: None,

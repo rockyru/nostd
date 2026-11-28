@@ -63,6 +63,8 @@ fn ev(
         output_ref: None,
         note: None,
         recorded_by: "local_user".into(),
+        location: None,
+        unverified_reason: None,
     }
 }
 
@@ -421,4 +423,139 @@ fn linking_after_a_pass_and_running_a_declared_command() {
     link_evidence(&f.svc, &f.ws, id, &res.evidence[0].id, &["AC-001".into()]).unwrap();
     assert_eq!(state(&f), CoverageState::Verified);
     assert!(link_evidence(&f.svc, &f.ws, id, &res.evidence[0].id, &["AC-001".into()]).is_err());
+}
+
+#[test]
+fn missing_tree_ids_are_never_fresh() {
+    let reqs = [req("REQ-001")];
+    let acs = [ac("AC-001", "REQ-001", true)];
+    let mut e = ev("e1", Some("AC-001"), EvidenceResult::Pass, "t1", "h1", 1);
+    e.tree_id = None;
+    e.unverified_reason = Some("No Git tree id".into());
+    // Neither a missing recorded tree nor a missing current tree matches.
+    let none: HashMap<String, Option<String>> = [("r".to_string(), None)].into();
+    for t in [trees("t1"), none] {
+        let c = compute_coverage(&reqs, &acs, std::slice::from_ref(&e), &[], "h1", &t);
+        assert_eq!(
+            c.requirements[0].criteria[0].state,
+            CoverageState::Unverified
+        );
+        assert_eq!(
+            c.requirements[0].criteria[0].reason.as_deref(),
+            Some("No Git tree id")
+        );
+    }
+    let ok = ev("e2", Some("AC-001"), EvidenceResult::Pass, "t1", "h1", 1);
+    let none: HashMap<String, Option<String>> = [("r".to_string(), None)].into();
+    let c = compute_coverage(&reqs, &acs, &[ok], &[], "h1", &none);
+    assert_eq!(c.requirements[0].state, CoverageState::Stale);
+}
+
+#[test]
+fn non_git_repository_and_git_failure_record_unverified_evidence() {
+    // Non-Git folder.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap().join("plain");
+    fs::create_dir(&root).unwrap();
+    let svc = StorageService::open_in_memory().unwrap();
+    let g = svc.create_workspace_group("W").unwrap();
+    let g = svc
+        .add_repo_to_workspace_group(&g.id, root.to_str().unwrap(), "plain")
+        .unwrap();
+    let (ws, repo) = (g.id.clone(), g.repos[0].workspace_id.clone());
+    let d = create_spec(&svc, &ws, &repo, "Login").unwrap();
+    let hash = d
+        .files
+        .iter()
+        .find(|f| f.file == SpecFileKind::Spec)
+        .unwrap()
+        .hash
+        .clone();
+    let d = save_spec_file(
+        &svc,
+        &ws,
+        &d.summary.id,
+        SpecFileKind::Spec,
+        SPEC,
+        Some(&hash),
+        None,
+    )
+    .unwrap();
+    let rows = add_manual_evidence(
+        &svc,
+        &ws,
+        &d.summary.id,
+        &repo,
+        &["AC-001".into()],
+        EvidenceResult::Pass,
+        "ok",
+    )
+    .unwrap();
+    assert!(rows[0].tree_id.is_none());
+    assert!(rows[0].unverified_reason.is_some());
+    let v = traceability_get(&svc, &ws, &d.summary.id).unwrap();
+    let c = &v.coverage.requirements[0].criteria[0];
+    assert_eq!(c.state, CoverageState::Unverified);
+    assert!(c.reason.is_some());
+
+    // Git that fails (corrupt HEAD).
+    let f = fx();
+    fs::write(f.root.join(".git/HEAD"), "garbage\n").unwrap();
+    let rows = add_manual_evidence(
+        &f.svc,
+        &f.ws,
+        &f.spec.summary.id,
+        &f.repo,
+        &["AC-001".into()],
+        EvidenceResult::Pass,
+        "ok",
+    )
+    .unwrap();
+    assert!(rows[0].tree_id.is_none());
+    assert_eq!(state(&f), CoverageState::Unverified);
+}
+
+#[test]
+fn evidence_from_a_removed_worktree_is_stale() {
+    let f = fx();
+    let wt = f.root.parent().unwrap().join("api-wt");
+    git(
+        &f.root,
+        &["worktree", "add", "-q", "-b", "wt", wt.to_str().unwrap()],
+    );
+    let wt = fs::canonicalize(&wt).unwrap();
+    let id = &f.spec.summary.id;
+    let hash = traceability_get(&f.svc, &f.ws, id)
+        .unwrap()
+        .spec_revision_hash
+        .unwrap();
+    let tree = crate::git::review_tree_id(&wt, crate::git::ReviewDiffScope::WorkingTree).unwrap();
+    f.svc
+        .insert_evidence(&crate::storage::EvidenceInput {
+            spec_id: id.clone(),
+            task_id: None,
+            criterion_keys: vec!["AC-001".into()],
+            requirement_key: None,
+            repo_id: f.repo.clone(),
+            run_id: None,
+            kind: EvidenceKind::ValidationCommand,
+            command_id: Some("unit".into()),
+            result: EvidenceResult::Pass,
+            tree_id: Some(tree),
+            spec_revision_hash: hash,
+            output: None,
+            note: None,
+            recorded_by: "local_user".into(),
+            location: Some(wt.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+    assert_eq!(state(&f), CoverageState::Verified);
+    git(
+        &f.root,
+        &["worktree", "remove", "--force", wt.to_str().unwrap()],
+    );
+    let v = traceability_get(&f.svc, &f.ws, id).unwrap();
+    let c = &v.coverage.requirements[0].criteria[0];
+    assert_eq!(c.state, CoverageState::Stale);
+    assert_eq!(c.reason.as_deref(), Some("worktree removed"));
 }

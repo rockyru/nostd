@@ -1755,6 +1755,10 @@ export interface EvidenceRow {
   outputRef: string | null;
   note: string | null;
   recordedBy: string;
+  /** Canonical path of the linked worktree it ran in (null: repository root). */
+  location: string | null;
+  /** Why the row can never verify (e.g. no Git tree id). */
+  unverifiedReason: string | null;
 }
 
 export interface WaiverRow {
@@ -1774,6 +1778,8 @@ export interface CriterionCoverage {
   text: string;
   mandatory: boolean;
   state: CoverageState;
+  /** Why unverified / stale, when known (e.g. "worktree removed"). */
+  reason: string | null;
   evidenceIds: string[];
 }
 

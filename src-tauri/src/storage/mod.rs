@@ -2786,7 +2786,9 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
                 observed_ms INTEGER NOT NULL,
                 output_ref TEXT,
                 note TEXT,
-                recorded_by TEXT NOT NULL
+                recorded_by TEXT NOT NULL,
+                location TEXT,
+                unverified_reason TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_evidence_spec ON evidence(spec_id, observed_ms DESC);
             CREATE TABLE IF NOT EXISTS evidence_waivers (

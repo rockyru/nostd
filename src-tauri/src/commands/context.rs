@@ -309,6 +309,7 @@ pub async fn context_retrieve(
         let roots: Vec<RetrievalRoot> = resolved
             .into_iter()
             .map(|r| RetrievalRoot {
+                diff_root: None,
                 diagnostics: lsp_hints(&lsp, &r.canonical_root),
                 repo_id: r.repo_id,
                 canonical_root: r.canonical_root,
@@ -422,9 +423,31 @@ pub async fn task_context_build(
             op_id,
         )?;
         let resolved = resolve_request_roots(&state.storage, &plan.request)?;
+        // Implement / review: the diff comes from the active run's session
+        // worktree when it is a registered worktree of that repository.
+        let mut worktrees: HashMap<String, PathBuf> = HashMap::new();
+        if plan.request.include_diff {
+            for run in task.runs.iter().filter(|r| r.state.is_active()) {
+                let Some(sid) = run.session_id.as_deref() else {
+                    continue;
+                };
+                let Ok(dir) = state.agents.session_workdir(sid) else {
+                    continue;
+                };
+                if let Some(found) = stage_context::run_worktree(
+                    &state.storage,
+                    &workspace_id,
+                    &run.repo_id,
+                    std::path::Path::new(&dir),
+                ) {
+                    worktrees.insert(run.repo_id.clone(), found);
+                }
+            }
+        }
         let roots: Vec<RetrievalRoot> = resolved
             .into_iter()
             .map(|r| RetrievalRoot {
+                diff_root: worktrees.remove(&r.repo_id),
                 diagnostics: lsp_hints(&state.lsp, &r.canonical_root),
                 repo_id: r.repo_id,
                 canonical_root: r.canonical_root,

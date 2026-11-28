@@ -1027,6 +1027,8 @@ export async function installTauriMock(
                 outputRef: null,
                 note: null,
                 recordedBy: 'local_user',
+                location: null,
+                unverifiedReason: null,
                 ...row,
               }));
               evidence.unshift(...rows);
@@ -1083,7 +1085,7 @@ export async function installTauriMock(
             const requirements = reqs.map((r) => {
               const criteria = acs
                 .filter((a) => a.requirementKey === r.key)
-                .map((a) => ({ ...a, state: acState(a.key), evidenceIds: evidence.filter((e) => e.criterionKey === a.key).map((e) => e.id) }));
+                .map((a) => ({ ...a, state: acState(a.key), reason: null, evidenceIds: evidence.filter((e) => e.criterionKey === a.key).map((e) => e.id) }));
               const w2 = waived(r.key);
               const state = w2
                 ? w2.kind === 'not_applicable'
