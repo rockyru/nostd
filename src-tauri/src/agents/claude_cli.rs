@@ -150,6 +150,75 @@ impl ClaudeCliClient {
         approval_mode: ApprovalMode,
         timeout: Duration,
     ) -> Result<Value, AppError> {
+        let was_resume = self.has_started_turn();
+        let (result, conflict) = self.run_turn(
+            text,
+            attachments,
+            model,
+            workflow_opts,
+            approval_mode,
+            timeout,
+        );
+        match conflict {
+            // Our idea of whether Claude has saved this conversation was wrong
+            // (e.g. an earlier turn failed after Claude saved it). Flip between
+            // `--session-id` and `--resume` and try once more.
+            Some(conflict) if conflict.applies_to(was_resume) && result.is_err() => {
+                self.set_started_turn(!was_resume);
+                self.run_turn(
+                    text,
+                    attachments,
+                    model,
+                    workflow_opts,
+                    approval_mode,
+                    timeout,
+                )
+                .0
+            }
+            _ => result,
+        }
+    }
+
+    fn set_started_turn(&self, started: bool) {
+        if let Ok(mut guard) = self.has_started_turn.lock() {
+            *guard = started;
+        }
+    }
+
+    fn run_turn(
+        &self,
+        text: &str,
+        attachments: &[PromptAttachment],
+        model: Option<&str>,
+        workflow_opts: &ClaudeTurnWorkflowOptions,
+        approval_mode: ApprovalMode,
+        timeout: Duration,
+    ) -> (Result<Value, AppError>, Option<SessionIdConflict>) {
+        let conflict = Arc::new(Mutex::new(None::<SessionIdConflict>));
+        let result = self.run_turn_inner(
+            text,
+            attachments,
+            model,
+            workflow_opts,
+            approval_mode,
+            timeout,
+            &conflict,
+        );
+        let seen = conflict.lock().ok().and_then(|g| *g);
+        (result, seen)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_turn_inner(
+        &self,
+        text: &str,
+        attachments: &[PromptAttachment],
+        model: Option<&str>,
+        workflow_opts: &ClaudeTurnWorkflowOptions,
+        approval_mode: ApprovalMode,
+        timeout: Duration,
+        conflict: &Arc<Mutex<Option<SessionIdConflict>>>,
+    ) -> Result<Value, AppError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(AppError::AgentError("Claude session is closed".into()));
         }
@@ -279,11 +348,14 @@ impl ClaudeCliClient {
 
         let stderr_buf = Arc::clone(&self.stderr_buffer);
         let last_activity_stderr = Arc::clone(&last_activity_ms);
+        let conflict_stderr = Arc::clone(conflict);
+        let conflict_stdout = Arc::clone(conflict);
         let stderr_handle = thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
                 last_activity_stderr
                     .store(turn_start.elapsed().as_millis() as u64, Ordering::SeqCst);
+                note_session_id_conflict(&conflict_stderr, &line);
                 if let Ok(mut buf) = stderr_buf.lock() {
                     buf.push_line(&line);
                 }
@@ -309,6 +381,7 @@ impl ClaudeCliClient {
                 saw_stdout_reader.store(true, Ordering::SeqCst);
                 last_activity_stdout
                     .store(turn_start.elapsed().as_millis() as u64, Ordering::SeqCst);
+                note_session_id_conflict(&conflict_stdout, &line);
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -500,6 +573,10 @@ impl ClaudeCliClient {
         }
 
         if let Some(err_msg) = auth_error.lock().ok().and_then(|g| g.clone()) {
+            // An error `result` (usage limits, model credits, API errors) comes
+            // after Claude saved the conversation under our id, so the next
+            // turn must `--resume` it; `--session-id` would be "already in use".
+            self.set_started_turn(true);
             return Err(AppError::AgentError(err_msg));
         }
 
@@ -577,6 +654,44 @@ impl ClaudeCliClient {
             }
             let _ = proc_entry.child.kill();
             let _ = proc_entry.child.wait();
+        }
+    }
+}
+
+/// Claude rejected the session id because our resume state was out of sync
+/// with what it has saved on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionIdConflict {
+    /// `--session-id` for a conversation Claude already saved.
+    AlreadyInUse,
+    /// `--resume` for a conversation Claude never saved.
+    NotFound,
+}
+
+impl SessionIdConflict {
+    fn detect(line: &str) -> Option<Self> {
+        if line.contains("Session ID") && line.contains("is already in use") {
+            Some(Self::AlreadyInUse)
+        } else if line.contains("No conversation found with session ID") {
+            Some(Self::NotFound)
+        } else {
+            None
+        }
+    }
+
+    /// True when this conflict means the flag we sent was the wrong one.
+    fn applies_to(self, was_resume: bool) -> bool {
+        match self {
+            Self::AlreadyInUse => !was_resume,
+            Self::NotFound => was_resume,
+        }
+    }
+}
+
+fn note_session_id_conflict(slot: &Arc<Mutex<Option<SessionIdConflict>>>, line: &str) {
+    if let Some(found) = SessionIdConflict::detect(line) {
+        if let Ok(mut guard) = slot.lock() {
+            guard.get_or_insert(found);
         }
     }
 }
@@ -902,6 +1017,91 @@ mod tests {
             "output arrived, so the next turn resumes"
         );
         assert!(client.events().iter().any(|e| e.method == "session/update"));
+    }
+
+    #[cfg(unix)]
+    fn session_tracking_client(resume_id: Option<&str>) -> (ClaudeCliClient, PathBuf) {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .join("fixtures/fake-agents/fake_claude_sessions.sh");
+        let state = std::env::temp_dir().join(format!("nostd-fake-claude-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&state).unwrap();
+        let env = vec![(
+            "FAKE_CLAUDE_STATE".to_string(),
+            state.to_string_lossy().into_owned(),
+        )];
+        let cwd = script.parent().unwrap().to_path_buf();
+        let client = match resume_id {
+            Some(id) => ClaudeCliClient::new_resumed(&script, &cwd, env, id, Vec::new()),
+            None => ClaudeCliClient::new_with_env(&script, &cwd, env),
+        }
+        .expect("client");
+        (client, state)
+    }
+
+    #[cfg(unix)]
+    fn send(client: &ClaudeCliClient) -> Result<Value, AppError> {
+        client.prompt(
+            "hi",
+            &[],
+            None,
+            None,
+            ApprovalMode::Ask,
+            Duration::from_secs(20),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn error_result_on_first_turn_still_resumes_next_turn() {
+        let (client, state) = session_tracking_client(None);
+        let err = send(&client).expect_err("first turn reports the error result");
+        assert!(err.to_string().contains("Out of usage credits"));
+        assert!(client.has_started_turn(), "Claude saved the session");
+        let ok = send(&client).expect("second turn resumes instead of reusing --session-id");
+        assert_eq!(ok["result"], "resumed ok");
+        let _ = std::fs::remove_dir_all(state);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn already_in_use_switches_to_resume_and_retries() {
+        let (client, state) = session_tracking_client(None);
+        // Claude has the session saved, but we think no turn has run yet.
+        std::fs::write(state.join(client.claude_session_id()), "").unwrap();
+        let ok = send(&client).expect("retried with --resume");
+        assert_eq!(ok["result"], "resumed ok");
+        assert!(client.has_started_turn());
+        let _ = std::fs::remove_dir_all(state);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_conversation_on_resume_starts_it_with_session_id() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let (client, state) = session_tracking_client(Some(id));
+        let err = send(&client).expect_err("fresh session gets the error result");
+        assert!(err.to_string().contains("Out of usage credits"));
+        assert!(state.join(id).exists(), "retried with --session-id");
+        assert!(client.has_started_turn());
+        let _ = std::fs::remove_dir_all(state);
+    }
+
+    #[test]
+    fn detects_session_id_conflicts() {
+        assert_eq!(
+            SessionIdConflict::detect("Error: Session ID 50fc8cff is already in use."),
+            Some(SessionIdConflict::AlreadyInUse)
+        );
+        assert_eq!(
+            SessionIdConflict::detect("No conversation found with session ID: abc"),
+            Some(SessionIdConflict::NotFound)
+        );
+        assert_eq!(SessionIdConflict::detect("rate limited"), None);
+        assert!(SessionIdConflict::AlreadyInUse.applies_to(false));
+        assert!(!SessionIdConflict::AlreadyInUse.applies_to(true));
+        assert!(SessionIdConflict::NotFound.applies_to(true));
     }
 
     #[test]
