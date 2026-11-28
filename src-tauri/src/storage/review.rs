@@ -34,7 +34,8 @@ pub const MAX_LEGACY_IMPORT_ROWS: usize = 500;
 
 const MAX_KEY_LEN: usize = 200;
 const MAX_FINDINGS: usize = 200;
-const MAX_FILES: usize = 5_000;
+const MAX_FILES: usize = 2_000;
+const MAX_PARSE_ERROR_CHARS: usize = 4_000;
 const MAX_PATH_LEN: usize = 4_096;
 const MAX_SUMMARY_CHARS: usize = 10_000;
 const MAX_FINDING_TEXT_CHARS: usize = 10_000;
@@ -171,6 +172,9 @@ pub struct ReviewRunDoc {
     pub dismissals: Option<BTreeMap<String, ReviewDismissal>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_schema: Option<u8>,
+    /// Set when content was dropped to fit the storage bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_truncated: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -258,6 +262,8 @@ pub struct LegacyImportCounts {
     pub skipped: u32,
     /// Malformed rows that were not imported.
     pub rejected: u32,
+    /// Positions of the rejected rows in the input.
+    pub rejected_indexes: Vec<u32>,
 }
 
 fn invalid(msg: impl Into<String>) -> AppError {
@@ -343,15 +349,22 @@ fn scope_str(scope: ReviewDiffScope) -> &'static str {
     }
 }
 
-fn redact_in_place(s: &mut String) {
-    let r = redact_secrets(s);
-    if r != *s {
-        *s = r;
-    }
-}
-
 fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+/// One line: newlines and tabs become spaces, other control characters
+/// are dropped; redacted and at most `max` characters.
+fn clean_line(s: &str, max: usize) -> String {
+    let flat: String = s
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    truncate_chars(&redact_secrets(&flat), max)
 }
 
 /// Redacted, without control characters (newlines kept when `multiline`),
@@ -365,14 +378,16 @@ fn clean_text(s: &str, max: usize, multiline: bool) -> String {
 }
 
 impl ReviewRunDoc {
-    /// Checks every field, redacts free text and hides category passes that
-    /// predate the "listed as checked" rule. Never trusts the caller.
+    /// Checks the structure (ids, enums, hashes, numbers) and rejects only
+    /// those. Text produced by the reviewer, git or the user is cleaned
+    /// instead: control characters stripped, secrets redacted, lengths and
+    /// lists bounded (`truncated` set when files are dropped). Category
+    /// passes that predate the "listed as checked" rule are hidden.
     pub fn validated(mut self) -> Result<Self, AppError> {
         validate_key("review id", &self.review_session_id)?;
         validate_key("source session id", &self.source_session_id)?;
         validate_key("chain id", &self.chain_id)?;
         validate_simple_token("provider", &self.provider, 64)?;
-        validate_opt_text("Model", self.model.as_deref(), MAX_KEY_LEN, false)?;
         validate_simple_token("billing mode", &self.billing_mode, 32)?;
         if let Some(m) = self.reviewer_billing_mode.as_deref() {
             validate_simple_token("reviewer billing mode", m, 32)?;
@@ -383,52 +398,14 @@ impl ReviewRunDoc {
             &["light", "standard", "focused", "deep"],
         )?;
         validate_one_of("status", &self.status, &["running", "done"])?;
-        validate_opt_text("Branch", self.branch.as_deref(), 300, false)?;
-        if self.files.len() > MAX_FILES {
-            return Err(invalid("Too many files"));
-        }
-        for f in &self.files {
-            validate_text("File path", f, MAX_PATH_LEN, false)?;
-        }
-        if let Some(report) = self.report.as_mut() {
-            validate_report(report)?;
-        }
-        if self.dismissed_ids.len() > MAX_FINDINGS * 2 {
-            return Err(invalid("Too many dismissed findings"));
-        }
-        for id in &self.dismissed_ids {
-            validate_key("finding id", id)?;
-        }
-        if let Some(policy) = &self.policy {
-            if policy.is_null() {
-                self.policy = None;
-            } else if !policy.is_object() || policy.to_string().len() > MAX_POLICY_BYTES {
-                return Err(invalid("Invalid review policy"));
-            }
-        }
-        // Context copied from the user's prompt and session title: bounded
-        // and cleaned rather than refused, so a long prompt can't make a
-        // review unsavable (and so unapprovable).
-        if let Some(r) = self.requirements.as_mut() {
-            *r = clean_text(r, MAX_REQUIREMENTS_CHARS, true);
-        }
-        self.source_title = clean_text(&self.source_title, MAX_SHORT_TEXT_CHARS, false);
         if self.round == 0 || self.round > 1_000 || self.auto_fix_rounds > 100 {
             return Err(invalid("Invalid review round"));
         }
-        validate_opt_text(
-            "Loop status",
-            self.loop_ended.as_deref(),
-            MAX_SHORT_TEXT_CHARS,
-            false,
-        )?;
-        if let Some(p) = &self.pull {
-            if p.number == 0 || p.number > u32::MAX as u64 {
-                return Err(invalid("Invalid pull request number"));
-            }
-            validate_text("Pull request title", &p.title, MAX_SHORT_TEXT_CHARS, false)?;
-            validate_text("Base ref", &p.base_ref, 300, false)?;
-            validate_text("Head ref", &p.head_ref, 300, false)?;
+        if let Some(t) = self.tree_id.as_deref() {
+            validate_hex("tree id", t)?;
+        }
+        if let Some(o) = self.outcome.as_deref() {
+            validate_one_of("outcome", o, &["cancelled"])?;
         }
         validate_opt_text(
             "Working folder",
@@ -436,42 +413,81 @@ impl ReviewRunDoc {
             MAX_PATH_LEN,
             false,
         )?;
-        if let Some(t) = self.tree_id.as_deref() {
-            validate_hex("tree id", t)?;
-        }
-        if let Some(a) = self.approval.as_mut() {
-            validate_hex("commit sha", &a.sha)?;
-            validate_opt_text("Branch", a.branch.as_deref(), 300, false)?;
-            validate_text("Commit message", &a.message, MAX_COMMIT_MESSAGE_CHARS, true)?;
-            validate_opt_text("Pull request link", a.pull_url.as_deref(), 2_000, false)?;
-        }
-        if let Some(o) = self.outcome.as_deref() {
-            validate_one_of("outcome", o, &["cancelled"])?;
-        }
-        if let Some(d) = self.dismissals.as_mut() {
-            if d.len() > MAX_FINDINGS * 2 {
-                return Err(invalid("Too many dismissals"));
-            }
-            for (id, v) in d.iter_mut() {
-                validate_key("finding id", id)?;
-                validate_text("Dismissal reason", &v.reason, MAX_REASON_CHARS, true)?;
-                redact_in_place(&mut v.reason);
+        if let Some(policy) = &self.policy {
+            if policy.is_null() {
+                self.policy = None;
+            } else if !policy.is_object() || policy.to_string().len() > MAX_POLICY_BYTES {
+                return Err(invalid("Invalid review policy"));
             }
         }
         match self.report_schema {
-            None => {
-                // Reports saved before the reviewer had to list what it checked
-                // treated silence as "passed": never show those as passed.
-                if let Some(report) = self.report.as_mut() {
-                    for c in &mut report.categories {
-                        if c.status == "passed" {
-                            c.status = "notChecked".into();
-                        }
+            None | Some(2) => {}
+            Some(_) => return Err(invalid("Unknown report schema")),
+        }
+
+        self.model = self
+            .model
+            .as_deref()
+            .map(|m| clean_line(m, MAX_KEY_LEN))
+            .filter(|m| !m.is_empty());
+        self.branch = self.branch.as_deref().map(|b| clean_line(b, 300));
+        if self.files.len() > MAX_FILES {
+            self.files.truncate(MAX_FILES);
+            self.truncated = true;
+        }
+        for f in &mut self.files {
+            *f = clean_line(f, MAX_PATH_LEN);
+        }
+        if let Some(report) = self.report.as_mut() {
+            validate_report(report)?;
+        }
+        self.dismissed_ids.truncate(MAX_FINDINGS * 2);
+        for id in &self.dismissed_ids {
+            validate_key("finding id", id)?;
+        }
+        if let Some(r) = self.requirements.as_mut() {
+            *r = clean_text(r, MAX_REQUIREMENTS_CHARS, true);
+        }
+        self.source_title = clean_line(&self.source_title, MAX_SHORT_TEXT_CHARS);
+        self.loop_ended = self
+            .loop_ended
+            .as_deref()
+            .map(|l| clean_line(l, MAX_SHORT_TEXT_CHARS));
+        if let Some(p) = self.pull.as_mut() {
+            if p.number == 0 || p.number > u32::MAX as u64 {
+                return Err(invalid("Invalid pull request number"));
+            }
+            p.title = clean_line(&p.title, MAX_SHORT_TEXT_CHARS);
+            p.base_ref = clean_line(&p.base_ref, 300);
+            p.head_ref = clean_line(&p.head_ref, 300);
+        }
+        if let Some(a) = self.approval.as_mut() {
+            validate_hex("commit sha", &a.sha)?;
+            a.branch = a.branch.as_deref().map(|b| clean_line(b, 300));
+            a.message = clean_text(&a.message, MAX_COMMIT_MESSAGE_CHARS, true);
+            a.pull_url = a.pull_url.as_deref().map(|u| clean_line(u, 2_000));
+        }
+        if let Some(d) = self.dismissals.as_mut() {
+            for id in d.keys() {
+                validate_key("finding id", id)?;
+            }
+            while d.len() > MAX_FINDINGS * 2 {
+                d.pop_last();
+            }
+            for v in d.values_mut() {
+                v.reason = clean_text(&v.reason, MAX_REASON_CHARS, true);
+            }
+        }
+        if self.report_schema.is_none() {
+            // Reports saved before the reviewer had to list what it checked
+            // treated silence as "passed": never show those as passed.
+            if let Some(report) = self.report.as_mut() {
+                for c in &mut report.categories {
+                    if c.status == "passed" {
+                        c.status = "notChecked".into();
                     }
                 }
             }
-            Some(2) => {}
-            Some(_) => return Err(invalid("Unknown report schema")),
         }
         Ok(self)
     }
@@ -493,6 +509,42 @@ impl ReviewRunDoc {
             .map(|d| d.reason.clone())
             .filter(|r| !r.trim().is_empty())
     }
+
+    /// Drops the least important content, step by step, until the document
+    /// fits: the file list, then finding details and suggestions, then the
+    /// requirements, then a long summary. Marks the run `storageTruncated`.
+    fn shrink_step(&mut self, step: usize) -> bool {
+        let changed = match step {
+            0 if !self.files.is_empty() => {
+                self.files.clear();
+                self.truncated = true;
+                true
+            }
+            1 => self.report.as_mut().is_some_and(|r| {
+                let mut any = false;
+                for f in &mut r.findings {
+                    if !f.detail.is_empty() || f.suggestion.is_some() {
+                        f.detail.clear();
+                        f.suggestion = None;
+                        any = true;
+                    }
+                }
+                any
+            }),
+            2 => self.requirements.take().is_some(),
+            3 => self.report.as_mut().is_some_and(|r| {
+                let short = truncate_chars(&r.summary, 2_000);
+                let any = short != r.summary;
+                r.summary = short;
+                any
+            }),
+            _ => false,
+        };
+        if changed {
+            self.storage_truncated = Some(true);
+        }
+        changed
+    }
 }
 
 fn validate_report(r: &mut StoredReviewReport) -> Result<(), AppError> {
@@ -501,29 +553,19 @@ fn validate_report(r: &mut StoredReviewReport) -> Result<(), AppError> {
         &r.verdict,
         &["approve", "changesRequested", "unknown"],
     )?;
-    validate_text("Summary", &r.summary, MAX_SUMMARY_CHARS, true)?;
-    redact_in_place(&mut r.summary);
-    if r.findings.len() > MAX_FINDINGS {
-        return Err(invalid("Too many findings"));
-    }
+    r.summary = clean_text(&r.summary, MAX_SUMMARY_CHARS, true);
+    r.findings.truncate(MAX_FINDINGS);
     for f in &mut r.findings {
         validate_key("finding id", &f.id)?;
         validate_one_of("severity", &f.severity, SEVERITIES)?;
         validate_simple_token("category", &f.category, 64)?;
-        validate_text("Finding title", &f.title, MAX_TITLE_CHARS, false)?;
-        validate_opt_text("Finding file", f.file.as_deref(), MAX_PATH_LEN, false)?;
-        validate_text("Finding detail", &f.detail, MAX_FINDING_TEXT_CHARS, true)?;
-        validate_opt_text(
-            "Finding suggestion",
-            f.suggestion.as_deref(),
-            MAX_FINDING_TEXT_CHARS,
-            true,
-        )?;
-        redact_in_place(&mut f.title);
-        redact_in_place(&mut f.detail);
-        if let Some(s) = f.suggestion.as_mut() {
-            redact_in_place(s);
-        }
+        f.title = clean_line(&f.title, MAX_TITLE_CHARS);
+        f.file = f.file.as_deref().map(|p| clean_line(p, MAX_PATH_LEN));
+        f.detail = clean_text(&f.detail, MAX_FINDING_TEXT_CHARS, true);
+        f.suggestion = f
+            .suggestion
+            .as_deref()
+            .map(|v| clean_text(v, MAX_FINDING_TEXT_CHARS, true));
     }
     if r.categories.len() > 32 {
         return Err(invalid("Too many categories"));
@@ -536,20 +578,32 @@ fn validate_report(r: &mut StoredReviewReport) -> Result<(), AppError> {
             &["passed", "findings", "notChecked", "notApplicable"],
         )?;
     }
-    if let Some(e) = r.parse_error.as_mut() {
-        validate_text("Parse error", e, 4_000, true)?;
-        redact_in_place(e);
-    }
+    r.parse_error = r
+        .parse_error
+        .as_deref()
+        .map(|e| clean_text(e, MAX_PARSE_ERROR_CHARS, true));
     Ok(())
 }
 
-/// Parses and validates one run document; the serialized result is bounded.
+fn encode(doc: &ReviewRunDoc) -> Result<String, AppError> {
+    serde_json::to_string(doc)
+        .map_err(|e| AppError::StorageError(format!("Could not encode review run: {e}")))
+}
+
+/// Parses and validates one run document. An oversized document is shrunk
+/// (see [`ReviewRunDoc::shrink_step`]) before it is ever refused.
 pub fn parse_review_run(value: serde_json::Value) -> Result<(ReviewRunDoc, String), AppError> {
     let doc: ReviewRunDoc =
         serde_json::from_value(value).map_err(|e| invalid(format!("Malformed review run: {e}")))?;
-    let doc = doc.validated()?;
-    let json = serde_json::to_string(&doc)
-        .map_err(|e| AppError::StorageError(format!("Could not encode review run: {e}")))?;
+    let mut doc = doc.validated()?;
+    let mut json = encode(&doc)?;
+    let mut step = 0;
+    while json.len() > MAX_REVIEW_RUN_JSON_BYTES && step < 4 {
+        if doc.shrink_step(step) {
+            json = encode(&doc)?;
+        }
+        step += 1;
+    }
     if json.len() > MAX_REVIEW_RUN_JSON_BYTES {
         return Err(invalid(format!(
             "Review run is too large to save (over {} KB)",
@@ -914,11 +968,7 @@ impl StorageService {
             FindingStatus::Dismissed => reason
                 .map(str::trim)
                 .filter(|r| !r.is_empty())
-                .map(|r| {
-                    validate_text("Dismissal reason", r, MAX_REASON_CHARS, true)
-                        .map(|_| redact_secrets(r))
-                })
-                .transpose()?,
+                .map(|r| clean_text(r, MAX_REASON_CHARS, true)),
             _ => None,
         };
         let conn = self.lock_conn()?;
@@ -1129,7 +1179,14 @@ impl StorageService {
         let approval = self.claim_review_approval(claim)?;
         match git::git_commit_approved(dir, claim.scope, claim.approved_tree, message) {
             Ok(res) => {
-                self.finish_review_approval(&approval, Some(&res.sha))?;
+                // The commit exists; failing to record its sha must not
+                // report it as failed. The approval stays consumed.
+                if let Err(e) = self.finish_review_approval(&approval, Some(&res.sha)) {
+                    eprintln!(
+                        "nostd: could not record the commit of review {}: {e}",
+                        claim.run_id
+                    );
+                }
                 Ok(res)
             }
             Err(e) => {
@@ -1171,9 +1228,10 @@ impl StorageService {
         let mut counts = LegacyImportCounts::default();
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(map_sqlite_err)?;
-        for value in rows {
+        for (i, value) in rows.into_iter().enumerate() {
             let Ok((doc, json)) = parse_review_run(value) else {
                 counts.rejected += 1;
+                counts.rejected_indexes.push(i as u32);
                 continue;
             };
             let exists: Option<i64> = tx
@@ -1412,13 +1470,49 @@ mod tests {
     #[test]
     fn size_limits_and_validation() {
         let s = svc();
-        let mut v = run_json("r1", 100);
+        // Oversized: the file list goes first and the run is marked.
+        let mut v = run_json("big", 100);
         v["report"]["findings"][0]["detail"] = json!("x".repeat(9_000));
         v["files"] = json!((0..400)
             .map(|i| format!("{}{i}", "p".repeat(900)))
             .collect::<Vec<_>>());
+        let rec = s.save_review_run(v, None).unwrap();
+        assert!(rec.run.files.is_empty() && rec.run.truncated);
+        assert_eq!(rec.run.storage_truncated, Some(true));
+        assert_eq!(
+            rec.run.report.as_ref().unwrap().findings[0].detail.len(),
+            9_000
+        );
+        // Then finding details.
+        let mut v = run_json("big2", 100);
+        let findings: Vec<_> = (0..100)
+            .map(|i| {
+                json!({"id": format!("f{i}"), "severity": "low", "category": "quality",
+                "title": "t", "detail": "d".repeat(5_000), "suggestion": "s"})
+            })
+            .collect();
+        v["report"]["findings"] = json!(findings);
+        let rec = s.save_review_run(v, None).unwrap();
+        let report = rec.run.report.unwrap();
+        assert_eq!(report.findings.len(), 100);
+        assert!(report
+            .findings
+            .iter()
+            .all(|f| f.detail.is_empty() && f.suggestion.is_none()));
+        // Only when nothing droppable is left is it refused.
+        let mut v = run_json("huge", 100);
+        let findings: Vec<_> = (0..MAX_FINDINGS)
+            .map(|i| {
+                json!({"id": format!("f{i}"), "severity": "low", "category": "quality",
+                "title": "t".repeat(MAX_TITLE_CHARS), "detail": ""})
+            })
+            .collect();
+        v["report"]["findings"] = json!(findings);
         let err = s.save_review_run(v, None).unwrap_err();
         assert!(err.to_string().contains("too large"), "{err}");
+        for id in ["big", "big2"] {
+            s.delete_review_run(id).unwrap();
+        }
 
         for (path, bad) in [
             ("/reviewSessionId", json!("../x")),
@@ -1428,9 +1522,9 @@ mod tests {
             ("/round", json!(0)),
             ("/report/findings/0/severity", json!("urgent")),
             ("/report/categories/0/status", json!("great")),
-            ("/report/summary", json!("s".repeat(MAX_SUMMARY_CHARS + 1))),
             ("/outcome", json!("exploded")),
-            ("/report/findings/0/title", json!("bad\u{0007}title")),
+            ("/report/findings/0/id", json!("bad id")),
+            ("/files", json!("not a list")),
         ] {
             let mut v = run_json("r1", 100);
             match v.pointer_mut(path) {
@@ -1449,6 +1543,42 @@ mod tests {
             s.save_review_run(run_json("r1", 1), Some("no-such-run")),
             Err(AppError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn reviewer_and_git_text_is_cleaned_not_refused() {
+        let s = svc();
+        let mut v = run_json("r1", 100);
+        v["report"]["findings"][0]["title"] = json!(format!(
+            "two\nlines\tand\u{0007}{}",
+            "t".repeat(MAX_TITLE_CHARS)
+        ));
+        v["report"]["findings"][0]["file"] =
+            json!(format!("src/\u{001b}a.ts{}", "p".repeat(MAX_PATH_LEN)));
+        v["report"]["summary"] = json!("s".repeat(MAX_SUMMARY_CHARS + 50));
+        v["report"]["parseError"] = json!("e".repeat(MAX_PARSE_ERROR_CHARS + 50));
+        v["files"] = json!((0..MAX_FILES + 5)
+            .map(|i| format!("f\u{0000}{i}.ts"))
+            .collect::<Vec<_>>());
+        v["branch"] = json!("feat/\u{0007}x");
+        let rec = s.save_review_run(v, None).unwrap();
+        let run = rec.run;
+        let report = run.report.as_ref().unwrap();
+        let f = &report.findings[0];
+        assert!(f.title.starts_with("two lines and"));
+        assert_eq!(f.title.chars().count(), MAX_TITLE_CHARS);
+        assert!(f.file.as_deref().unwrap().starts_with("src/a.ts"));
+        assert_eq!(f.file.as_deref().unwrap().chars().count(), MAX_PATH_LEN);
+        assert_eq!(report.summary.chars().count(), MAX_SUMMARY_CHARS);
+        assert_eq!(
+            report.parse_error.as_deref().unwrap().chars().count(),
+            MAX_PARSE_ERROR_CHARS
+        );
+        assert_eq!(run.files.len(), MAX_FILES);
+        assert!(run.truncated);
+        assert_eq!(run.files[0], "f0.ts");
+        assert_eq!(run.branch.as_deref(), Some("feat/x"));
+        assert_eq!(rec.findings[0].title.chars().count(), SUMMARY_COLUMN_CHARS);
     }
 
     #[test]
@@ -1674,7 +1804,8 @@ mod tests {
             LegacyImportCounts {
                 imported: 2,
                 skipped: 0,
-                rejected: 3
+                rejected: 3,
+                rejected_indexes: vec![2, 3, 4],
             }
         );
         let again = s.import_legacy_review_runs(rows).unwrap();
@@ -1683,7 +1814,8 @@ mod tests {
             LegacyImportCounts {
                 imported: 0,
                 skipped: 2,
-                rejected: 3
+                rejected: 3,
+                rejected_indexes: vec![2, 3, 4],
             }
         );
         let list = s.list_review_runs(None, None, None).unwrap();

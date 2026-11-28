@@ -88,6 +88,8 @@ export interface ReviewRun {
    * checked. Reports saved before that rule have no value.
    */
   reportSchema?: 2;
+  /** Set by the backend when content was dropped to fit the storage bound. */
+  storageTruncated?: boolean;
 }
 
 export interface ReviewApproval {
@@ -104,6 +106,8 @@ export interface ReviewApproval {
  * load this key is imported once, then removed.
  */
 export const LEGACY_RUNS_KEY = 'nostd.review.runs';
+/** Legacy rows the import rejected, kept as a backup. */
+export const LEGACY_REJECTED_KEY = 'nostd.review.runs.rejected';
 /** Set after the legacy runs were imported (value: when). */
 export const RUNS_MIGRATED_KEY = 'nostd.review.runsMigrated';
 /** Runs loaded at startup (newest). */
@@ -183,6 +187,8 @@ export const useReviewStore = defineStore('review', () => {
   // Writes run one at a time, and only the latest version of a run is sent.
   const savedRefs = new Map<string, ReviewRun>();
   const pendingSaves = new Map<string, ReviewRun>();
+  /** The last failed save per run, until a later save of it succeeds. */
+  const saveErrors = new Map<string, unknown>();
   let writes: Promise<void> = Promise.resolve();
 
   function persist(list: ReviewRun[]): void {
@@ -201,7 +207,11 @@ export const useReviewStore = defineStore('review', () => {
         if (!latest) return;
         try {
           await reviewRunSave(latest);
+          saveErrors.delete(id);
         } catch (err) {
+          saveErrors.set(id, err);
+          // Forget the failed version so the next change or flush retries it.
+          if (savedRefs.get(id) === latest) savedRefs.delete(id);
           console.warn(`nostd: could not save review ${id}: ${formatIpcError(err)}`);
         }
       });
@@ -209,10 +219,15 @@ export const useReviewStore = defineStore('review', () => {
   }
   watch(runs, (v) => persist(v), { deep: false });
 
-  /** Resolves once every change made so far is written. */
-  async function flushSaves(): Promise<void> {
+  /**
+   * Resolves once every change made so far is written (failed saves are
+   * retried). With `runId`, rejects with that run's save error if it still
+   * could not be saved.
+   */
+  async function flushSaves(runId?: string): Promise<void> {
     persist(runs.value);
     await writes;
+    if (runId && saveErrors.has(runId)) throw saveErrors.get(runId);
   }
 
   /**
@@ -225,7 +240,15 @@ export const useReviewStore = defineStore('review', () => {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) throw new Error('the saved reviews are not a list');
-      await reviewImportLegacy(parsed.slice(-MAX_LEGACY_ROWS));
+      const rows = parsed.slice(-MAX_LEGACY_ROWS);
+      const counts = await reviewImportLegacy(rows);
+      if (counts.rejected > 0) {
+        // Keep what could not be imported rather than losing it.
+        const rejected = new Set(counts.rejectedIndexes ?? []);
+        const backup = rejected.size ? rows.filter((_, i) => rejected.has(i)) : rows;
+        localStorage.setItem(LEGACY_REJECTED_KEY, JSON.stringify(backup));
+        console.warn(`nostd: ${counts.rejected} saved review(s) could not be imported; kept in ${LEGACY_REJECTED_KEY}`);
+      }
       localStorage.removeItem(LEGACY_RUNS_KEY);
       localStorage.setItem(RUNS_MIGRATED_KEY, String(Date.now()));
     } catch (err) {
@@ -734,7 +757,7 @@ export const useReviewStore = defineStore('review', () => {
     try {
       // The backend only commits against a recorded, unused approval of the
       // stored review, so the run (with its dismissals) must be saved first.
-      await flushSaves();
+      await flushSaves(run.reviewSessionId);
       await reviewApprovalRecord(run.reviewSessionId, run.treeId as string, 'approved');
       const res = await agentReviewCommit({
         sourceSessionId: run.sourceSessionId,

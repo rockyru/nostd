@@ -1146,10 +1146,13 @@ export async function installTauriMock(
             return approval;
           }
           case 'review_import_legacy': {
-            const counts = { imported: 0, skipped: 0, rejected: 0 };
-            for (const row of (args.runs as unknown[]) ?? []) {
+            const counts = { imported: 0, skipped: 0, rejected: 0, rejectedIndexes: [] as number[] };
+            for (const [i, row] of ((args.runs as unknown[]) ?? []).entries()) {
               const r = row as MockReviewRun;
-              if (!r || typeof r.reviewSessionId !== 'string') counts.rejected += 1;
+              if (!r || typeof r.reviewSessionId !== 'string') {
+                counts.rejected += 1;
+                counts.rejectedIndexes.push(i);
+              }
               else if (reviewDb.runs.some((x) => x.reviewSessionId === r.reviewSessionId)) counts.skipped += 1;
               else {
                 reviewDb.runs.push(r);

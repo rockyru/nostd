@@ -1272,6 +1272,7 @@ export interface ContextSearchHit {
   bm25: number;
   /** Characters / 4; an estimate, not a tokenizer count. */
   estimatedTokens: number;
+}
 
 // SC-03: review evidence persisted in SQLite.
 export type ReviewFindingStatus = 'open' | 'resolved' | 'dismissed';
@@ -1314,4 +1315,6 @@ export interface ReviewLegacyImportCounts {
   imported: number;
   skipped: number;
   rejected: number;
+  /** Positions (in the sent array) of the rejected rows. */
+  rejectedIndexes: number[];
 }

@@ -1442,6 +1442,7 @@ export async function onContextIndexProgress(
   return listen<ContextIndexProgress>('context:index-progress', (event) =>
     handler(event.payload),
   );
+}
 
 // SC-03: review evidence persisted in SQLite.
 export async function reviewRunSave<Run>(

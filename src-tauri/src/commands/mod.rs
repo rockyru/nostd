@@ -2814,25 +2814,31 @@ pub async fn agent_review_publish(
 
 /// Saves (inserts or updates) one review run document (SC-03).
 #[tauri::command]
-pub fn review_run_save(
-    state: State<'_, AppState>,
+pub async fn review_run_save(
+    app: AppHandle,
     run: serde_json::Value,
     task_run_id: Option<String>,
 ) -> Result<ReviewRunRecord, AppError> {
-    state.storage.save_review_run(run, task_run_id.as_deref())
+    on_blocking_thread(app, move |state| {
+        state.storage.save_review_run(run, task_run_id.as_deref())
+    })
+    .await
 }
 
 /// Newest review runs first, optionally for one session or working folder.
 #[tauri::command]
-pub fn review_run_list(
-    state: State<'_, AppState>,
+pub async fn review_run_list(
+    app: AppHandle,
     source_session_id: Option<String>,
     workdir: Option<String>,
     limit: Option<u32>,
 ) -> Result<Vec<ReviewRunRecord>, AppError> {
-    state
-        .storage
-        .list_review_runs(source_session_id.as_deref(), workdir.as_deref(), limit)
+    on_blocking_thread(app, move |state| {
+        state
+            .storage
+            .list_review_runs(source_session_id.as_deref(), workdir.as_deref(), limit)
+    })
+    .await
 }
 
 #[tauri::command]

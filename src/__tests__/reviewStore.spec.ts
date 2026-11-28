@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import * as ipc from '../ipc/client';
 import type { AgentSessionSummary, ReviewReport } from '../ipc/types';
 import { useAgentsStore } from '../stores/agents';
-import { LEGACY_RUNS_KEY, RUNS_MIGRATED_KEY, useReviewStore, type ReviewRun } from '../stores/review';
+import { LEGACY_REJECTED_KEY, LEGACY_RUNS_KEY, RUNS_MIGRATED_KEY, useReviewStore, type ReviewRun } from '../stores/review';
 
 vi.mock('../ipc/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ipc/client')>();
@@ -15,12 +15,16 @@ vi.mock('../ipc/client', async (importOriginal) => {
     agentReviewCommit: vi.fn(),
     reviewRunSave: vi.fn(async (run: unknown) => ({ run, taskRunId: null, findings: [] })),
     reviewRunList: vi.fn(async () => []),
-    reviewImportLegacy: vi.fn(async () => ({ imported: 0, skipped: 0, rejected: 0 })),
+    reviewImportLegacy: vi.fn(async () => ({ imported: 0, skipped: 0, rejected: 0, rejectedIndexes: [] })),
     reviewApprovalRecord: vi.fn(),
     onAgentPermissionRequest: vi.fn(async () => () => {}),
     onAgentStateChanged: vi.fn(async () => () => {}),
   };
 });
+
+/** Real-shaped git tree ids (the backend only accepts hex). */
+const TREE_1 = 'a1b2c3d4'.repeat(5);
+const TREE_2 = '0f9e8d7c'.repeat(5);
 
 function session(id: string): AgentSessionSummary {
   return {
@@ -69,7 +73,7 @@ function run(over: Partial<ReviewRun> = {}): ReviewRun {
     round: 1,
     autoFixRounds: 0,
     loopEnded: null,
-    treeId: 'tree-1',
+    treeId: TREE_1,
     approval: null,
     ...over,
   };
@@ -83,7 +87,7 @@ describe('review store lifecycle actions', () => {
     vi.mocked(ipc.agentReviewTreeId).mockReset();
     vi.mocked(ipc.reviewRunSave).mockClear();
     vi.mocked(ipc.reviewRunList).mockReset().mockResolvedValue([]);
-    vi.mocked(ipc.reviewImportLegacy).mockReset().mockResolvedValue({ imported: 0, skipped: 0, rejected: 0 });
+    vi.mocked(ipc.reviewImportLegacy).mockReset().mockResolvedValue({ imported: 0, skipped: 0, rejected: 0, rejectedIndexes: [] });
   });
 
   it('cancels a running review so it cannot be approved', async () => {
@@ -126,13 +130,13 @@ describe('review store lifecycle actions', () => {
     agents.sessions = [session('src')];
     const review = useReviewStore();
     review.runs = [run()];
-    vi.mocked(ipc.agentReviewTreeId).mockResolvedValue('tree-1');
+    vi.mocked(ipc.agentReviewTreeId).mockResolvedValue(TREE_1);
     await review.refreshTreeId(review.runs[0], { force: true });
     expect(review.approvalBlocker(review.runs[0])).toBeNull();
 
-    vi.mocked(ipc.agentReviewTreeId).mockResolvedValue('tree-2');
+    vi.mocked(ipc.agentReviewTreeId).mockResolvedValue(TREE_2);
     await review.refreshTreeId(review.runs[0], { force: true });
-    expect(review.currentTreeIdFor(review.runs[0])).toBe('tree-2');
+    expect(review.currentTreeIdFor(review.runs[0])).toBe(TREE_2);
     expect(review.approvalBlocker(review.runs[0])).toBe(
       'The files changed since this review. Run another review.',
     );
@@ -159,11 +163,11 @@ describe('review store lifecycle actions', () => {
     const first = review.refreshTreeId(review.runs[0], { force: true });
     await review.refreshTreeId(review.runs[0], { force: true }); // in flight: skipped
     expect(ipc.agentReviewTreeId).toHaveBeenCalledTimes(1);
-    release('tree-1');
+    release(TREE_1);
     await first;
     await review.refreshTreeId(review.runs[0]); // unforced within 5 s: skipped
     expect(ipc.agentReviewTreeId).toHaveBeenCalledTimes(1);
-    vi.mocked(ipc.agentReviewTreeId).mockResolvedValue('tree-1');
+    vi.mocked(ipc.agentReviewTreeId).mockResolvedValue(TREE_1);
     await review.refreshTreeId(review.runs[0], { force: true });
     expect(ipc.agentReviewTreeId).toHaveBeenCalledTimes(2);
   });
@@ -226,7 +230,7 @@ describe('review store persistence (SC-03)', () => {
     localStorage.clear();
     vi.mocked(ipc.reviewRunSave).mockClear();
     vi.mocked(ipc.reviewRunList).mockReset().mockResolvedValue([]);
-    vi.mocked(ipc.reviewImportLegacy).mockReset().mockResolvedValue({ imported: 1, skipped: 0, rejected: 0 });
+    vi.mocked(ipc.reviewImportLegacy).mockReset().mockResolvedValue({ imported: 1, skipped: 0, rejected: 0, rejectedIndexes: [] });
     vi.mocked(ipc.reviewApprovalRecord).mockReset();
     vi.mocked(ipc.agentReviewCommit).mockReset();
     setActivePinia(createPinia());
@@ -307,7 +311,7 @@ describe('review store persistence (SC-03)', () => {
     });
     vi.mocked(ipc.reviewApprovalRecord).mockImplementation(async () => {
       order.push('approve');
-      return { id: 'a1', runId: 'rev', treeId: 'tree-1', decision: 'approved', decidedMs: 1, consumedMs: null, targetRef: null };
+      return { id: 'a1', runId: 'rev', treeId: TREE_1, decision: 'approved', decidedMs: 1, consumedMs: null, targetRef: null };
     });
     vi.mocked(ipc.agentReviewCommit).mockImplementation(async () => {
       order.push('commit');
@@ -315,8 +319,49 @@ describe('review store persistence (SC-03)', () => {
     });
     expect(await review.approveAndCommit('rev', 'Ship it')).toBe(true);
     expect(order.slice(0, 3)).toEqual(['save', 'approve', 'commit']);
-    expect(ipc.reviewApprovalRecord).toHaveBeenCalledWith('rev', 'tree-1', 'approved');
-    expect(vi.mocked(ipc.agentReviewCommit).mock.calls[0][0]).toMatchObject({ reviewRunId: 'rev', approvedTree: 'tree-1' });
+    expect(ipc.reviewApprovalRecord).toHaveBeenCalledWith('rev', TREE_1, 'approved');
+    expect(vi.mocked(ipc.agentReviewCommit).mock.calls[0][0]).toMatchObject({ reviewRunId: 'rev', approvedTree: TREE_1 });
     expect(review.runs[0].approval?.sha).toBe('c0ffee');
+  });
+
+  it('keeps the rows the legacy import rejected under a backup key', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const good = run();
+    const bad = { ...run({ reviewSessionId: 'bad' }), depth: 'extreme' };
+    localStorage.setItem(LEGACY_RUNS_KEY, JSON.stringify([good, bad]));
+    vi.mocked(ipc.reviewImportLegacy).mockResolvedValue({ imported: 1, skipped: 0, rejected: 1, rejectedIndexes: [1] });
+    const review = useReviewStore();
+    await review.ready;
+    expect(localStorage.getItem(LEGACY_RUNS_KEY)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(LEGACY_REJECTED_KEY) ?? '[]')).toEqual([bad]);
+    expect(localStorage.getItem(RUNS_MIGRATED_KEY)).not.toBeNull();
+    warn.mockRestore();
+  });
+
+  it('does not write a backup when nothing was rejected', async () => {
+    localStorage.setItem(LEGACY_RUNS_KEY, JSON.stringify([run()]));
+    const review = useReviewStore();
+    await review.ready;
+    expect(localStorage.getItem(LEGACY_REJECTED_KEY)).toBeNull();
+  });
+
+  it('shows the real save error instead of committing, and retries the save', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const agents = useAgentsStore();
+    agents.sessions = [session('src')];
+    const review = useReviewStore();
+    await review.ready;
+    vi.mocked(ipc.reviewRunSave).mockRejectedValue({ code: 'INVALID_INPUT', message: 'Invalid tree id' });
+    review.runs = [run()];
+    expect(await review.approveAndCommit('rev', 'Ship it')).toBe(false);
+    expect(review.error).toBe('[INVALID_INPUT] Invalid tree id');
+    expect(ipc.reviewApprovalRecord).not.toHaveBeenCalled();
+    expect(ipc.agentReviewCommit).not.toHaveBeenCalled();
+    // The failed version is retried on the next flush, and then succeeds.
+    const calls = vi.mocked(ipc.reviewRunSave).mock.calls.length;
+    vi.mocked(ipc.reviewRunSave).mockImplementation(async (r) => ({ run: r, taskRunId: null, findings: [] }));
+    await review.flushSaves('rev');
+    expect(vi.mocked(ipc.reviewRunSave).mock.calls.length).toBe(calls + 1);
+    warn.mockRestore();
   });
 });
