@@ -27,6 +27,9 @@ use crate::error::AppError;
 
 const ACP_INIT_TIMEOUT: Duration = Duration::from_secs(15);
 const ACP_PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
+/// Claude Code prints nothing while a tool runs, and its Bash tool allows
+/// commands of up to 10 minutes, so wait longer than that before giving up.
+const CLAUDE_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const PERMISSION_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize)]
@@ -1079,7 +1082,7 @@ impl AgentManager {
                     model,
                     &opts,
                     approval_mode,
-                    ACP_PROMPT_TIMEOUT,
+                    CLAUDE_IDLE_TIMEOUT,
                 )
             }
             SessionBackend::Codex(client) => {
