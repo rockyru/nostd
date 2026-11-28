@@ -983,6 +983,142 @@ export async function installTauriMock(
             const sp = findSpec(args);
             return { dirName: sp.relDir.split('/').pop(), files: [{ name: 'spec.md', content: sp.content }] };
           }
+          // SC-10: one declared command per repository, mocked evidence store.
+          case 'validation_commands':
+            return {
+              repoId: args.repoId,
+              configFound: (window as unknown as { __mockValidation?: boolean }).__mockValidation === true,
+              commands:
+                (window as unknown as { __mockValidation?: boolean }).__mockValidation === true
+                  ? [{ id: 'unit', run: ['pnpm', 'test', '--', '--grep', 'login page'], timeoutS: 600, available: true }]
+                  : [],
+              rejected: [],
+            };
+          case 'validation_cancel':
+            return false;
+          case 'traceability_get':
+          case 'validation_run':
+          case 'evidence_add_manual':
+          case 'evidence_link':
+          case 'evidence_waive': {
+            const w = window as unknown as {
+              __mockEvidence?: Array<Record<string, unknown>>;
+              __mockWaivers?: Array<Record<string, unknown>>;
+            };
+            const evidence = (w.__mockEvidence ??= []);
+            const waivers = (w.__mockWaivers ??= []);
+            const sp = findSpec(args);
+            const parsed = specParse(sp.content);
+            const reqs = parsed.requirements;
+            const acs = parsed.acceptanceCriteria;
+            const add = (row: Record<string, unknown>, keys: string[]) => {
+              const rows = (keys.length ? keys : [null]).map((k) => ({
+                id: `ev-${evidence.length + 1}`,
+                specId: sp.id,
+                taskId: null,
+                criterionKey: k,
+                requirementKey: null,
+                repoId: args.repoId,
+                runId: null,
+                commandId: null,
+                treeId: 'abc1234def',
+                specRevisionHash: 'f'.repeat(64),
+                observedMs: Date.now(),
+                outputRef: null,
+                note: null,
+                recordedBy: 'local_user',
+                ...row,
+              }));
+              evidence.unshift(...rows);
+              return rows;
+            };
+            if (cmd === 'validation_run') {
+              const rows = add(
+                { kind: 'validation_command', commandId: args.commandId, result: 'pass' },
+                (args.criterionKeys as string[]) ?? [],
+              );
+              return {
+                argv: args.expectedArgv,
+                location: 'repo_root',
+                exitCode: 0,
+                timedOut: false,
+                canceled: false,
+                result: 'pass',
+                durationMs: 1200,
+                output: '1 passed',
+                evidence: rows,
+              };
+            }
+            if (cmd === 'evidence_add_manual') {
+              if (!String(args.note ?? '').trim()) throw { code: 'INVALID_INPUT', message: 'Invalid input: Manual evidence needs a note' };
+              return add({ kind: 'manual', result: args.result, note: args.note }, (args.criterionKeys as string[]) ?? []);
+            }
+            if (cmd === 'evidence_link') {
+              const row = evidence.find((e) => e.id === args.evidenceId)!;
+              row.criterionKey = (args.criterionKeys as string[])[0];
+              return evidence;
+            }
+            if (cmd === 'evidence_waive') {
+              const row = {
+                id: `w-${waivers.length + 1}`,
+                specId: sp.id,
+                requirementKey: args.requirementKey ?? null,
+                criterionKey: args.criterionKey ?? null,
+                kind: args.kind ?? 'waived',
+                reason: args.reason,
+                specRevisionHash: 'f'.repeat(64),
+                createdMs: Date.now(),
+              };
+              waivers.unshift(row);
+              return row;
+            }
+            const waived = (k: string) => waivers.find((x) => x.requirementKey === k || x.criterionKey === k);
+            const acState = (k: string) => {
+              const w2 = waived(k);
+              if (w2) return w2.kind === 'not_applicable' ? 'not_applicable' : 'waived';
+              const e = evidence.find((x) => x.criterionKey === k);
+              if (!e) return 'unverified';
+              return e.result === 'pass' ? 'verified' : 'failed';
+            };
+            const requirements = reqs.map((r) => {
+              const criteria = acs
+                .filter((a) => a.requirementKey === r.key)
+                .map((a) => ({ ...a, state: acState(a.key), evidenceIds: evidence.filter((e) => e.criterionKey === a.key).map((e) => e.id) }));
+              const w2 = waived(r.key);
+              const state = w2
+                ? w2.kind === 'not_applicable'
+                  ? 'not_applicable'
+                  : 'waived'
+                : criteria.length && criteria.every((c) => c.state === 'verified')
+                  ? 'verified'
+                  : criteria.some((c) => c.state === 'failed')
+                    ? 'failed'
+                    : 'unverified';
+              return { key: r.key, text: r.text, state, criteria };
+            });
+            const count = (s2: string) => requirements.filter((r) => r.state === s2).length;
+            return {
+              specId: sp.id,
+              specKey: sp.specKey,
+              specRevisionHash: 'f'.repeat(64),
+              coverage: {
+                requirements,
+                unlinkedCriteria: [],
+                summary: {
+                  applicable: requirements.length - count('not_applicable'),
+                  verified: count('verified'),
+                  failed: count('failed'),
+                  stale: count('stale'),
+                  waived: count('waived'),
+                  unverified: count('unverified'),
+                  notApplicable: count('not_applicable'),
+                },
+              },
+              evidence,
+              waivers,
+              currentTrees: {},
+            };
+          }
           case 'task_set_requirements': {
             const t = findTask(args);
             (t as Record<string, unknown>).requirementKeys = [...((args.requirementKeys as string[]) ?? [])].sort();

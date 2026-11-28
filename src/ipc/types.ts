@@ -1711,3 +1711,112 @@ export interface SpecExport {
   dirName: string;
   files: Array<{ name: string; content: string }>;
 }
+
+// SC-10: validation commands, evidence, waivers and coverage.
+
+/** One `validation:` entry of a repository's nostd.yaml (untrusted). */
+export interface ValidationCommand {
+  id: string;
+  /** Exact argv; the program is first. Never a shell string. */
+  run: string[];
+  timeoutS: number;
+  /** The program was found in a known location. */
+  available: boolean;
+}
+
+export interface RepoValidation {
+  repoId: string;
+  configFound: boolean;
+  commands: ValidationCommand[];
+  /** Why entries were dropped. */
+  rejected: string[];
+}
+
+export type EvidenceKind = 'validation_command' | 'manual' | 'review' | 'ci';
+export type EvidenceResult = 'pass' | 'fail' | 'error';
+export type WaiverKind = 'waived' | 'not_applicable';
+export type CoverageState = 'unverified' | 'verified' | 'failed' | 'stale' | 'waived' | 'not_applicable';
+
+export interface EvidenceRow {
+  id: string;
+  specId: string;
+  taskId: string | null;
+  criterionKey: string | null;
+  requirementKey: string | null;
+  repoId: string;
+  runId: string | null;
+  kind: EvidenceKind;
+  commandId: string | null;
+  result: EvidenceResult;
+  treeId: string | null;
+  specRevisionHash: string;
+  observedMs: number;
+  /** Bounded, redacted output excerpt. */
+  outputRef: string | null;
+  note: string | null;
+  recordedBy: string;
+}
+
+export interface WaiverRow {
+  id: string;
+  specId: string;
+  requirementKey: string | null;
+  criterionKey: string | null;
+  kind: WaiverKind;
+  reason: string;
+  specRevisionHash: string;
+  createdMs: number;
+}
+
+export interface CriterionCoverage {
+  key: string;
+  requirementKey: string | null;
+  text: string;
+  mandatory: boolean;
+  state: CoverageState;
+  evidenceIds: string[];
+}
+
+export interface RequirementCoverage {
+  key: string;
+  text: string;
+  state: CoverageState;
+  criteria: CriterionCoverage[];
+}
+
+export interface CoverageSummary {
+  applicable: number;
+  verified: number;
+  failed: number;
+  stale: number;
+  waived: number;
+  unverified: number;
+  notApplicable: number;
+}
+
+export interface TraceabilityView {
+  specId: string;
+  specKey: string;
+  specRevisionHash: string | null;
+  coverage: {
+    requirements: RequirementCoverage[];
+    unlinkedCriteria: CriterionCoverage[];
+    summary: CoverageSummary;
+  };
+  evidence: EvidenceRow[];
+  waivers: WaiverRow[];
+  currentTrees: Record<string, string | null>;
+}
+
+export interface ValidationRunResult {
+  argv: string[];
+  location: 'repo_root' | 'run_worktree';
+  exitCode: number | null;
+  timedOut: boolean;
+  canceled: boolean;
+  result: EvidenceResult;
+  durationMs: number;
+  /** Last 64 KiB, redacted. */
+  output: string;
+  evidence: EvidenceRow[];
+}

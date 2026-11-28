@@ -190,3 +190,72 @@ test.describe('plans, approvals and workflow gates (SC-06)', () => {
     tracker.assertClean();
   });
 });
+
+test.describe('evidence and coverage (SC-10)', () => {
+  test('runs a declared command only on click, links ACs, records manual evidence and a waiver', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.addInitScript(() => {
+      (window as unknown as { __mockValidation?: boolean }).__mockValidation = true;
+    });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    await page.getByTestId('agents-tab-specs').click();
+    const view = page.getByTestId('specs-view');
+    await view.getByTestId('spec-new').click();
+    await view.getByTestId('spec-new-form').getByLabel('Spec title').fill('Login');
+    await view.getByTestId('spec-new-form').getByTestId('spec-create').click();
+    const detail = view.getByTestId('spec-detail');
+
+    await detail.getByTestId('spec-tab-spec').click();
+    const area = detail.getByTestId('spec-textarea');
+    await area.fill(
+      '# Login\n\n## Functional requirements\n\n- REQ-001: Users can log in.\n- REQ-002: Users can log out.\n\n## Acceptance criteria\n\n- AC-001 (REQ-001): Login works.\n- AC-002 (REQ-002): Logout works.\n',
+    );
+    await detail.getByTestId('spec-save').click();
+    await expect(detail).toContainText('Revision 2');
+
+    await detail.getByTestId('spec-tab-overview').click();
+    await expect(detail.getByTestId('spec-coverage-summary')).toHaveText('0 of 2 requirements verified');
+
+    await detail.getByTestId('spec-tab-evidence').click();
+    const ev = detail.getByTestId('spec-evidence');
+    await expect(ev.getByTestId('evidence-summary')).toHaveText('0 of 2 requirements verified');
+    await expect(ev.getByTestId('evidence-req')).toHaveCount(2);
+    await expect(ev.getByTestId('evidence-req-state').first()).toContainText('Unverified');
+
+    // The exact argv is shown before anything runs.
+    await ev.getByTestId('evidence-run-open').click();
+    await expect(ev.getByTestId('evidence-argv')).toHaveText('pnpm test -- --grep "login page"');
+    await expect(ev.getByTestId('evidence-run-result')).toHaveCount(0);
+    await ev.getByTestId('evidence-run-unit').click();
+    await expect(ev.getByTestId('evidence-run-result')).toContainText('Pass');
+    // A generic pass verifies nothing until linked.
+    await expect(ev.getByTestId('evidence-summary')).toHaveText('0 of 2 requirements verified');
+    await ev.getByTestId('evidence-run-result').getByLabel(/AC-001/).check();
+    await ev.getByTestId('evidence-link').click();
+    await expect(ev.getByTestId('evidence-summary')).toHaveText('1 of 2 requirements verified');
+    await expect(ev.getByTestId('evidence-row').first()).toContainText('Command unit');
+
+    // Manual evidence needs a note.
+    await ev.getByTestId('evidence-manual-open').click();
+    const manual = ev.getByTestId('evidence-manual-panel');
+    await manual.getByLabel(/AC-002/).check();
+    await expect(manual.getByTestId('evidence-manual-save')).toBeDisabled();
+    await manual.getByLabel('What was checked (required)').fill('Logged out by hand');
+    await manual.getByTestId('evidence-manual-save').click();
+    await expect(ev.getByTestId('evidence-summary')).toHaveText('2 of 2 requirements verified');
+    await expect(ev).toContainText('Manual');
+
+    // A waiver is shown separately and is not a pass.
+    await ev.getByTestId('evidence-waive-open').click();
+    const waive = ev.getByTestId('evidence-waive-panel');
+    await waive.getByLabel('Waive target').selectOption('REQ-002');
+    await expect(waive.getByTestId('evidence-waive-save')).toBeDisabled();
+    await waive.getByLabel('Reason (required)').fill('Covered by QA sign-off');
+    await waive.getByTestId('evidence-waive-save').click();
+    await expect(ev.getByTestId('evidence-summary')).toHaveText('1 of 2 requirements verified · 1 waived');
+    await expect(ev.getByTestId('evidence-waivers')).toContainText('Covered by QA sign-off');
+    tracker.assertClean();
+  });
+});

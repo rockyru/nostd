@@ -407,3 +407,209 @@ pub fn task_for_session(
         None => Ok(None),
     }
 }
+
+// ---------------------------------------------------------------------------
+// SC-10: validation commands, evidence, waivers and coverage.
+
+use crate::specs::traceability::{self, TraceabilityView};
+use crate::specs::validation::{self, RepoValidation, ValidationRunRequest, ValidationRunResult};
+use crate::storage::{EvidenceResult, EvidenceRow, WaiverKind, WaiverRow};
+use crate::workspace::scope::{self as repo_scope, RepoScope};
+
+/// Declared validation commands of a workspace repository (read-only; the
+/// file is parsed as untrusted and nothing runs).
+#[tauri::command]
+pub async fn validation_commands(
+    app: AppHandle,
+    workspace_id: String,
+    repo_id: String,
+) -> Result<RepoValidation, AppError> {
+    blocking(app, move |s| {
+        let resolved = repo_scope::resolve_scope(
+            &s.storage,
+            &RepoScope {
+                workspace_id,
+                repo_ids: vec![repo_id.clone()],
+                ..Default::default()
+            },
+        )?;
+        let root = &resolved.repos[0].canonical_root;
+        Ok(validation::repo_validation(&repo_id, root))
+    })
+    .await
+}
+
+/// Runs one declared command after an explicit user click and records the
+/// result as evidence for the chosen ACs. `run_id` runs it in that task
+/// run's session worktree (it must belong to the repository).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn validation_run(
+    app: AppHandle,
+    workspace_id: String,
+    spec_id: String,
+    repo_id: String,
+    command_id: String,
+    expected_argv: Vec<String>,
+    criterion_keys: Vec<String>,
+    task_id: Option<String>,
+    run_id: Option<String>,
+    op_id: String,
+) -> Result<ValidationRunResult, AppError> {
+    if op_id.is_empty()
+        || op_id.len() > 64
+        || !op_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(AppError::InvalidInput("Invalid operation id".into()));
+    }
+    blocking(app, move |s| {
+        let mut workdir = None;
+        if let Some(run) = &run_id {
+            let task = task_id
+                .as_deref()
+                .ok_or_else(|| AppError::InvalidInput("A run needs its task".into()))?;
+            let t = s.storage.get_task(&workspace_id, task)?;
+            let r = t
+                .runs
+                .iter()
+                .find(|r| &r.id == run)
+                .ok_or_else(|| AppError::NotFound(format!("Run {run}")))?;
+            if r.repo_id != repo_id {
+                return Err(AppError::InvalidInput(
+                    "The run belongs to another repository".into(),
+                ));
+            }
+            let sid = r.session_id.as_deref().ok_or_else(|| {
+                AppError::InvalidInput("The run has no session; run in the repository root".into())
+            })?;
+            let dir = std::path::PathBuf::from(s.agents.session_workdir(sid)?);
+            let resolved = repo_scope::resolve_scope(
+                &s.storage,
+                &RepoScope {
+                    workspace_id: workspace_id.clone(),
+                    repo_ids: vec![repo_id.clone()],
+                    ..Default::default()
+                },
+            )?;
+            let (repo, found) = resolved
+                .repo_for_dir(&dir)?
+                .ok_or_else(|| AppError::PathEscape("session directory".into()))?;
+            if repo.id != repo_id {
+                return Err(AppError::PathEscape("session directory".into()));
+            }
+            if found != repo.canonical_root {
+                workdir = Some(found);
+            }
+        }
+        let flag = validation::register_op(&op_id);
+        let res = validation::run_validation(
+            &s.storage,
+            &ValidationRunRequest {
+                workspace_id,
+                spec_id,
+                repo_id,
+                command_id,
+                expected_argv,
+                criterion_keys,
+                task_id,
+                run_id,
+            },
+            workdir,
+            &flag,
+        );
+        validation::finish_op(&op_id);
+        res
+    })
+    .await
+}
+
+/// `true` if the validation run was still going.
+#[tauri::command]
+pub fn validation_cancel(op_id: String) -> bool {
+    validation::cancel_op(&op_id)
+}
+
+#[tauri::command]
+pub async fn traceability_get(
+    app: AppHandle,
+    workspace_id: String,
+    spec_id: String,
+) -> Result<TraceabilityView, AppError> {
+    blocking(app, move |s| {
+        traceability::traceability_get(&s.storage, &workspace_id, &spec_id)
+    })
+    .await
+}
+
+/// Manual evidence (a note is required; labelled "Manual").
+#[tauri::command]
+pub async fn evidence_add_manual(
+    app: AppHandle,
+    workspace_id: String,
+    spec_id: String,
+    repo_id: String,
+    criterion_keys: Vec<String>,
+    result: EvidenceResult,
+    note: String,
+) -> Result<Vec<EvidenceRow>, AppError> {
+    blocking(app, move |s| {
+        traceability::add_manual_evidence(
+            &s.storage,
+            &workspace_id,
+            &spec_id,
+            &repo_id,
+            &criterion_keys,
+            result,
+            &note,
+        )
+    })
+    .await
+}
+
+/// Links an unlinked passing row to ACs after the run.
+#[tauri::command]
+pub async fn evidence_link(
+    app: AppHandle,
+    workspace_id: String,
+    spec_id: String,
+    evidence_id: String,
+    criterion_keys: Vec<String>,
+) -> Result<Vec<EvidenceRow>, AppError> {
+    blocking(app, move |s| {
+        traceability::link_evidence(
+            &s.storage,
+            &workspace_id,
+            &spec_id,
+            &evidence_id,
+            &criterion_keys,
+        )
+    })
+    .await
+}
+
+/// Waives (or marks not applicable) one requirement or AC for the current
+/// spec.md; a reason is required. Shown separately; never a pass.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn evidence_waive(
+    app: AppHandle,
+    workspace_id: String,
+    spec_id: String,
+    requirement_key: Option<String>,
+    criterion_key: Option<String>,
+    kind: Option<WaiverKind>,
+    reason: String,
+) -> Result<WaiverRow, AppError> {
+    blocking(app, move |s| {
+        traceability::waive(
+            &s.storage,
+            &workspace_id,
+            &spec_id,
+            requirement_key.as_deref(),
+            criterion_key.as_deref(),
+            kind.unwrap_or(WaiverKind::Waived),
+            &reason,
+        )
+    })
+    .await
+}

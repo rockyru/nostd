@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { agentReviewDiffstat, formatIpcError } from '../../ipc/client';
+import { agentReviewDiffstat, formatIpcError, validationCommands } from '../../ipc/client';
+import { formatArgv } from '../../utils/traceability';
 import type { Orchestration } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
@@ -19,6 +20,8 @@ const workspace = useWorkspaceStore();
 const open = ref(false);
 const loading = ref(false);
 const stats = ref<Record<string, RepoStatInput>>({});
+/** SC-10: commands declared in each repository's nostd.yaml (read-only here). */
+const declared = ref<Record<string, { id: string; argv: string }[]>>({});
 const expanded = ref<Record<string, boolean>>({});
 const integrationError = ref<string | null>(null);
 const integrationSessionId = ref<string | null>(null);
@@ -61,6 +64,18 @@ async function load(): Promise<void> {
   );
   stats.value = next;
   loading.value = false;
+  const cmds: Record<string, { id: string; argv: string }[]> = {};
+  await Promise.all(
+    props.orchestration.repos.map(async (r) => {
+      try {
+        const v = await validationCommands(props.orchestration.groupId, r.repoId);
+        cmds[r.repoId] = v.commands.map((c) => ({ id: c.id, argv: formatArgv(c.run) }));
+      } catch {
+        // Repository gone or unreadable: shown as no check configured.
+      }
+    }),
+  );
+  declared.value = cmds;
 }
 
 function toggle(): void {
@@ -149,7 +164,13 @@ async function startIntegrationReview(): Promise<void> {
           </button>
         </div>
         <div class="wr-valid" data-testid="workspace-review-validation">
-          <template v-if="r.validation.kind === 'none'">Checks: no check configured</template>
+          <template v-if="declared[r.repoId]?.length">
+            Checks declared (run them from a spec's Evidence tab):
+            <span v-for="c in declared[r.repoId]" :key="c.id" class="wr-check">
+              {{ c.id }} <code>{{ c.argv }}</code>
+            </span>
+          </template>
+          <template v-else-if="r.validation.kind === 'none'">Checks: no check configured</template>
         </div>
         <ul v-if="expanded[r.repoId]" class="wr-files">
           <li v-for="f in r.files" :key="f.path">

@@ -109,9 +109,9 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Requirement | State | Reuse | Slice |
 |---|---|---|---|
 | Review runs and findings in SQLite with status | Exists (SC-03) | `ReviewRun` shape, `review.rs` parser | SC-03 |
-| Requirement → AC → task → evidence relations | Missing | — | SC-10 |
-| Per-repository validation command | Missing (W9 shows "no check configured") | `nostd.yaml` | SC-10 |
-| Coverage states, no false passes, N/A ≠ 100% | Missing | — | SC-10 |
+| Requirement → AC → task → evidence relations | Exists (SC-10) | `task_requirements` (SC-09), `evidence` + `evidence_waivers` (v19) | SC-10 |
+| Per-repository validation command | Exists (SC-10) | `nostd.yaml` `validation:` (argv, allowlisted programs); W9 lists them read-only | SC-10 |
+| Coverage states, no false passes, N/A ≠ 100% | Exists (SC-10) | pure `compute_coverage`, `traceability_get` | SC-10 |
 | Reviewer receives approved requirement ids | Partial (free text) | `review.rs` prompt builder | SC-11 |
 | Stale propagation on spec/source/base change | Partial (tree-id outdated only) | `review_tree_id` | SC-11 |
 | Bounded remediation (default 2, configurable within a bound) | Exists | `clampAutoFixRounds` (default 2, range 1–5) | — |

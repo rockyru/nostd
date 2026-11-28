@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import type { ClarificationStatus, SpecState } from '../../ipc/types';
-import { exportSpec, formatIpcError, getSpec, saveSpecFile } from '../../ipc/client';
+import { exportSpec, formatIpcError, getSpec, saveSpecFile, traceabilityGet } from '../../ipc/client';
+import type { TraceabilityView } from '../../ipc/types';
+import { formatCoverageSummary } from '../../utils/traceability';
+import SpecEvidenceTab from './SpecEvidenceTab.vue';
 import { useSpecsStore } from '../../stores/specs';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { renderMarkdownHtml } from '../../utils/markdown';
@@ -106,8 +109,37 @@ function submit(): void {
 }
 
 // Detail.
-type Tab = 'overview' | 'requirements' | 'spec' | 'plan' | 'history';
+type Tab = 'overview' | 'requirements' | 'spec' | 'plan' | 'evidence' | 'history';
 const tab = ref<Tab>('overview');
+
+// SC-10 coverage (computed in Rust against disk now).
+const trace = ref<TraceabilityView | null>(null);
+const traceError = ref<string | null>(null);
+async function refreshTrace(): Promise<void> {
+  const d = detail.value;
+  const ws = workspace.activeGroupId;
+  if (!d || !ws) {
+    trace.value = null;
+    return;
+  }
+  try {
+    const t = await traceabilityGet(ws, d.id);
+    if (detail.value?.id !== d.id) return;
+    trace.value = t;
+    traceError.value = null;
+  } catch (err) {
+    trace.value = null;
+    traceError.value = formatIpcError(err);
+  }
+}
+watch(
+  () => [detail.value?.id, detail.value?.currentRevision, detail.value?.updatedMs],
+  (now, before) => {
+    if (now[0] !== before?.[0]) trace.value = null;
+    void refreshTrace();
+  },
+  { immediate: true },
+);
 const specFile = computed(() => detail.value?.files.find((f) => f.file === 'spec.md') ?? null);
 const rows = computed(() => (detail.value ? requirementRows(detail.value) : []));
 const openQuestions = computed(
@@ -411,8 +443,8 @@ function when(ms: number): string {
         <div class="sd-tabs" role="tablist" aria-label="Specification">
           <button
             v-for="t in hasPlanTab
-              ? (['overview', 'requirements', 'spec', 'plan', 'history'] as const)
-              : (['overview', 'requirements', 'spec', 'history'] as const)"
+              ? (['overview', 'requirements', 'spec', 'plan', 'evidence', 'history'] as const)
+              : (['overview', 'requirements', 'spec', 'evidence', 'history'] as const)"
             :key="t"
             type="button"
             role="tab"
@@ -433,6 +465,9 @@ function when(ms: number): string {
           </div>
           <div v-if="detail.linkedTasks.length" class="sp-meta">
             Tasks: {{ detail.linkedTasks.map((t) => t.stableKey).join(', ') }}
+          </div>
+          <div class="sp-meta" data-testid="spec-coverage-summary">
+            {{ trace ? formatCoverageSummary(trace.coverage.summary) : traceError ? 'Coverage unavailable' : 'Coverage: loading…' }}
           </div>
           <div class="sd-sub">Diagnostics</div>
           <ul v-if="detail.diagnostics.length" class="sp-list" data-testid="spec-diagnostics">
@@ -597,6 +632,10 @@ function when(ms: number): string {
               :readonly="planReadOnly"
             />
           </template>
+        </section>
+
+        <section v-else-if="tab === 'evidence'" class="sd-section">
+          <SpecEvidenceTab :spec="detail" :trace="trace" :load-error="traceError" @refresh="refreshTrace" />
         </section>
 
         <section v-else class="sd-section" data-testid="spec-history">

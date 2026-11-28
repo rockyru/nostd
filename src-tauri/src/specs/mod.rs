@@ -13,6 +13,8 @@ pub mod files;
 pub mod parser;
 pub mod speckit;
 pub mod stage_context;
+pub mod traceability;
+pub mod validation;
 pub mod workflow;
 
 use std::collections::HashMap;
@@ -811,3 +813,5 @@ pub fn contains_absolute_path(text: &str) -> bool {
 mod stage_context_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod traceability_tests;

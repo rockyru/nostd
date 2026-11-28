@@ -1735,3 +1735,89 @@ export async function getTaskStages(workspaceId: string, taskId: string): Promis
 export async function taskForSession(sessionId: string): Promise<TaskDetail | null> {
   return invoke<TaskDetail | null>('task_for_session', { sessionId });
 }
+
+// SC-10: validation commands (explicit user runs only), evidence, coverage.
+import type {
+  EvidenceResult,
+  EvidenceRow,
+  RepoValidation,
+  TraceabilityView,
+  ValidationRunResult,
+  WaiverKind,
+  WaiverRow,
+} from './types';
+
+export async function validationCommands(workspaceId: string, repoId: string): Promise<RepoValidation> {
+  return invoke<RepoValidation>('validation_commands', { workspaceId, repoId });
+}
+
+/** Runs one declared command; `expectedArgv` is what the user saw. */
+export async function validationRun(args: {
+  workspaceId: string;
+  specId: string;
+  repoId: string;
+  commandId: string;
+  expectedArgv: string[];
+  criterionKeys: string[];
+  taskId?: string | null;
+  runId?: string | null;
+  opId: string;
+}): Promise<ValidationRunResult> {
+  return invoke<ValidationRunResult>('validation_run', {
+    taskId: null,
+    runId: null,
+    ...args,
+  });
+}
+
+export async function validationCancel(opId: string): Promise<boolean> {
+  return invoke<boolean>('validation_cancel', { opId });
+}
+
+export async function traceabilityGet(workspaceId: string, specId: string): Promise<TraceabilityView> {
+  return invoke<TraceabilityView>('traceability_get', { workspaceId, specId });
+}
+
+export async function evidenceAddManual(
+  workspaceId: string,
+  specId: string,
+  repoId: string,
+  criterionKeys: string[],
+  result: EvidenceResult,
+  note: string,
+): Promise<EvidenceRow[]> {
+  return invoke<EvidenceRow[]>('evidence_add_manual', {
+    workspaceId,
+    specId,
+    repoId,
+    criterionKeys,
+    result,
+    note,
+  });
+}
+
+export async function evidenceLink(
+  workspaceId: string,
+  specId: string,
+  evidenceId: string,
+  criterionKeys: string[],
+): Promise<EvidenceRow[]> {
+  return invoke<EvidenceRow[]>('evidence_link', { workspaceId, specId, evidenceId, criterionKeys });
+}
+
+export async function evidenceWaive(
+  workspaceId: string,
+  specId: string,
+  target: { requirementKey?: string | null; criterionKey?: string | null },
+  kind: WaiverKind,
+  reason: string,
+): Promise<WaiverRow> {
+  return invoke<WaiverRow>('evidence_waive', {
+    workspaceId,
+    specId,
+    requirementKey: target.requirementKey ?? null,
+    criterionKey: target.criterionKey ?? null,
+    kind,
+    reason,
+  });
+}
