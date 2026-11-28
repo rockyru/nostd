@@ -322,6 +322,62 @@ export async function installTauriMock(
         t.updatedMs = ++taskClock;
       };
 
+
+      // Native specs (SC-04), in memory. Parses REQ/AC lines like the Rust parser (subset).
+      type MockSpec = {
+        id: string; workspaceId: string; homeRepoId: string; specKey: string; title: string; state: string;
+        currentRevision: number; relDir: string; content: string; hash: string;
+        revisions: Array<{ revision: number; file: string; sha256: string; parentRevision: number | null; createdMs: number; note: string }>;
+        createdMs: number; updatedMs: number;
+      };
+      const mockSpecs: MockSpec[] = [];
+      const specNext: Record<string, string[]> = {
+        draft: ['clarifying', 'awaiting_approval', 'archived'],
+        clarifying: ['draft', 'awaiting_approval', 'archived'],
+        awaiting_approval: ['draft', 'clarifying', 'archived'],
+        approved: ['superseded', 'archived'],
+        superseded: ['archived'],
+        archived: ['draft'],
+      };
+      const specHash = (t: string) => {
+        let h = 0;
+        for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0;
+        return h.toString(16).padStart(8, '0').repeat(8);
+      };
+      const specParse = (t: string) => {
+        const requirements: Array<{ key: string; text: string; line: number }> = [];
+        const acceptanceCriteria: Array<{ key: string; requirementKey: string | null; text: string; mandatory: boolean; line: number }> = [];
+        t.split(/\r?\n/).forEach((l, i) => {
+          let m = /^[-*+] (REQ-\d{3,6}):(.*)$/.exec(l);
+          if (m) requirements.push({ key: m[1], text: m[2].trim(), line: i + 1 });
+          m = /^[-*+] (AC-\d{3,6})\s*(?:\((REQ-\d{3,6})\))?:(.*)$/.exec(l);
+          if (m) acceptanceCriteria.push({ key: m[1], requirementKey: m[2] ?? null, text: m[3].trim(), mandatory: true, line: i + 1 });
+        });
+        return { requirements, acceptanceCriteria };
+      };
+      const specSummary = (sp: MockSpec) => ({
+        id: sp.id, workspaceId: sp.workspaceId, homeRepoId: sp.homeRepoId, specKey: sp.specKey, title: sp.title,
+        state: sp.state, currentRevision: sp.currentRevision, relDir: sp.relDir, archived: sp.state === 'archived',
+        missing: false, requirementCount: specParse(sp.content).requirements.length, openQuestionCount: 0,
+        createdMs: sp.createdMs, updatedMs: sp.updatedMs,
+      });
+      const specDetail = (sp: MockSpec) => ({
+        ...specSummary(sp),
+        homeRepoName: 'demo-repo',
+        files: [{ file: 'spec.md', content: sp.content, hash: sp.hash, sizeBytes: sp.content.length, utf8: true }],
+        sections: [],
+        ...specParse(sp.content),
+        clarifications: [],
+        diagnostics: [],
+        revisions: [...sp.revisions].reverse(),
+        allowedTransitions: specNext[sp.state] ?? [],
+        linkedTasks: [],
+      });
+      const findSpec = (args: Record<string, unknown>) => {
+        const sp = mockSpecs.find((x) => x.id === args.specId && x.workspaceId === args.workspaceId);
+        if (!sp) throw { code: 'NOT_FOUND', message: `Path not found: Specification ${String(args.specId)}` };
+        return sp;
+      };
       let groupClock = 0;
       const templates: Array<{
         id: string;
@@ -643,6 +699,75 @@ export async function installTauriMock(
             t.deps = [...(args.prerequisiteIds as string[])];
             touchTask(t);
             return taskDetail(t);
+          }
+          case 'spec_list': {
+            const f = (args.filter ?? {}) as { query?: string | null; state?: string | null; includeArchived?: boolean };
+            const q = (f.query ?? '').toLowerCase();
+            const list = mockSpecs
+              .filter((x) => x.workspaceId === args.workspaceId)
+              .filter((x) => (f.state ? x.state === f.state : f.includeArchived || x.state !== 'archived'))
+              .filter((x) => !q || x.title.toLowerCase().includes(q) || x.specKey.toLowerCase().includes(q))
+              .sort((a, b) => b.updatedMs - a.updatedMs);
+            return { specs: list.map(specSummary), total: list.length, nextOffset: null };
+          }
+          case 'spec_create': {
+            const t = String(args.title).trim();
+            const seq = mockSpecs.filter((x) => x.workspaceId === args.workspaceId).length + 1;
+            const key = `SPEC-${String(seq).padStart(3, '0')}`;
+            const slug = t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'spec';
+            const content = `# ${t}\n\n## Functional requirements\n\n- REQ-001: Describe the first requirement.\n\n## Acceptance criteria\n\n- AC-001 (REQ-001): Given …, when …, then …\n`;
+            const sp: MockSpec = {
+              id: `spec-${mockSpecs.length + 1}`, workspaceId: String(args.workspaceId), homeRepoId: String(args.homeRepoId),
+              specKey: key, title: t, state: 'draft', currentRevision: 1, relDir: `.nostd/specs/${key}-${slug}`,
+              content, hash: specHash(content),
+              revisions: [{ revision: 1, file: 'spec.md', sha256: specHash(content), parentRevision: null, createdMs: Date.now(), note: 'Created from template' }],
+              createdMs: ++taskClock, updatedMs: taskClock,
+            };
+            mockSpecs.push(sp);
+            return specDetail(sp);
+          }
+          case 'spec_get':
+            return specDetail(findSpec(args));
+          case 'spec_save_file': {
+            const sp = findSpec(args);
+            if (args.expectedHash !== sp.hash) {
+              throw { code: 'ARTIFACT_CONFLICT', message: 'spec.md changed on disk since it was loaded', currentHash: sp.hash };
+            }
+            let content = String(args.content);
+            if (args.lineEnding === 'crlf') content = content.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
+            if (content !== sp.content) {
+              sp.content = content;
+              sp.hash = specHash(content);
+              sp.currentRevision += 1;
+              sp.revisions.push({ revision: sp.currentRevision, file: 'spec.md', sha256: sp.hash, parentRevision: sp.currentRevision - 1, createdMs: Date.now(), note: 'Saved in nostd' });
+              sp.title = /^# (.+)$/m.exec(content)?.[1]?.trim() ?? sp.title;
+              sp.updatedMs = ++taskClock;
+            }
+            return specDetail(sp);
+          }
+          case 'spec_transition':
+          case 'spec_archive':
+          case 'spec_restore': {
+            const sp = findSpec(args);
+            const to = cmd === 'spec_archive' ? 'archived' : cmd === 'spec_restore' ? 'draft' : String(args.to);
+            if (args.expectedRevision !== sp.currentRevision) throw { code: 'CONFLICT', message: 'Conflict: The specification changed' };
+            if (to === 'approved') throw { code: 'INVALID_INPUT', message: 'Invalid input: Approving a specification requires the SC-06 approval gate, which is not available yet' };
+            if (!(specNext[sp.state] ?? []).includes(to)) throw { code: 'INVALID_INPUT', message: `Invalid input: A specification cannot move from ${sp.state} to ${to}` };
+            sp.state = to;
+            sp.updatedMs = ++taskClock;
+            return specDetail(sp);
+          }
+          case 'spec_set_clarification':
+            return specDetail(findSpec(args));
+          case 'spec_export': {
+            const sp = findSpec(args);
+            return { dirName: sp.relDir.split('/').pop(), files: [{ name: 'spec.md', content: sp.content }] };
+          }
+          case 'task_set_spec': {
+            const t = findTask(args);
+            (t as Record<string, unknown>).specId = args.specId ?? null;
+            touchTask(t);
+            return { ...taskDetail(t), specId: args.specId ?? null };
           }
           case 'workspace_orchestration_list':
             return structuredClone(orchestrations.filter((o) => o.groupId === args.groupId));

@@ -7,6 +7,7 @@ import { useWorkspaceStore } from '../../stores/workspace';
 import RepoScopePicker from '../../components/RepoScopePicker.vue';
 import WorkspaceTaskPanel from './WorkspaceTaskPanel.vue';
 import TasksView from './TasksView.vue';
+import SpecsView from './SpecsView.vue';
 import { groupSessionsByLocation } from '../../utils/sessionGroups';
 import { agentRevealSessionFolder, formatIpcError } from '../../ipc/client';
 import SessionGroupMenu from './SessionGroupMenu.vue';
@@ -17,11 +18,13 @@ const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 
 /** Sidebar sub-navigation; Sessions is the default view. */
-const view = ref<'sessions' | 'tasks'>('sessions');
+const view = ref<'sessions' | 'tasks' | 'specs'>('sessions');
 const tasksView = ref<InstanceType<typeof TasksView> | null>(null);
+const specsView = ref<InstanceType<typeof SpecsView> | null>(null);
 
 function onHeaderNew(): void {
   if (view.value === 'tasks') tasksView.value?.openComposer();
+  else if (view.value === 'specs') specsView.value?.openComposer();
   else startNewAgentSession();
 }
 
@@ -247,12 +250,25 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
         >
           TASKS
         </button>
+        <span class="panel-tab-sep" aria-hidden="true">/</span>
+        <button
+          type="button"
+          role="tab"
+          class="panel-tab"
+          :class="{ active: view === 'specs' }"
+          :aria-selected="view === 'specs'"
+          aria-label="Specs"
+          data-testid="agents-tab-specs"
+          @click="view = 'specs'"
+        >
+          SPECS
+        </button>
       </div>
       <button
         type="button"
         class="header-icon-btn"
-        :title="view === 'tasks' ? 'New task' : 'New agent session'"
-        :aria-label="view === 'tasks' ? 'New task' : 'New agent session'"
+        :title="view === 'tasks' ? 'New task' : view === 'specs' ? 'New spec' : 'New agent session'"
+        :aria-label="view === 'tasks' ? 'New task' : view === 'specs' ? 'New spec' : 'New agent session'"
         @click="onHeaderNew"
       >
         <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
@@ -269,6 +285,10 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 
     <div v-if="view === 'tasks'" class="scroll-body">
       <TasksView ref="tasksView" />
+    </div>
+
+    <div v-else-if="view === 'specs'" class="scroll-body">
+      <SpecsView ref="specsView" />
     </div>
 
     <div v-else class="scroll-body">

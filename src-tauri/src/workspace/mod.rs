@@ -309,27 +309,7 @@ impl WorkspaceService {
             }
         }
 
-        let parent = final_target
-            .parent()
-            .ok_or_else(|| AppError::InvalidPath("Missing parent directory".into()))?;
-        let tmp_path = parent.join(format!(".nostd-tmp-{}", Uuid::new_v4()));
-
-        let write_result = (|| -> Result<(), AppError> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp_path, &final_target)?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_result {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err);
-        }
+        atomic_replace(&final_target, content.as_bytes())?;
 
         let meta = fs::metadata(&final_target)?;
         Ok(SaveResult {
@@ -338,6 +318,34 @@ impl WorkspaceService {
             modified_ms: modified_ms(&meta),
         })
     }
+}
+
+/// Replaces `final_target` atomically: writes a temporary file in the same
+/// directory, `sync_all`s it and renames it over the target. The caller has
+/// already validated `final_target` (scope, symlinks).
+pub(crate) fn atomic_replace(final_target: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    let parent = final_target
+        .parent()
+        .ok_or_else(|| AppError::InvalidPath("Missing parent directory".into()))?;
+    let tmp_path = parent.join(format!(".nostd-tmp-{}", Uuid::new_v4()));
+
+    let write_result = (|| -> Result<(), AppError> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, final_target)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub(crate) fn normalize_relative(relative_path: &str) -> Result<PathBuf, AppError> {

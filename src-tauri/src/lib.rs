@@ -8,6 +8,7 @@ pub mod github;
 pub mod handoff;
 pub mod platform;
 pub mod runtime;
+pub mod specs;
 pub mod ssh;
 pub mod storage;
 pub mod terminal;
@@ -261,6 +262,16 @@ pub fn run() {
             commands::review_run_save,
             commands::review_run_list,
             commands::review_run_delete,
+            commands::specs::spec_list,
+            commands::specs::spec_create,
+            commands::specs::spec_get,
+            commands::specs::spec_save_file,
+            commands::specs::spec_transition,
+            commands::specs::spec_archive,
+            commands::specs::spec_restore,
+            commands::specs::spec_set_clarification,
+            commands::specs::spec_export,
+            commands::specs::task_set_spec,
             commands::review_finding_set_status,
             commands::review_approval_record,
             commands::review_import_legacy,

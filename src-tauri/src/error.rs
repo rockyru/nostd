@@ -82,6 +82,15 @@ pub enum AppError {
 
     #[error("I/O error: {0}")]
     Io(String),
+
+    /// A spec artifact changed on disk since the caller read it (SC-04).
+    /// Carries the current content hash (`None` when the file is gone) so
+    /// the UI can offer "Reload" or an explicit overwrite.
+    #[error("{file} changed on disk since it was loaded")]
+    ArtifactConflict {
+        file: String,
+        current_hash: Option<String>,
+    },
 }
 
 impl AppError {
@@ -111,6 +120,7 @@ impl AppError {
             Self::FileConflict { .. } => "FILE_CONFLICT",
             Self::Conflict(_) => "CONFLICT",
             Self::Io(_) => "IO_ERROR",
+            Self::ArtifactConflict { .. } => "ARTIFACT_CONFLICT",
         }
     }
 }
@@ -121,9 +131,17 @@ impl Serialize for AppError {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("AppError", 2)?;
+        let fields = if matches!(self, Self::ArtifactConflict { .. }) {
+            3
+        } else {
+            2
+        };
+        let mut state = serializer.serialize_struct("AppError", fields)?;
         state.serialize_field("code", self.code())?;
         state.serialize_field("message", &self.to_string())?;
+        if let Self::ArtifactConflict { current_hash, .. } = self {
+            state.serialize_field("currentHash", current_hash)?;
+        }
         state.end()
     }
 }
