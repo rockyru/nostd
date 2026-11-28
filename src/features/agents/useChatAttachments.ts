@@ -2,6 +2,30 @@ import { ref } from 'vue';
 import type { PromptAttachment } from '../../ipc/types';
 import { readAttachmentFile, type ChatAttachment } from '../../utils/attachments';
 
+/** Files on the clipboard, with generic screenshot names made unique. */
+export function pastedFiles(data: DataTransfer, now: Date = new Date()): File[] {
+  let files = Array.from(data.files ?? []);
+  if (files.length === 0) {
+    files = Array.from(data.items ?? [])
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.getAsFile())
+      .filter((f): f is File => f !== null);
+  }
+  const stamp = [now.getHours(), now.getMinutes(), now.getSeconds()]
+    .map((n) => String(n).padStart(2, '0'))
+    .join('');
+  return files.map((file, i) => {
+    const generic = !file.name || /^image\.(png|jpe?g|gif|webp|tiff?)$/i.test(file.name);
+    if (!generic) return file;
+    const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    const suffix = files.length > 1 ? `-${i + 1}` : '';
+    return new File([file], `pasted-image-${stamp}${suffix}.${ext}`, {
+      type: file.type || 'image/png',
+      lastModified: file.lastModified,
+    });
+  });
+}
+
 /**
  * Shared attachment state + drag-and-drop handlers for agent prompt inputs
  * (centered chat composer and the sidebar prompt box).
@@ -64,6 +88,27 @@ export function useChatAttachments() {
     if (files.length > 0) await addFiles(files);
   }
 
+  /**
+   * Attaches images or files pasted into the prompt (screenshots, "Copy
+   * image" in a browser, files copied in Finder). Rich text that carries an
+   * image preview (Word, Notes, Excel) still pastes as text.
+   */
+  async function onPaste(ev: ClipboardEvent): Promise<void> {
+    const data = ev.clipboardData;
+    if (!data) return;
+    const files = pastedFiles(data);
+    if (files.length === 0) return;
+    const types = Array.from(data.types ?? []);
+    const isRichText =
+      types.includes('text/html') &&
+      types.includes('text/plain') &&
+      data.getData('text/plain').trim().length > 0 &&
+      !types.includes('Files');
+    if (isRichText) return;
+    ev.preventDefault();
+    await addFiles(files);
+  }
+
   function remove(id: string): void {
     attachments.value = attachments.value.filter((a) => a.id !== id);
   }
@@ -95,6 +140,7 @@ export function useChatAttachments() {
     onDragOver,
     onDragLeave,
     onDrop,
+    onPaste,
     remove,
     clear,
     buildPrompt,

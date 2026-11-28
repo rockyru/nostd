@@ -191,11 +191,11 @@ test.describe('multi-repository workspaces', () => {
 
     await expect(page.getByTestId('explorer-repo-root')).toHaveCount(2);
     await page.getByRole('tab', { name: 'Agents' }).click();
-    const sidebar = page.locator('aside', { has: page.getByRole('button', { name: '+ New agent session' }) });
+    const sidebar = page.locator('aside', { has: page.getByTestId('new-session-btn') });
     const scope = sidebar.getByTestId('agent-repo-scope');
     await expect(scope.locator('option')).toHaveText(['demo-repo (focused)', 'pulse-api']);
     await scope.selectOption({ label: 'pulse-api' });
-    await sidebar.getByRole('button', { name: '+ New agent session' }).click();
+    await sidebar.getByTestId('new-session-btn').click();
     const composer = page.getByPlaceholder('Ask anything about this project...');
     await composer.fill('add a login endpoint');
     await page.getByRole('button', { name: '↑' }).click();
