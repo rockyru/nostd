@@ -1,4 +1,5 @@
 import type {
+  TaskContextStage,
   AgentWorkflowConfig,
   ContextEvidence,
   ContextManifest,
@@ -37,6 +38,8 @@ const REASON_LABELS: Record<ContextReasonCode, string> = {
   changed_file: 'changed',
   diagnostic: 'diagnostic',
   required_instruction: 'instructions',
+  required_requirement: 'requirement',
+  required_acceptance_criterion: 'acceptance',
 };
 
 export function formatReasonCode(code: string): string {
@@ -118,4 +121,43 @@ export function lastPromptText(
     }
   }
   return '';
+}
+
+/** SC-09 task stages, in workflow order. */
+export const TASK_CONTEXT_STAGES: readonly TaskContextStage[] = [
+  'specify',
+  'plan',
+  'implement',
+  'validate',
+  'review',
+  'converge',
+];
+
+export const TASK_CONTEXT_STAGE_LABEL: Record<TaskContextStage, string> = {
+  specify: 'Specify',
+  plan: 'Plan',
+  implement: 'Implement',
+  validate: 'Validate',
+  review: 'Review',
+  converge: 'Converge',
+};
+
+/** Spec items are mandatory: requirements and acceptance criteria. */
+export function isMandatorySpecItem(e: Pick<ContextEvidence, 'kind'>): boolean {
+  return e.kind === 'spec';
+}
+
+/** One line of task provenance: stage, spec hash and requirement ids. */
+export function formatTaskContextMeta(m: Pick<ContextManifest, 'taskContext'>): string | null {
+  const t = m.taskContext;
+  if (!t) return null;
+  const parts = [TASK_CONTEXT_STAGE_LABEL[t.stage] ?? t.stage];
+  if (t.specRevisionHash) {
+    parts.push(`spec ${t.specRevisionHash.slice(0, 8)}${t.specApproved ? ' (approved)' : ' (not approved)'}`);
+  } else {
+    parts.push('no spec');
+  }
+  if (t.planRevisionHash) parts.push(`plan ${t.planRevisionHash.slice(0, 8)}`);
+  if (t.requirementIds.length) parts.push(t.requirementIds.join(', '));
+  return parts.join(' · ');
 }

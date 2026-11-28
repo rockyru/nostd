@@ -40,6 +40,7 @@ import AgentDiagnosticsBox from './AgentDiagnosticsBox.vue';
 import AgentOrchestrationView from './AgentOrchestrationView.vue';
 import ContextPackageSection from './ContextPackageSection.vue';
 import { contextStrategyFor, lastPromptText } from '../../utils/contextPackage';
+import { composerHandoffTick, takeComposerAttachment } from '../../utils/composerHandoff';
 import CodeReviewPanel from './CodeReviewPanel.vue';
 import { useReviewStore } from '../../stores/review';
 import { useGitHubStore } from '../../stores/github';
@@ -1478,6 +1479,17 @@ async function openContextEvidence(repoId: string, relativePath: string, line: n
 function attachContextPackage(name: string, content: string): void {
   composerRef.value?.addTextAttachment(name, content);
 }
+
+// SC-09: a task's stage package queued for this session's composer.
+watch(
+  () => [composerHandoffTick.value, agents.activeSessionId, !!composerRef.value] as const,
+  () => {
+    if (!composerRef.value) return;
+    const item = takeComposerAttachment(agents.activeSessionId);
+    if (item) composerRef.value.addTextAttachment(item.name, item.content);
+  },
+  { flush: 'post', immediate: true },
+);
 const workflowActiveOrchestrator = computed(() =>
   findPreferredAntigravityModel(acpAvailableModels.value, workflowConfig.value),
 );

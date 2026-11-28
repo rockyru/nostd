@@ -272,6 +272,7 @@ pub fn run() {
             commands::specs::spec_set_clarification,
             commands::specs::spec_export,
             commands::specs::task_set_spec,
+            commands::specs::task_set_requirements,
             commands::specs::speckit_discover,
             commands::specs::speckit_import_preview,
             commands::specs::speckit_import,
@@ -284,6 +285,13 @@ pub fn run() {
             commands::specs::task_gates,
             commands::specs::task_stages,
             commands::specs::task_for_session,
+            commands::specs::validation_commands,
+            commands::specs::validation_run,
+            commands::specs::validation_cancel,
+            commands::specs::traceability_get,
+            commands::specs::evidence_add_manual,
+            commands::specs::evidence_link,
+            commands::specs::evidence_waive,
             commands::review_finding_set_status,
             commands::review_approval_record,
             commands::review_import_legacy,
@@ -292,6 +300,7 @@ pub fn run() {
             commands::context::context_package_preview,
             commands::context::context_package_render,
             commands::context::context_package_list,
+            commands::context::task_context_build,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

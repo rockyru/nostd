@@ -142,6 +142,8 @@ export interface TaskDetail extends TaskSummary {
   allowedTransitions: TaskState[];
   /** Newest first. */
   runs: TaskRun[];
+  /** REQ keys of the linked spec this task addresses (SC-09). */
+  requirementKeys: string[];
 }
 
 export interface TaskPage {
@@ -1336,7 +1338,9 @@ export type ContextReasonCode =
   | 'explicit_path'
   | 'changed_file'
   | 'diagnostic'
-  | 'required_instruction';
+  | 'required_instruction'
+  | 'required_requirement'
+  | 'required_acceptance_criterion';
 
 export interface ContextRequest {
   workspaceId: string;
@@ -1363,8 +1367,9 @@ export interface ContextEvidence {
   /** Characters / 4; an estimate. */
   estimatedTokens: number;
   stale: boolean;
-  kind: 'instruction' | 'code' | 'diff';
-  category: 'instructions' | 'code' | 'tests_contracts' | 'diff_diagnostics';
+  /** `spec`: a requirement / acceptance-criterion line of spec.md (SC-09). */
+  kind: 'instruction' | 'code' | 'diff' | 'spec';
+  category: 'instructions' | 'code' | 'tests_contracts' | 'diff_diagnostics' | 'spec';
 }
 
 export interface ContextCategoryUse {
@@ -1393,6 +1398,21 @@ export interface ContextManifest {
   excludedCounts: Record<string, number>;
   allocation: Record<string, ContextCategoryUse>;
   heads: Record<string, string | null>;
+  /** Set for task stage packages (SC-09); part of the digest. */
+  taskContext?: TaskContextMeta;
+}
+
+/** SC-09 stages; each maps to a retrieval purpose in Rust. */
+export type TaskContextStage = 'specify' | 'plan' | 'implement' | 'validate' | 'review' | 'converge';
+
+export interface TaskContextMeta {
+  taskId: string;
+  stage: TaskContextStage;
+  specId: string | null;
+  specRevisionHash: string | null;
+  planRevisionHash: string | null;
+  requirementIds: string[];
+  specApproved: boolean;
 }
 
 export type ContextPreviewStatus = 'ok' | 'stale' | 'missing' | 'denied' | 'secret';
@@ -1690,4 +1710,119 @@ export interface SpeckitImported {
 export interface SpecExport {
   dirName: string;
   files: Array<{ name: string; content: string }>;
+}
+
+// SC-10: validation commands, evidence, waivers and coverage.
+
+/** One `validation:` entry of a repository's nostd.yaml (untrusted). */
+export interface ValidationCommand {
+  id: string;
+  /** Exact argv; the program is first. Never a shell string. */
+  run: string[];
+  timeoutS: number;
+  /** The program was found in a known location. */
+  available: boolean;
+}
+
+export interface RepoValidation {
+  repoId: string;
+  configFound: boolean;
+  commands: ValidationCommand[];
+  /** Why entries were dropped. */
+  rejected: string[];
+}
+
+export type EvidenceKind = 'validation_command' | 'manual' | 'review' | 'ci';
+export type EvidenceResult = 'pass' | 'fail' | 'error';
+export type WaiverKind = 'waived' | 'not_applicable';
+export type CoverageState = 'unverified' | 'verified' | 'failed' | 'stale' | 'waived' | 'not_applicable';
+
+export interface EvidenceRow {
+  id: string;
+  specId: string;
+  taskId: string | null;
+  criterionKey: string | null;
+  requirementKey: string | null;
+  repoId: string;
+  runId: string | null;
+  kind: EvidenceKind;
+  commandId: string | null;
+  result: EvidenceResult;
+  treeId: string | null;
+  specRevisionHash: string;
+  observedMs: number;
+  /** Bounded, redacted output excerpt. */
+  outputRef: string | null;
+  note: string | null;
+  recordedBy: string;
+  /** Canonical path of the linked worktree it ran in (null: repository root). */
+  location: string | null;
+  /** Why the row can never verify (e.g. no Git tree id). */
+  unverifiedReason: string | null;
+}
+
+export interface WaiverRow {
+  id: string;
+  specId: string;
+  requirementKey: string | null;
+  criterionKey: string | null;
+  kind: WaiverKind;
+  reason: string;
+  specRevisionHash: string;
+  createdMs: number;
+}
+
+export interface CriterionCoverage {
+  key: string;
+  requirementKey: string | null;
+  text: string;
+  mandatory: boolean;
+  state: CoverageState;
+  /** Why unverified / stale, when known (e.g. "worktree removed"). */
+  reason: string | null;
+  evidenceIds: string[];
+}
+
+export interface RequirementCoverage {
+  key: string;
+  text: string;
+  state: CoverageState;
+  criteria: CriterionCoverage[];
+}
+
+export interface CoverageSummary {
+  applicable: number;
+  verified: number;
+  failed: number;
+  stale: number;
+  waived: number;
+  unverified: number;
+  notApplicable: number;
+}
+
+export interface TraceabilityView {
+  specId: string;
+  specKey: string;
+  specRevisionHash: string | null;
+  coverage: {
+    requirements: RequirementCoverage[];
+    unlinkedCriteria: CriterionCoverage[];
+    summary: CoverageSummary;
+  };
+  evidence: EvidenceRow[];
+  waivers: WaiverRow[];
+  currentTrees: Record<string, string | null>;
+}
+
+export interface ValidationRunResult {
+  argv: string[];
+  location: 'repo_root' | 'run_worktree';
+  exitCode: number | null;
+  timedOut: boolean;
+  canceled: boolean;
+  result: EvidenceResult;
+  durationMs: number;
+  /** Last 64 KiB, redacted. */
+  output: string;
+  evidence: EvidenceRow[];
 }

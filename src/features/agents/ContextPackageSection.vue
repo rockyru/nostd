@@ -17,17 +17,12 @@ import type { ContextManifest, ContextRepoIndexStatus, ContextStrategy } from '.
 import { formatContextIndexState } from '../../utils/contextIndex';
 import {
   MAX_CONTEXT_QUERY_CHARS,
-  MAX_EVIDENCE_ROWS,
   contextAttachmentName,
   formatContextStrategy,
-  formatContextWarning,
-  formatEvidenceLocation,
-  formatExcludedCounts,
-  formatPackageTokens,
-  formatReasonCode,
   isInsufficientBudget,
   parseExplicitPaths,
 } from '../../utils/contextPackage';
+import ContextManifestSummary from './ContextManifestSummary.vue';
 
 const props = defineProps<{
   /** Workspace (group) id. */
@@ -80,13 +75,6 @@ const canBuild = computed(
     (props.strategy === 'manual'
       ? explicitPaths.value.length > 0
       : query.value.trim().length > 0 || explicitPaths.value.length > 0),
-);
-const rows = computed(() => manifest.value?.evidence.slice(0, MAX_EVIDENCE_ROWS) ?? []);
-const hiddenRows = computed(() =>
-  Math.max(0, (manifest.value?.evidence.length ?? 0) - MAX_EVIDENCE_ROWS),
-);
-const excludedText = computed(() =>
-  manifest.value ? formatExcludedCounts(manifest.value.excludedCounts) : [],
 );
 
 async function refreshIndex(): Promise<void> {
@@ -280,42 +268,11 @@ async function attach(): Promise<void> {
     <div v-if="error" class="ctxpkg-msg danger" role="alert">{{ error }}</div>
     <div v-if="notice" class="ctxpkg-msg" role="status">{{ notice }}</div>
 
-    <template v-if="manifest">
-      <div class="ctxpkg-row">
-        <span class="ctxpkg-key">Estimated</span>
-        <span class="ctxpkg-val mono" data-testid="context-package-tokens">{{ formatPackageTokens(manifest) }}</span>
-      </div>
-      <p class="ctxpkg-note">
-        Estimate ({{ manifest.tokenizerId }}), not a provider count. The provider may still read
-        other files on its own.
-      </p>
-      <ul v-if="manifest.warnings.length" class="ctxpkg-warnings" aria-label="Package warnings">
-        <li v-for="(w, i) in manifest.warnings" :key="i">Warning: {{ formatContextWarning(w) }}</li>
-      </ul>
-      <div v-if="excludedText.length" class="ctxpkg-row" data-testid="context-package-excluded">
-        <span class="ctxpkg-key">Excluded</span>
-        <span class="ctxpkg-val wrap">{{ excludedText.join(' · ') }}</span>
-      </div>
-      <div v-if="manifest.evidence.length === 0" class="ctxpkg-empty">No evidence matched.</div>
-      <ul v-else class="ctxpkg-list" aria-label="Selected evidence" data-testid="context-package-evidence">
-        <li v-for="e in rows" :key="`${e.repoId}:${e.relativePath}:${e.startLine}:${e.kind}`">
-          <button
-            type="button"
-            class="ctxpkg-item"
-            :title="`Open ${e.relativePath} at line ${e.startLine}`"
-            @click="emit('open-evidence', e.repoId, e.relativePath, e.startLine)"
-          >
-            <span class="ctxpkg-loc mono">{{ formatEvidenceLocation(e) }}</span>
-            <span class="ctxpkg-meta">
-              <span v-if="e.stale" class="ctxpkg-stale">stale</span>
-              <span v-for="r in e.reasonCodes" :key="r" class="ctxpkg-chip">{{ formatReasonCode(r) }}</span>
-              <span class="ctxpkg-tok mono">~{{ e.estimatedTokens }}</span>
-            </span>
-          </button>
-        </li>
-      </ul>
-      <div v-if="hiddenRows > 0" class="ctxpkg-empty">{{ hiddenRows }} more not shown.</div>
-    </template>
+    <ContextManifestSummary
+      v-if="manifest"
+      :manifest="manifest"
+      @open-evidence="(r, p, l) => emit('open-evidence', r, p, l)"
+    />
   </section>
 </template>
 
@@ -353,10 +310,6 @@ async function attach(): Promise<void> {
   white-space: nowrap;
   text-align: right;
   min-width: 0;
-}
-
-.ctxpkg-val.wrap {
-  white-space: normal;
 }
 
 .mono {
@@ -438,84 +391,4 @@ async function attach(): Promise<void> {
   color: var(--danger);
 }
 
-.ctxpkg-note,
-.ctxpkg-empty {
-  margin: 0;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.ctxpkg-warnings {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 11px;
-  color: var(--warn);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ctxpkg-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  max-height: 320px;
-  overflow-y: auto;
-}
-
-.ctxpkg-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  padding: 4px 6px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-
-.ctxpkg-item:hover,
-.ctxpkg-item:focus-visible {
-  background: var(--bg-hover);
-  outline: none;
-}
-
-.ctxpkg-loc {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ctxpkg-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  color: var(--text-muted);
-}
-
-.ctxpkg-chip {
-  padding: 0 5px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 3px;
-}
-
-.ctxpkg-stale {
-  padding: 0 5px;
-  border: 1px solid var(--warn);
-  border-radius: 3px;
-  color: var(--warn);
-}
-
-.ctxpkg-tok {
-  margin-left: auto;
-  font-size: 10px;
-}
 </style>

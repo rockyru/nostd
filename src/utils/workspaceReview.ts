@@ -9,8 +9,9 @@ import type { OrchestrationRepo, ReviewDiffStat, ReviewFileStat } from '../ipc/t
 export type RepoReviewState = 'ready' | 'noChanges' | 'noSession' | 'error';
 
 /**
- * Per-repository validation. Repositories have no configured check command
- * yet (no project-scripts infrastructure), so this is always 'none' for now.
+ * Per-repository validation in the aggregate. Commands declared in a
+ * repository's nostd.yaml (SC-10) are listed by the review component itself
+ * (read-only); nothing here runs or infers a check.
  */
 export type RepoValidation = { kind: 'none' };
 

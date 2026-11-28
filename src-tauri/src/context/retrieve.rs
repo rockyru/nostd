@@ -114,6 +114,8 @@ fn instruction_evidence(repo_id: &str, name: &str, lines: &[&str], end: usize) -
 
 pub mod category {
     pub const INSTRUCTIONS: &str = "instructions";
+    /// Approved requirements and acceptance criteria (SC-09), mandatory.
+    pub const SPEC: &str = "spec";
     pub const CODE: &str = "code";
     pub const TESTS_CONTRACTS: &str = "tests_contracts";
     pub const DIFF_DIAGNOSTICS: &str = "diff_diagnostics";
@@ -126,6 +128,8 @@ pub mod reason {
     pub const CHANGED_FILE: &str = "changed_file";
     pub const DIAGNOSTIC: &str = "diagnostic";
     pub const REQUIRED_INSTRUCTION: &str = "required_instruction";
+    pub const REQUIRED_REQUIREMENT: &str = "required_requirement";
+    pub const REQUIRED_ACCEPTANCE: &str = "required_acceptance_criterion";
 }
 
 /// Keys of `excludedCounts` (always all present).
@@ -340,6 +344,16 @@ pub struct RetrievalRoot {
     pub canonical_root: PathBuf,
     /// `None`: no LSP session covers this root (recorded as a warning).
     pub diagnostics: Option<Vec<DiagnosticHint>>,
+    /// Directory whose working-tree changes and diff are used instead of
+    /// the root (a task run's linked worktree, resolved by the caller
+    /// through `repo_for_dir`).
+    pub diff_root: Option<PathBuf>,
+}
+
+impl RetrievalRoot {
+    fn change_root(&self) -> &Path {
+        self.diff_root.as_deref().unwrap_or(&self.canonical_root)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -348,6 +362,8 @@ pub enum EvidenceKind {
     Instruction,
     Code,
     Diff,
+    /// A requirement or acceptance-criterion line of a spec.md (SC-09).
+    Spec,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -395,6 +411,52 @@ pub struct Assembled {
     pub allocation: BTreeMap<String, CategoryUse>,
     /// HEAD oid per repository (`None` outside Git or unborn).
     pub heads: BTreeMap<String, Option<String>>,
+    /// Task stage provenance (SC-09); absent for plain packages, so their
+    /// canonical JSON (and digest) is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_context: Option<TaskContextMeta>,
+    /// Worktree a repository's diff was taken from (absent: its root).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub diff_roots: BTreeMap<String, String>,
+}
+
+/// What a task stage package was built from (part of the digest).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskContextMeta {
+    pub task_id: String,
+    pub stage: String,
+    pub spec_id: Option<String>,
+    /// SHA-256 of spec.md as read for this package.
+    pub spec_revision_hash: Option<String>,
+    pub plan_revision_hash: Option<String>,
+    pub requirement_ids: Vec<String>,
+    /// Whether the spec was approved for exactly that spec.md hash.
+    pub spec_approved: bool,
+}
+
+/// Mandatory spec evidence built by the caller from one file it has just
+/// read and secret-checked. `start_line..=end_line` slices to the body
+/// whose hash is `content_hash`, so preview re-validation applies as usual.
+pub fn spec_line_evidence(
+    repo_id: &str,
+    rel: &str,
+    line: i64,
+    body: &str,
+    reason: &str,
+) -> ContextEvidence {
+    ContextEvidence {
+        repo_id: repo_id.to_string(),
+        relative_path: rel.to_string(),
+        start_line: line,
+        end_line: line,
+        content_hash: sha256_hex(body.as_bytes()),
+        reason_codes: vec![reason.to_string()],
+        estimated_tokens: body_tokens(body),
+        stale: false,
+        kind: EvidenceKind::Spec,
+        category: category::SPEC.into(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -886,6 +948,22 @@ pub fn retrieve(
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Assembled, AppError> {
+    retrieve_with(db, roots, req, &[], cancel, deadline)
+}
+
+/// [`retrieve`] with mandatory spec evidence (SC-09), reserved in the
+/// selection order of spec-driven §9: requirements, then repository
+/// instructions, then acceptance criteria, then everything retrieved. If a
+/// mandatory spec item does not fit, the request fails with
+/// `insufficient_budget` (nothing mandatory is truncated).
+pub fn retrieve_with(
+    db: &ContextDb,
+    roots: &[RetrievalRoot],
+    req: &ContextRequest,
+    spec_items: &[ContextEvidence],
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<Assembled, AppError> {
     req.validate()?;
     for id in &req.repo_ids {
         if !roots.iter().any(|r| &r.repo_id == id) {
@@ -975,12 +1053,36 @@ pub fn retrieve(
             }
         }
     }
-    let header = estimate_tokens(RENDER_HEADER_CHARS + RENDER_REPO_LINE_CHARS * ctxs.len());
+    let spec_repos: BTreeSet<&str> = spec_items
+        .iter()
+        .map(|e| e.repo_id.as_str())
+        .filter(|id| !ctxs.iter().any(|c| c.root.repo_id == *id))
+        .collect();
+    let header = estimate_tokens(
+        RENDER_HEADER_CHARS + RENDER_REPO_LINE_CHARS * (ctxs.len() + spec_repos.len()),
+    );
     let available = budget.saturating_sub(header);
+    let insufficient = |what: &str| {
+        AppError::InvalidInput(format!(
+            "insufficient_budget: required {what} do not fit the {budget}-token budget; \
+             raise the budget"
+        ))
+    };
+    let (spec_reqs, spec_acs): (Vec<&ContextEvidence>, Vec<&ContextEvidence>) =
+        spec_items.iter().partition(|e| {
+            !e.reason_codes
+                .iter()
+                .any(|r| r == reason::REQUIRED_ACCEPTANCE)
+        });
+    let req_cost: usize = spec_reqs.iter().map(|e| item_cost(e)).sum();
+    let ac_cost: usize = spec_acs.iter().map(|e| item_cost(e)).sum();
+    if req_cost > available {
+        return Err(insufficient("requirements"));
+    }
     // Instructions are capped at their category share (2k at 12k, scaled):
     // a longer file contributes its first whole lines plus an explicit,
     // user-visible `instructions_truncated` warning; code is not squeezed.
-    let alloc_instructions = scaled(ALLOC_INSTRUCTIONS, budget).min(available);
+    let alloc_instructions = scaled(ALLOC_INSTRUCTIONS, budget).min(available - req_cost);
     let mut instructions: Vec<ContextEvidence> = Vec::new();
     let mut mandatory = 0usize;
     for (repo_id, name, text) in &instruction_texts {
@@ -1023,6 +1125,9 @@ pub fn retrieve(
         ));
         mandatory += item_cost(&part);
         instructions.push(part);
+    }
+    if req_cost + mandatory + ac_cost > available {
+        return Err(insufficient("acceptance criteria"));
     }
 
     // Ranked candidate lists.
@@ -1147,7 +1252,7 @@ pub fn retrieve(
                 if timed_out {
                     break;
                 }
-                let Ok(st) = crate::git::git_status(&ctx.root.canonical_root) else {
+                let Ok(st) = crate::git::git_status(ctx.root.change_root()) else {
                     continue;
                 };
                 if !st.is_repo {
@@ -1168,7 +1273,7 @@ pub fn retrieve(
                 changed.retain(|p| !is_denied(p));
                 changed.truncate(params.changed_files);
                 let sections = if params.use_diff_hunks || req.include_diff {
-                    diff_sections(&ctx.root.canonical_root)
+                    diff_sections(ctx.root.change_root())
                 } else {
                     BTreeMap::new()
                 };
@@ -1280,7 +1385,7 @@ pub fn retrieve(
         let body = if key.kind == EvidenceKind::Diff {
             let sections = diffs
                 .entry(key.repo_id.clone())
-                .or_insert_with(|| diff_sections(&ctx.root.canonical_root));
+                .or_insert_with(|| diff_sections(ctx.root.change_root()));
             match sections.get(&key.path) {
                 Some((b, _)) => b.clone(),
                 None => {
@@ -1374,17 +1479,32 @@ pub fn retrieve(
         );
     }
     alloc.get_mut(category::INSTRUCTIONS).expect("set").used = mandatory;
-    let mut used_total = mandatory;
+    if !spec_items.is_empty() {
+        alloc.insert(
+            category::SPEC.to_string(),
+            CategoryUse {
+                allocated: req_cost + ac_cost,
+                used: req_cost + ac_cost,
+            },
+        );
+    }
+    let mut used_total = mandatory + req_cost + ac_cost;
     let mut selected: Vec<Guarded> = Vec::new();
-    let mut seen_hashes: BTreeSet<String> = instructions
+    // Mandatory items (instructions and spec lines) are never duplicated.
+    let reserved: Vec<ContextEvidence> = instructions
         .iter()
-        .map(|e| e.content_hash.clone())
+        .chain(spec_items.iter())
+        .cloned()
         .collect();
+    let mut seen_hashes: BTreeSet<String> =
+        reserved.iter().map(|e| e.content_hash.clone()).collect();
     let overlaps = |sel: &[Guarded], ins: &[ContextEvidence], e: &ContextEvidence| {
         let hit = |o: &ContextEvidence| {
             o.repo_id == e.repo_id
                 && o.relative_path == e.relative_path
-                && (o.kind == e.kind || o.kind == EvidenceKind::Instruction)
+                && (o.kind == e.kind
+                    || o.kind == EvidenceKind::Instruction
+                    || o.kind == EvidenceKind::Spec)
                 && o.start_line <= e.end_line
                 && o.end_line >= e.start_line
         };
@@ -1393,7 +1513,7 @@ pub fn retrieve(
     let mut deferred: Vec<Guarded> = Vec::new();
     for g in guarded {
         let e = &g.evidence;
-        if seen_hashes.contains(&e.content_hash) || overlaps(&selected, &instructions, e) {
+        if seen_hashes.contains(&e.content_hash) || overlaps(&selected, &reserved, e) {
             counts.bump(excluded::DUPLICATE);
             continue;
         }
@@ -1410,7 +1530,7 @@ pub fn retrieve(
     }
     for g in deferred {
         let e = &g.evidence;
-        if seen_hashes.contains(&e.content_hash) || overlaps(&selected, &instructions, e) {
+        if seen_hashes.contains(&e.content_hash) || overlaps(&selected, &reserved, e) {
             counts.bump(excluded::DUPLICATE);
             continue;
         }
@@ -1425,7 +1545,9 @@ pub fn retrieve(
         }
     }
     selected.sort_by_key(|g| g.rank);
-    let mut evidence = instructions;
+    let mut evidence: Vec<ContextEvidence> = spec_reqs.into_iter().cloned().collect();
+    evidence.extend(instructions);
+    evidence.extend(spec_acs.into_iter().cloned());
     evidence.extend(selected.into_iter().map(|g| g.evidence));
     if evidence.is_empty() {
         warnings.push("empty_result: no evidence matched this request".into());
@@ -1453,6 +1575,15 @@ pub fn retrieve(
         excluded_counts: counts.0,
         allocation: alloc,
         heads,
+        task_context: None,
+        diff_roots: roots
+            .iter()
+            .filter_map(|r| {
+                r.diff_root
+                    .as_ref()
+                    .map(|d| (r.repo_id.clone(), d.to_string_lossy().into_owned()))
+            })
+            .collect(),
     })
 }
 

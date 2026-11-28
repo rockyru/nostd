@@ -309,6 +309,7 @@ pub async fn context_retrieve(
         let roots: Vec<RetrievalRoot> = resolved
             .into_iter()
             .map(|r| RetrievalRoot {
+                diff_root: None,
                 diagnostics: lsp_hints(&lsp, &r.canonical_root),
                 repo_id: r.repo_id,
                 canonical_root: r.canonical_root,
@@ -384,4 +385,82 @@ pub async fn context_package_list(
     }
     let ctx = context.inner().clone();
     blocking(move || ctx.package_list(&workspace_id)).await
+}
+
+// ---------------------------------------------------------------------------
+// SC-09: stage context packages for tasks.
+
+use crate::context::retrieve::ContextStrategy;
+use crate::specs::stage_context::{self, TaskStage};
+use tauri::{AppHandle, Manager};
+
+/// Builds a stage package for a task: its repositories (through
+/// `resolve_scope`), mandatory spec items and task provenance in the
+/// digest. Nothing is sent; render with `context_package_render`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn task_context_build(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+    stage: TaskStage,
+    budget_tokens: Option<usize>,
+    strategy: Option<ContextStrategy>,
+    op_id: Option<String>,
+) -> Result<ContextManifest, AppError> {
+    check_id("workspace", &workspace_id)?;
+    check_id("task", &task_id)?;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let ctx = app.state::<ContextService>();
+        let task = state.storage.get_task(&workspace_id, &task_id)?;
+        let plan = stage_context::plan_task_context(
+            &state.storage,
+            &task,
+            stage,
+            budget_tokens,
+            strategy.unwrap_or(ContextStrategy::Balanced),
+            op_id,
+        )?;
+        let resolved = resolve_request_roots(&state.storage, &plan.request)?;
+        // Implement / review: the diff comes from the active run's session
+        // worktree when it is a registered worktree of that repository.
+        let mut worktrees: HashMap<String, PathBuf> = HashMap::new();
+        if plan.request.include_diff {
+            for run in task.runs.iter().filter(|r| r.state.is_active()) {
+                let Some(sid) = run.session_id.as_deref() else {
+                    continue;
+                };
+                let Ok(dir) = state.agents.session_workdir(sid) else {
+                    continue;
+                };
+                if let Some(found) = stage_context::run_worktree(
+                    &state.storage,
+                    &workspace_id,
+                    &run.repo_id,
+                    std::path::Path::new(&dir),
+                ) {
+                    worktrees.insert(run.repo_id.clone(), found);
+                }
+            }
+        }
+        let roots: Vec<RetrievalRoot> = resolved
+            .into_iter()
+            .map(|r| RetrievalRoot {
+                diff_root: worktrees.remove(&r.repo_id),
+                diagnostics: lsp_hints(&state.lsp, &r.canonical_root),
+                repo_id: r.repo_id,
+                canonical_root: r.canonical_root,
+            })
+            .collect();
+        ctx.retrieve_task(
+            &roots,
+            &plan.request,
+            &plan.spec_items,
+            &plan.spec_heads,
+            plan.meta,
+            plan.warnings,
+        )
+    })
+    .await
 }

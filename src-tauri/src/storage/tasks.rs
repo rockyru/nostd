@@ -330,6 +330,8 @@ pub struct TaskDetail {
     pub allowed_transitions: Vec<TaskState>,
     /// Newest first, at most [`MAX_FINISHED_RUNS_PER_TASK`] finished plus active ones.
     pub runs: Vec<TaskRun>,
+    /// Requirement keys of the linked spec this task addresses (SC-09).
+    pub requirement_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -833,6 +835,7 @@ impl StorageService {
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_sqlite_err)?;
         let has_active_runs = runs.iter().any(|r| r.state.is_active());
+        let requirement_keys = super::traceability::task_requirement_keys(&conn, task_id)?;
         let blocked_by = dependencies
             .iter()
             .filter(|d| d.state != TaskState::Completed)
@@ -850,6 +853,7 @@ impl StorageService {
             dependents,
             blocked_by,
             runs,
+            requirement_keys,
         })
     }
 

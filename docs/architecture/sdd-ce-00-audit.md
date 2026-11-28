@@ -101,7 +101,7 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Budget, guard (secret filtering), digest | Exists (SC-08) | attachment + log sanitizers (`contains_likely_secret`), deny list re-applied, re-read + hash check | SC-08 |
 | Strategy-driven budgets | Exists (SC-08) | existing strategy enum (no second enum); tunable defaults | SC-08 |
 | Inspector Context section with evidence | Exists (SC-08) | Context tab "nostd context package" section, composer text attachment | SC-08 |
-| Stage-specific packages from requirement ids | Missing | — | SC-09 |
+| Stage-specific packages from requirement ids | Exists (SC-09) | SC-08 retrieval + `task_requirements` links, `task_context_build` | SC-09 |
 | Cross-repo retrieval within explicit scope | Missing | SC-01 scope | SC-12 |
 
 ### 2.6 Traceability, review, drift (SDD-009/010/015, CE-08)
@@ -109,9 +109,9 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Requirement | State | Reuse | Slice |
 |---|---|---|---|
 | Review runs and findings in SQLite with status | Exists (SC-03) | `ReviewRun` shape, `review.rs` parser | SC-03 |
-| Requirement → AC → task → evidence relations | Missing | — | SC-10 |
-| Per-repository validation command | Missing (W9 shows "no check configured") | `nostd.yaml` | SC-10 |
-| Coverage states, no false passes, N/A ≠ 100% | Missing | — | SC-10 |
+| Requirement → AC → task → evidence relations | Exists (SC-10) | `task_requirements` (SC-09), `evidence` + `evidence_waivers` (v19) | SC-10 |
+| Per-repository validation command | Exists (SC-10) | `nostd.yaml` `validation:` (argv, allowlisted programs); W9 lists them read-only | SC-10 |
+| Coverage states, no false passes, N/A ≠ 100% | Exists (SC-10) | pure `compute_coverage`, `traceability_get` | SC-10 |
 | Reviewer receives approved requirement ids | Partial (free text) | `review.rs` prompt builder | SC-11 |
 | Stale propagation on spec/source/base change | Partial (tree-id outdated only) | `review_tree_id` | SC-11 |
 | Bounded remediation (default 2, configurable within a bound) | Exists | `clampAutoFixRounds` (default 2, range 1–5) | — |

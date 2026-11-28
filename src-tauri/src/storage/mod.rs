@@ -42,7 +42,13 @@ pub use plans::{
     evaluate_gates, unmet_lines, ApprovalRecord, ApprovalTargetKind, Gate, Plan, PlanState,
     SpecGateFacts, Stage, StageRun, StageState, TaskGates, WorkflowMode,
 };
+mod evidence;
 mod templates;
+mod traceability;
+pub use evidence::{
+    validate_spec_key, EvidenceInput, EvidenceKind, EvidenceResult, EvidenceRow, WaiverKind,
+    WaiverRow,
+};
 pub use templates::{StructureEntry, WorkspaceTemplate};
 
 const DEFAULT_SETTINGS_KEY: &str = "workbench";
@@ -1853,7 +1859,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 17;
+const LATEST_SCHEMA_VERSION: u32 = 19;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2712,6 +2718,96 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (17, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v18: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 18",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 18 && has_v18.is_none() {
+        // Task -> requirement links (SC-09): which REQ keys of the task's
+        // linked spec it addresses. Keys are validated against the spec's
+        // current spec.md in Rust; the rows are cleared when the spec link
+        // changes.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_requirements (
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                requirement_key TEXT NOT NULL,
+                created_ms INTEGER NOT NULL,
+                PRIMARY KEY (task_id, requirement_key)
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (18, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v19: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 19",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 19 && has_v19.is_none() {
+        // Evidence and waivers (SC-10). An evidence row is one observed
+        // result (validation command, manual note, review, CI) bound to a
+        // fingerprint: the repository's tree id at the time plus the
+        // spec.md hash. Coverage is derived from these rows, never stored.
+        // A waiver (or not-applicable mark) binds to one spec.md hash.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS evidence (
+                id TEXT PRIMARY KEY,
+                spec_id TEXT NOT NULL REFERENCES specifications(id) ON DELETE CASCADE,
+                task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+                criterion_key TEXT,
+                requirement_key TEXT,
+                repo_id TEXT NOT NULL,
+                run_id TEXT REFERENCES task_runs(id) ON DELETE SET NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('validation_command', 'manual', 'review', 'ci')),
+                command_id TEXT,
+                result TEXT NOT NULL CHECK (result IN ('pass', 'fail', 'error')),
+                tree_id TEXT,
+                spec_revision_hash TEXT NOT NULL,
+                observed_ms INTEGER NOT NULL,
+                output_ref TEXT,
+                note TEXT,
+                recorded_by TEXT NOT NULL,
+                location TEXT,
+                unverified_reason TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_evidence_spec ON evidence(spec_id, observed_ms DESC);
+            CREATE TABLE IF NOT EXISTS evidence_waivers (
+                id TEXT PRIMARY KEY,
+                spec_id TEXT NOT NULL REFERENCES specifications(id) ON DELETE CASCADE,
+                requirement_key TEXT,
+                criterion_key TEXT,
+                kind TEXT NOT NULL DEFAULT 'waived' CHECK (kind IN ('waived', 'not_applicable')),
+                reason TEXT NOT NULL,
+                spec_revision_hash TEXT NOT NULL,
+                created_ms INTEGER NOT NULL,
+                CHECK ((requirement_key IS NULL) != (criterion_key IS NULL))
+            );
+            CREATE INDEX IF NOT EXISTS idx_evidence_waivers_spec ON evidence_waivers(spec_id);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (19, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

@@ -60,4 +60,30 @@ test.describe('persistent tasks (SC-02)', () => {
 
     tracker.assertClean();
   });
+
+  test('builds a stage context package from the task detail (SC-09)', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    await page.getByTestId('agents-tab-tasks').click();
+    const view = page.getByTestId('tasks-view');
+    await view.getByTestId('task-new').click();
+    await view.getByLabel('Task title').fill('Login page');
+    await view.getByTestId('task-create').click();
+    await view.getByTestId('task-row').click();
+
+    const ctx = view.getByTestId('task-context');
+    await expect(ctx).toContainText('Link a spec to choose the requirements');
+    await ctx.getByTestId('task-context-stage').selectOption('review');
+    await ctx.getByTestId('task-context-build').click();
+    await expect(ctx.getByTestId('context-package-task')).toContainText('Review');
+    await expect(ctx.getByTestId('context-package-evidence')).toContainText('mandatory');
+    await expect(ctx.getByTestId('context-package-evidence')).toContainText('acceptance');
+    await expect(ctx.getByTestId('context-package-count')).toHaveText('3');
+    // No run with a live session: nothing can be attached or sent.
+    await expect(ctx.getByTestId('task-context-attach')).toBeDisabled();
+    await expect(ctx.getByTestId('task-context-no-session')).toBeVisible();
+    tracker.assertClean();
+  });
 });

@@ -81,6 +81,7 @@ fn req(ws: &str, repos: &[&str], query: &str, strategy: ContextStrategy) -> Cont
 
 fn root(repo: &str, path: &Path) -> RetrievalRoot {
     RetrievalRoot {
+        diff_root: None,
         repo_id: repo.into(),
         canonical_root: path.to_path_buf(),
         diagnostics: None,

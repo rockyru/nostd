@@ -670,6 +670,7 @@ fn evaluation_fixture_recall_and_mrr() {
     // SC-08: the same queries through `context_retrieve` (balanced), ranked
     // by evidence order (required instructions left out).
     let roots = [super::retrieve::RetrievalRoot {
+        diff_root: None,
         repo_id: "repo".into(),
         canonical_root: root.clone(),
         diagnostics: None,
