@@ -3091,7 +3091,7 @@ pub async fn agent_review_commit(
                 "This approval belongs to a task, but the review has no task link".into(),
             )),
         };
-        st.storage.commit_approved_review_checked(
+        let res = st.storage.commit_approved_review_checked(
             &dir,
             &ApprovalClaim {
                 run_id: &review_run_id,
@@ -3101,7 +3101,17 @@ pub async fn agent_review_commit(
             },
             &message,
             &current,
-        )
+        )?;
+        // SC-16: the commit of a task-linked review is linked to the task.
+        // The commit already happened; a failure here is only logged.
+        if let Err(e) = st.storage.record_review_task_link(
+            &review_run_id,
+            crate::storage::TaskLinkKind::Commit,
+            &res.sha,
+        ) {
+            eprintln!("nostd: task commit link not recorded: {}", e.code());
+        }
+        Ok(res)
     })
     .await
     .map_err(|e| AppError::AgentError(format!("Commit task failed: {e}")))?
@@ -3110,7 +3120,9 @@ pub async fn agent_review_commit(
 /// Pushes an approved, committed review and opens a pull request. Only from
 /// the user's "Push & open PR" click; never forced, never automatic.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn agent_review_publish(
+    app: AppHandle,
     state: State<'_, AppState>,
     source_session_id: Option<String>,
     approved_sha: String,
@@ -3118,6 +3130,7 @@ pub async fn agent_review_publish(
     title: String,
     body: String,
     draft: bool,
+    review_run_id: Option<String>,
 ) -> Result<git::ReviewPublishResult, AppError> {
     let roots = agent_repo_roots(&state)?;
     let dir = match source_session_id.as_deref() {
@@ -3128,10 +3141,106 @@ pub async fn agent_review_publish(
         if agent_root_for(&roots, &dir)?.is_none() {
             return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
         }
-        git::publish_approved_commit(&dir, &approved_sha, &base, &title, &body, draft)
+        let res = git::publish_approved_commit(&dir, &approved_sha, &base, &title, &body, draft)?;
+        // SC-16: link the opened PR to the task of a task-linked review,
+        // from the URL `gh` returned (never from the renderer).
+        if let Some(run_id) = review_run_id.as_deref() {
+            record_publish_link(
+                &app.state::<AppState>().storage,
+                run_id,
+                &approved_sha,
+                &res.url,
+            );
+        }
+        Ok(res)
     })
     .await
     .map_err(|e| AppError::AgentError(format!("Publish task failed: {e}")))?
+}
+
+/// Records the PR (and, again, the approved commit) of a published review
+/// against its task. Publishing already happened: failures are logged.
+fn record_publish_link(storage: &StorageService, review_run_id: &str, sha: &str, url: &str) {
+    use crate::storage::TaskLinkKind;
+    if url.is_empty() {
+        return;
+    }
+    for (kind, value) in [
+        (TaskLinkKind::PullRequest, url),
+        (TaskLinkKind::Commit, sha),
+    ] {
+        if let Err(e) = storage.record_review_task_link(review_run_id, kind, value) {
+            eprintln!(
+                "nostd: task {} link not recorded: {}",
+                kind.as_str(),
+                e.code()
+            );
+        }
+    }
+}
+
+/// Task links (SC-16) of pull requests shown in Ops, by URL.
+#[tauri::command]
+pub async fn task_links_for_pulls(
+    app: AppHandle,
+    workspace_id: String,
+    urls: Vec<String>,
+) -> Result<Vec<crate::storage::TaskLink>, AppError> {
+    on_blocking_thread(app, move |state| {
+        validate_id_arg("workspace", &workspace_id)?;
+        state.storage.task_links_for_urls(&workspace_id, &urls)
+    })
+    .await
+}
+
+/// Every link of one task (SC-16).
+#[tauri::command]
+pub async fn task_links_list(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+) -> Result<Vec<crate::storage::TaskLink>, AppError> {
+    on_blocking_thread(app, move |state| {
+        validate_id_arg("workspace", &workspace_id)?;
+        validate_id_arg("task", &task_id)?;
+        state.storage.task_links(&workspace_id, &task_id)
+    })
+    .await
+}
+
+/// "Record CI result" (SC-16): reads the Actions runs of the linked PR's
+/// approved commit through the read-only `gh` transport and stores one
+/// `ci` evidence row. Only from the user's click.
+#[tauri::command]
+pub async fn task_link_record_ci(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+    pull_url: String,
+) -> Result<crate::specs::ci_evidence::CiRecordResult, AppError> {
+    validate_id_arg("workspace", &workspace_id)?;
+    validate_id_arg("task", &task_id)?;
+    crate::storage::validate_github_url(&pull_url)?;
+    let tracker = Arc::clone(&state.github_tracker);
+    run_github_blocking(move || {
+        let client = GitHubClient::new(GhCliReadOnlyTransport::new(tracker));
+        crate::specs::ci_evidence::record_ci_result(
+            &app.state::<AppState>().storage,
+            &client,
+            &workspace_id,
+            &task_id,
+            &pull_url,
+        )
+    })
+    .await
+}
+
+fn validate_id_arg(kind: &str, id: &str) -> Result<(), AppError> {
+    if id.is_empty() || id.len() > 128 || id.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(AppError::InvalidInput(format!("Invalid {kind} id")));
+    }
+    Ok(())
 }
 
 /// Saves (inserts or updates) one review run document (SC-03).

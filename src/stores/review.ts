@@ -896,6 +896,7 @@ export const useReviewStore = defineStore('review', () => {
         sourceSessionId: agents.sessions.some((s) => s.id === run.sourceSessionId) ? run.sourceSessionId : null,
         approvedSha: run.approval.sha,
         ...opts,
+        reviewRunId: run.reviewSessionId,
       });
       patch(reviewSessionId, { approval: { ...run.approval, pullUrl: res.url || `opened from ${res.branch}` } });
       return true;

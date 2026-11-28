@@ -1282,8 +1282,35 @@ export async function agentReviewPublish(params: {
   title: string;
   body: string;
   draft: boolean;
+  /** SC-16: the review whose task (if any) the opened PR is linked to. */
+  reviewRunId?: string | null;
 }): Promise<import('./types').ReviewPublishResult> {
   return invoke('agent_review_publish', params);
+}
+
+/** SC-16: task links of the given pull request URLs in a workspace. */
+export async function taskLinksForPulls(
+  workspaceId: string,
+  urls: string[],
+): Promise<import('./types').TaskLink[]> {
+  return invoke('task_links_for_pulls', { workspaceId, urls });
+}
+
+/** SC-16: every link of one task. */
+export async function taskLinksList(
+  workspaceId: string,
+  taskId: string,
+): Promise<import('./types').TaskLink[]> {
+  return invoke('task_links_list', { workspaceId, taskId });
+}
+
+/** SC-16: records the CI result of a linked PR as `ci` evidence; user click only. */
+export async function taskLinkRecordCi(
+  workspaceId: string,
+  taskId: string,
+  pullUrl: string,
+): Promise<import('./types').CiRecordResult> {
+  return invoke('task_link_record_ci', { workspaceId, taskId, pullUrl });
 }
 
 /**

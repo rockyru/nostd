@@ -391,4 +391,14 @@ async function attach(): Promise<void> {
   color: var(--danger);
 }
 
+
+/* SC-16: visible keyboard focus on every control. */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
 </style>

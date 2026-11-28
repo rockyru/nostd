@@ -672,4 +672,10 @@ async function saveWaiver(): Promise<void> {
   font-weight: 600;
   margin-top: 4px;
 }
+
+.ev-btn:focus-visible,
+.ev-input:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
 </style>

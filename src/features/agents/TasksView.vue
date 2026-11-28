@@ -768,9 +768,7 @@ function when(ms: number): string {
 .td-item-title {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .task-row-repos,
 .td-meta {
@@ -853,5 +851,15 @@ function when(ms: number): string {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+/* SC-16: visible keyboard focus on every control. */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
 }
 </style>

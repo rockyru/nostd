@@ -2216,6 +2216,32 @@ export async function installTauriMock(
           }
           case 'context_memory_export':
             return JSON.stringify({ format: 'nostd-memory', version: 1, memories: mockMemory });
+          // SC-16: PR #42 came out of an approved review of TASK-0001.
+          case 'task_links_for_pulls': {
+            const urls = (args?.urls as string[] | undefined) ?? [];
+            const url = 'https://github.com/rockyru/nostd/pull/42';
+            return urls.includes(url)
+              ? [
+                  {
+                    id: 'link-1',
+                    taskId: 'task-e2e-1',
+                    taskKey: 'TASK-0001',
+                    taskTitle: 'Linked task',
+                    specId: null,
+                    specKey: 'SPEC-002',
+                    kind: 'pull_request',
+                    url,
+                    repoId: 'repo-1',
+                    reviewRunId: 'rev-1',
+                    createdMs: Date.now(),
+                  },
+                ]
+              : [];
+          }
+          case 'task_links_list':
+            return [];
+          case 'task_link_record_ci':
+            return { result: 'pass', commitSha: 'abc1234', runCount: 1, evidence: [] };
           default:
             if (cmd.startsWith('plugin:')) return null;
             throw new Error(`Unhandled mocked Tauri IPC command: ${cmd}`);

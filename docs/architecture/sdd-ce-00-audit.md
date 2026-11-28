@@ -122,8 +122,8 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Item | State | Slice |
 |---|---|---|
 | CE-07 engineering memory and checkpoints | Exists (SC-14) | SC-14 |
-| CE-09 CLI / MCP | Missing | SC-15 |
-| SDD-016 PR / CI links to specs and tasks | Partial (Ops data exists, no links) | SC-16 |
+| CE-09 CLI / MCP | Exists (SC-15: read-only `nostd-context` CLI + stdio MCP; `get_symbol` not built) | SC-15 |
+| SDD-016 PR / CI links to specs and tasks | Exists (SC-16: `task_links`, Ops chips, user-clicked CI evidence) | SC-16 |
 | SDD-12 slice / CE-10 benchmarks and hardening | Missing | SC-17 |
 | CE-11 semantic retrieval | Missing (opt-in only) | SC-18 |
 | CE-12 standalone release / SDD-017 custom workflows | Missing | after SC-18, on demand |

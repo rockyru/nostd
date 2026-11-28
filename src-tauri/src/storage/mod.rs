@@ -43,6 +43,8 @@ pub use plans::{
     SpecGateFacts, Stage, StageRun, StageState, TaskGates, WorkflowMode,
 };
 mod evidence;
+mod links;
+pub use links::{pull_slug, validate_github_url, TaskLink, TaskLinkKind};
 mod templates;
 mod traceability;
 pub use evidence::{
@@ -1893,7 +1895,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 21;
+const LATEST_SCHEMA_VERSION: u32 = 22;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2902,6 +2904,41 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (21, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v22: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 22",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 22 && has_v22.is_none() {
+        // Ops links (SC-16): a pull request opened, a commit made or a CI
+        // run recorded from an approved review of a task run. `url` holds
+        // the commit sha for `commit` rows.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_links (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK (kind IN ('pull_request', 'ci_run', 'commit')),
+                url TEXT NOT NULL,
+                repo_id TEXT NOT NULL,
+                review_run_id TEXT,
+                created_ms INTEGER NOT NULL,
+                UNIQUE (task_id, kind, url)
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_links_url ON task_links(url);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (22, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;
