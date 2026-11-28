@@ -428,15 +428,20 @@ impl Env {
                 ),
             ));
         }
-        let db = ContextDb::open_read_only(&ctx_path)
-            .map_err(|e| CliError::new(exit::INDEX_UNAVAILABLE, e.to_string()))?;
+        let unavailable = |e: AppError| {
+            CliError::new(
+                exit::INDEX_UNAVAILABLE,
+                format!("index unavailable; open the app once ({e})"),
+            )
+        };
+        let db = ContextDb::open_read_only(&ctx_path).map_err(unavailable)?;
         if !app_path.is_file() {
             return Err(CliError::new(
                 exit::OTHER,
                 format!("No nostd.db at {}", app_path.display()),
             ));
         }
-        let storage = StorageService::open_read_only(&app_path)?;
+        let storage = StorageService::open_read_only(&app_path).map_err(unavailable)?;
         Ok(Self {
             db,
             storage,
@@ -988,15 +993,10 @@ pub fn execute(cli: &Cli, out: &mut dyn Write) -> Result<(), CliError> {
         Command::Serve { workspace, repos } => {
             // Session roots are fixed now and must resolve.
             resolve(&env, workspace, repos)?;
-            let server = McpServer {
-                env: &env,
-                workspace: workspace.clone(),
-                repos: repos.clone(),
-                cancel: AtomicBool::new(false),
-            };
+            let server = McpServer::new(&env, workspace.clone(), repos.clone());
             let stdin = std::io::stdin();
             server
-                .serve(stdin.lock(), out)
+                .serve(std::io::BufReader::new(stdin), out)
                 .map_err(|e| CliError::new(exit::OTHER, e.to_string()))
         }
     }
@@ -1042,7 +1042,26 @@ pub struct McpServer<'a> {
     pub env: &'a Env,
     pub workspace: String,
     pub repos: Vec<String>,
-    pub cancel: AtomicBool,
+    calls: std::sync::Mutex<Calls>,
+}
+
+/// Cancellation state: the running request's flag, and ids cancelled
+/// before their request started (bounded).
+#[derive(Default)]
+struct Calls {
+    current: Option<(String, std::sync::Arc<AtomicBool>)>,
+    early: std::collections::VecDeque<String>,
+}
+
+const MAX_EARLY_CANCELS: usize = 64;
+
+fn id_key(id: &Value) -> String {
+    id.to_string()
+}
+
+enum Incoming {
+    Line(String),
+    TooLarge,
 }
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
@@ -1125,38 +1144,120 @@ fn tool_err(e: &CliError) -> Value {
     })
 }
 
-impl McpServer<'_> {
-    /// Serves newline-delimited JSON-RPC until EOF.
-    pub fn serve<R: BufRead>(&self, mut input: R, out: &mut dyn Write) -> std::io::Result<()> {
-        loop {
-            let mut line = Vec::new();
-            let n = (&mut input)
-                .take(MAX_MCP_LINE_BYTES as u64 + 1)
-                .read_until(b'\n', &mut line)?;
-            if n == 0 {
-                return Ok(());
-            }
-            let reply = if line.len() > MAX_MCP_LINE_BYTES && !line.ends_with(b"\n") {
-                // Drop the rest of the oversized line.
-                let mut rest = Vec::new();
-                input.read_until(b'\n', &mut rest)?;
-                Some(rpc_error(
-                    Value::Null,
-                    rpc::INVALID_REQUEST,
-                    "Message too large",
-                ))
-            } else {
-                let text = String::from_utf8_lossy(&line);
-                if text.trim().is_empty() {
-                    continue;
+impl<'a> McpServer<'a> {
+    pub fn new(env: &'a Env, workspace: String, repos: Vec<String>) -> Self {
+        Self {
+            env,
+            workspace,
+            repos,
+            calls: Default::default(),
+        }
+    }
+
+    fn lock_calls(&self) -> std::sync::MutexGuard<'_, Calls> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// `notifications/cancelled`: cancels the running request with that id,
+    /// or remembers the id if its request has not started yet.
+    pub fn note_cancel(&self, params: &Value) {
+        let Some(id) = params.get("requestId") else {
+            return;
+        };
+        let key = id_key(id);
+        let mut c = self.lock_calls();
+        match &c.current {
+            Some((cur, flag)) if *cur == key => flag.store(true, Ordering::SeqCst),
+            _ => {
+                if c.early.len() >= MAX_EARLY_CANCELS {
+                    c.early.pop_front();
                 }
-                self.handle_line(text.trim())
-            };
-            if let Some(r) = reply {
-                writeln!(out, "{}", serde_json::to_string(&r).unwrap_or_default())?;
-                out.flush()?;
+                c.early.push_back(key);
             }
         }
+    }
+
+    /// A fresh flag for request `id` (already set if it was cancelled early).
+    fn begin_call(&self, id: &Value) -> std::sync::Arc<AtomicBool> {
+        let key = id_key(id);
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let mut c = self.lock_calls();
+        if let Some(pos) = c.early.iter().position(|k| *k == key) {
+            c.early.remove(pos);
+            flag.store(true, Ordering::SeqCst);
+        }
+        c.current = Some((key, std::sync::Arc::clone(&flag)));
+        flag
+    }
+
+    fn end_call(&self) {
+        self.lock_calls().current = None;
+    }
+
+    /// Serves newline-delimited JSON-RPC until EOF. Stdin is read on its
+    /// own thread, so `notifications/cancelled` takes effect while a tool
+    /// call runs; other messages are handled in order.
+    pub fn serve<R: BufRead + Send>(
+        &self,
+        mut input: R,
+        out: &mut dyn Write,
+    ) -> std::io::Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel::<Incoming>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || loop {
+                let mut line = Vec::new();
+                let Ok(n) = (&mut input)
+                    .take(MAX_MCP_LINE_BYTES as u64 + 1)
+                    .read_until(b'\n', &mut line)
+                else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let msg = if line.len() > MAX_MCP_LINE_BYTES && !line.ends_with(b"\n") {
+                    // Drop the rest of the oversized line.
+                    let mut rest = Vec::new();
+                    if input.read_until(b'\n', &mut rest).is_err() {
+                        return;
+                    }
+                    Incoming::TooLarge
+                } else {
+                    let text = String::from_utf8_lossy(&line).trim().to_string();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                        if v.get("id").is_none()
+                            && v.get("method").and_then(Value::as_str)
+                                == Some("notifications/cancelled")
+                        {
+                            self.note_cancel(v.get("params").unwrap_or(&Value::Null));
+                            continue;
+                        }
+                    }
+                    Incoming::Line(text)
+                };
+                if tx.send(msg).is_err() {
+                    return;
+                }
+            });
+            for msg in rx {
+                let reply = match msg {
+                    Incoming::TooLarge => Some(rpc_error(
+                        Value::Null,
+                        rpc::INVALID_REQUEST,
+                        "Message too large",
+                    )),
+                    Incoming::Line(text) => self.handle_line(&text),
+                };
+                if let Some(r) = reply {
+                    writeln!(out, "{}", serde_json::to_string(&r).unwrap_or_default())?;
+                    out.flush()?;
+                }
+            }
+            Ok(())
+        })
     }
 
     /// One message in, at most one response out (none for notifications).
@@ -1182,7 +1283,7 @@ impl McpServer<'_> {
         let Some(id) = id else {
             // Notifications (initialized, cancelled, ...) need no answer.
             if method == "notifications/cancelled" {
-                self.cancel.store(true, Ordering::SeqCst);
+                self.note_cancel(obj.get("params").unwrap_or(&Value::Null));
             }
             return None;
         };
@@ -1221,7 +1322,7 @@ impl McpServer<'_> {
         }
         let str_arg = |k: &str| args.get(k).and_then(Value::as_str);
         let int_arg = |k: &str| args.get(k).and_then(Value::as_i64);
-        self.cancel.store(false, Ordering::SeqCst);
+        let cancel = self.begin_call(&id);
         let res: Result<Value, CliError> = match name {
             "search_context" => (|| {
                 let query = str_arg("query").ok_or_else(|| CliError::usage("query is required"))?;
@@ -1301,15 +1402,19 @@ impl McpServer<'_> {
                     task,
                     stage,
                     budget,
-                    &self.cancel,
+                    &cancel,
                 )?;
                 Ok(tool_ok(
                     ctx_package::render(&p, &names),
                     package_summary(&p),
                 ))
             })(),
-            _ => return rpc_error(id, rpc::INVALID_PARAMS, &format!("Unknown tool '{name}'")),
+            _ => {
+                self.end_call();
+                return rpc_error(id, rpc::INVALID_PARAMS, &format!("Unknown tool '{name}'"));
+            }
         };
+        self.end_call();
         rpc_result(id, res.unwrap_or_else(|e| tool_err(&e)))
     }
 }

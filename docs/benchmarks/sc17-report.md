@@ -81,9 +81,9 @@ in the CSV.
 The evaluation split as a whole (36 queries) has recall@5 1.000 and MRR
 0.833. The tuning split has recall@5 0.933 and MRR 0.867.
 
-| Other | Median | p95 | Runs |
+| Other | Median | p95 (or max) | Runs |
 |---|---|---|---|
-| Index cancellation, `cancel()` to idle (medium) | 1.8 ms | 10.8 ms | 5 |
+| Index cancellation, `cancel()` to idle (medium) | 1.8 ms | 10.8 ms (max of 5) | 5 |
 | Spec list, first page of 100 at 1,000 specs | 29.4 ms | 30.8 ms | 30 |
 | Creating 1,000 specs (setup, one run) | 23.3 s | — | 1 |
 
@@ -92,7 +92,7 @@ The evaluation split as a whole (36 queries) has recall@5 1.000 and MRR
 | Target (source) | Measured | Verdict |
 |---|---|---|
 | Warm retrieval p95 < 500 ms on a medium fixture (CE §14) | 27.1 ms (medium, 2,981 files) | met |
-| Cancellation acknowledgement < 250 ms (CE §14) | p95 10.8 ms | met |
+| Cancellation acknowledgement < 250 ms (CE §14) | max of 5 runs 10.8 ms | met |
 | Index worker concurrency configurable, default 2 (CE §14) | default 2 used. Not configurable from the UI. | default met; configurability not measured |
 | Storage bounded, 512 MiB per root (CE §14) | 15.3 MiB at 2,981 files | within the cap. The cap itself was not exercised. |
 | Spec list 150 ms p95 at 1,000 specs (SDD §17) | 30.8 ms | met |

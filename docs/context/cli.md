@@ -18,8 +18,13 @@ The desktop app bundle does not ship this binary yet; build it from source.
 ## Read-only by design
 
 - `context.db` and `nostd.db` are opened with `SQLITE_OPEN_READ_ONLY` and
-  `PRAGMA query_only`. No migration runs; the schema must match the build,
-  otherwise the CLI stops (open the app once to upgrade).
+  `PRAGMA query_only`. No migration runs. **Schema lockstep:** the CLI
+  accepts only the exact schema versions of the app build it was built
+  with (`context.db` `SCHEMA_VERSION`, `nostd.db` `LATEST_SCHEMA_VERSION`).
+  An older database (app not opened since an upgrade) or a newer one (CLI
+  older than the app) is refused; rebuild the CLI from the same commit as
+  the app, or open the app once to migrate. A database that cannot be
+  opened read-only exits 4: "index unavailable; open the app once".
 - **Indexing stays in the app.** The CLI never creates, updates or clears
   the index and never persists packages (`retrieve` builds a package in
   memory only). Enable, index and delete in Settings → Context index.
@@ -66,9 +71,12 @@ nostd-context serve --mcp --workspace <id> --repo <id>...
   Ctrl-C to cancel it (exit 6). The output is the same Markdown block the
   app attaches, with an untrusted-data header. `manual` is not offered
   because it needs explicit paths.
-- `inspect` re-validates a package the app stored. A package of another
-  workspace, or of a workspace that no longer exists, is reported as not
-  found (exit 3).
+- `inspect` re-validates a package the app stored. Without `--workspace`
+  it has no workspace check: any package id in this local `context.db` can
+  be inspected, because the CLI is a local tool for the index owner (the
+  MCP server does not expose `inspect`). With `--workspace`, a package of
+  another workspace, or of a workspace that no longer exists, is reported
+  as not found (exit 3).
 - `--allow-stale` accepts an index the app marked `stale`, `canceled` or
   `indexing`. Without it these exit 4.
 - Text output is capped at 48,000 characters and ends with a

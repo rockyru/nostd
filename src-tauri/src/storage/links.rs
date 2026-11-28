@@ -120,19 +120,44 @@ fn row_to_link(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskLink> {
 
 impl StorageService {
     /// Records `kind`/`url` against the task of the review run's task run.
-    /// `None` when the review is not linked to a task run (nothing to do).
-    /// Idempotent per (task, kind, url).
+    /// The review must be approved, with its approval consumed by the
+    /// commit `approved_sha` (as `commit_approved_review` records it);
+    /// otherwise the call is refused. `None` when the review is not linked
+    /// to a task run (nothing to do). Idempotent per (task, kind, url).
     pub fn record_review_task_link(
         &self,
         review_run_id: &str,
+        approved_sha: &str,
         kind: TaskLinkKind,
         url: &str,
     ) -> Result<Option<TaskLink>, AppError> {
+        validate_sha(approved_sha)?;
         match kind {
+            TaskLinkKind::Commit if !url.eq_ignore_ascii_case(approved_sha) => {
+                return Err(AppError::InvalidInput(
+                    "Commit link must be the approved commit".into(),
+                ))
+            }
             TaskLinkKind::Commit => validate_sha(url)?,
             _ => validate_github_url(url)?,
         }
         let conn = self.lock_conn()?;
+        let approved: Option<String> = conn
+            .query_row(
+                "SELECT a.id FROM review_approvals a JOIN review_runs v ON v.id = a.run_id
+                 WHERE a.run_id = ?1 AND a.decision = 'approved' AND v.state = 'done'
+                   AND a.consumed_ms IS NOT NULL AND lower(a.target_ref) = lower(?2)
+                 LIMIT 1",
+                params![review_run_id, approved_sha],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?;
+        if approved.is_none() {
+            return Err(AppError::Conflict(
+                "No consumed approval of this review for that commit".into(),
+            ));
+        }
         let found: Option<(String, String)> = conn
             .query_row(
                 "SELECT r.task_id, r.repo_id FROM review_runs v
@@ -269,7 +294,9 @@ mod tests {
                      VALUES ('r1', 't1', 'repo', 'completed', 1);
                  INSERT INTO review_runs (id, source_session_id, chain_id, round, scope,
                      provider, state, created_ms, updated_ms, task_run_id, run_json)
-                     VALUES ('v1', 's', 'c', 1, 'workingTree', 'codex', 'done', 1, 1, 'r1', '{}');",
+                     VALUES ('v1', 's', 'c', 1, 'workingTree', 'codex', 'done', 1, 1, 'r1', '{}');
+                 INSERT INTO review_approvals (id, run_id, tree_id, decision, decided_ms, consumed_ms, target_ref)
+                     VALUES ('a1', 'v1', 't', 'approved', 1, 2, 'abc1234');",
             )
             .unwrap();
         }
@@ -278,6 +305,7 @@ mod tests {
         let l = svc
             .record_review_task_link(
                 "v1",
+                "abc1234",
                 TaskLinkKind::PullRequest,
                 "https://github.com/o/r/pull/1",
             )

@@ -23,7 +23,11 @@ not edit any provider configuration.
   response. Every other method returns `-32601`. Parse errors are `-32700`,
   invalid messages and JSON-RPC batches `-32600`, unknown tools and bad
   arguments `-32602`. Lines over 1 MiB are rejected.
-- Requests are handled one at a time.
+- Requests are handled one at a time. Stdin is read on its own thread, so
+  `notifications/cancelled` with the running request's `requestId` stops
+  it (`get_task_context` checks the flag during retrieval; it returns
+  `isError` with code 6). A cancel for a request not yet started is
+  remembered (last 64 ids); it never affects other requests.
 - Capabilities: `tools` only (`listChanged: false`). No resources,
   prompts, sampling or roots.
 

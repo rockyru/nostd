@@ -851,24 +851,7 @@ impl<T: GitHubTransport> GitHubClient<T> {
                 status: Some(resp.status),
                 message: format!("Failed to parse GitHub workflow runs payload: {e}"),
             })?;
-        let runs = raw
-            .workflow_runs
-            .into_iter()
-            .map(|r| GitHubWorkflowRun {
-                id: r.id,
-                name: r.name.unwrap_or_else(|| "Workflow".to_string()),
-                display_title: r.display_title,
-                status: r.status.unwrap_or_else(|| "unknown".to_string()),
-                conclusion: r.conclusion,
-                event: r.event,
-                head_branch: r.head_branch,
-                head_sha: r.head_sha,
-                run_number: r.run_number,
-                html_url: r.html_url,
-                created_at: r.created_at,
-                updated_at: r.updated_at,
-            })
-            .collect();
+        let runs = raw.workflow_runs.into_iter().map(run_from_raw).collect();
         let next_page = resp.next_link.as_deref().and_then(extract_page_param);
         Ok(GitHubApiResult {
             data: Some(runs),
@@ -877,6 +860,38 @@ impl<T: GitHubTransport> GitHubClient<T> {
             rate_limit: resp.rate_limit,
             not_modified: false,
         })
+    }
+
+    /// Workflow runs of one commit (`head_sha` filter), following at most
+    /// `max_pages` pages of 100 (SC-16 CI evidence).
+    pub fn list_workflow_runs_for_sha(
+        &self,
+        slug: &str,
+        sha: &str,
+        max_pages: u32,
+    ) -> Result<Vec<GitHubWorkflowRun>, AppError> {
+        validate_repo_slug(slug)?;
+        if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(AppError::InvalidInput("Invalid commit sha".into()));
+        }
+        let mut out = Vec::new();
+        let mut page = 1u32;
+        loop {
+            let endpoint =
+                format!("/repos/{slug}/actions/runs?head_sha={sha}&per_page=100&page={page}");
+            let raw = self.transport.get_with_headers(&endpoint, None, None)?;
+            let resp = parse_http_response(&raw)?;
+            let parsed: RawWorkflowRunsJson =
+                serde_json::from_str(&resp.body).map_err(|e| AppError::GitHubError {
+                    status: Some(resp.status),
+                    message: format!("Failed to parse GitHub workflow runs payload: {e}"),
+                })?;
+            out.extend(parsed.workflow_runs.into_iter().map(run_from_raw));
+            match resp.next_link.as_deref().and_then(extract_page_param) {
+                Some(next) if next > page && page < max_pages => page = next,
+                _ => return Ok(out),
+            }
+        }
     }
 
     pub fn list_run_jobs(
@@ -1431,6 +1446,23 @@ struct RawPullFileJson {
     additions: u64,
     #[serde(default)]
     deletions: u64,
+}
+
+fn run_from_raw(r: RawWorkflowRunItemJson) -> GitHubWorkflowRun {
+    GitHubWorkflowRun {
+        id: r.id,
+        name: r.name.unwrap_or_else(|| "Workflow".to_string()),
+        display_title: r.display_title,
+        status: r.status.unwrap_or_else(|| "unknown".to_string()),
+        conclusion: r.conclusion,
+        event: r.event,
+        head_branch: r.head_branch,
+        head_sha: r.head_sha,
+        run_number: r.run_number,
+        html_url: r.html_url,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+    }
 }
 
 #[derive(Deserialize)]

@@ -3106,6 +3106,7 @@ pub async fn agent_review_commit(
         // The commit already happened; a failure here is only logged.
         if let Err(e) = st.storage.record_review_task_link(
             &review_run_id,
+            &res.sha,
             crate::storage::TaskLinkKind::Commit,
             &res.sha,
         ) {
@@ -3169,7 +3170,8 @@ fn record_publish_link(storage: &StorageService, review_run_id: &str, sha: &str,
         (TaskLinkKind::PullRequest, url),
         (TaskLinkKind::Commit, sha),
     ] {
-        if let Err(e) = storage.record_review_task_link(review_run_id, kind, value) {
+        // Refused unless the review's consumed approval committed `sha`.
+        if let Err(e) = storage.record_review_task_link(review_run_id, sha, kind, value) {
             eprintln!(
                 "nostd: task {} link not recorded: {}",
                 kind.as_str(),

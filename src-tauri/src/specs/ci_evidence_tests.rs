@@ -34,9 +34,17 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+thread_local! {
+    static ENDPOINTS: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+}
+
+fn endpoints() -> Vec<String> {
+    ENDPOINTS.with(|e| e.lock().unwrap().clone())
+}
+
 struct FakeGh {
     body: String,
-    endpoints: Mutex<Vec<String>>,
+    endpoints: std::sync::Arc<Mutex<Vec<String>>>,
 }
 
 impl GitHubTransport for FakeGh {
@@ -72,7 +80,7 @@ fn gh(runs: &[(&str, &str, Option<&str>)]) -> GitHubClient<FakeGh> {
         .collect();
     GitHubClient::new(FakeGh {
         body: format!(r#"{{"workflow_runs":[{}]}}"#, items.join(",")),
-        endpoints: Mutex::new(Vec::new()),
+        endpoints: ENDPOINTS.with(|e| e.clone()),
     })
 }
 
@@ -138,7 +146,7 @@ fn fx(link_spec: bool) -> Fx {
              VALUES ('rev-free', 's', 'c2', 1, 'workingTree', 'claude', 'done', 1, 1, '{{}}');",
         task.summary.id
     ));
-    Fx {
+    let fx = Fx {
         svc,
         _tmp: tmp,
         ws,
@@ -146,18 +154,29 @@ fn fx(link_spec: bool) -> Fx {
         task: task.summary,
         sha,
         _root: root,
-    }
+    };
+    approve(&fx, "rev-1", &fx.sha);
+    approve(&fx, "rev-free", &fx.sha);
+    fx
 }
 
 fn publish(f: &Fx) {
     f.svc
-        .record_review_task_link("rev-1", TaskLinkKind::Commit, &f.sha)
+        .record_review_task_link("rev-1", &f.sha, TaskLinkKind::Commit, &f.sha)
         .unwrap()
         .unwrap();
     f.svc
-        .record_review_task_link("rev-1", TaskLinkKind::PullRequest, PR)
+        .record_review_task_link("rev-1", &f.sha, TaskLinkKind::PullRequest, PR)
         .unwrap()
         .unwrap();
+}
+
+/// The review's approval, consumed by the commit `sha`.
+fn approve(f: &Fx, run: &str, sha: &str) {
+    f.svc.exec_batch_for_tests(&format!(
+        "INSERT INTO review_approvals (id, run_id, tree_id, decision, decided_ms, consumed_ms, target_ref)
+             VALUES ('ap-{run}-{sha}', '{run}', 't', 'approved', 1, 2, '{sha}');"
+    ));
 }
 
 #[test]
@@ -183,17 +202,81 @@ fn publish_records_links_once_and_the_chip_lookup_is_workspace_scoped() {
     // A review without a task run records nothing; bad values are refused.
     assert!(f
         .svc
-        .record_review_task_link("rev-free", TaskLinkKind::PullRequest, PR)
+        .record_review_task_link("rev-free", &f.sha, TaskLinkKind::PullRequest, PR)
         .unwrap()
         .is_none());
     assert!(f
         .svc
-        .record_review_task_link("rev-1", TaskLinkKind::PullRequest, "javascript:alert(1)")
+        .record_review_task_link(
+            "rev-1",
+            &f.sha,
+            TaskLinkKind::PullRequest,
+            "javascript:alert(1)"
+        )
         .is_err());
     assert!(f
         .svc
-        .record_review_task_link("rev-1", TaskLinkKind::Commit, "not-a-sha")
+        .record_review_task_link("rev-1", "not-a-sha", TaskLinkKind::Commit, "not-a-sha")
         .is_err());
+}
+
+#[test]
+fn links_need_a_consumed_approval_of_that_commit() {
+    let f = fx(true);
+    let other = "1234567890abcdef1234567890abcdef12345678";
+    // Approved for another commit, or a commit link that is not the sha.
+    assert!(f
+        .svc
+        .record_review_task_link("rev-1", other, TaskLinkKind::PullRequest, PR)
+        .is_err());
+    assert!(f
+        .svc
+        .record_review_task_link("rev-1", &f.sha, TaskLinkKind::Commit, other)
+        .is_err());
+    // Unconsumed or rejected approvals do not count.
+    f.svc.exec_batch_for_tests(&format!(
+        "INSERT INTO task_runs (id, task_id, repo_id, state, started_ms)
+             VALUES ('run-2', '{}', '{}', 'completed', 1);
+         INSERT INTO review_runs (id, source_session_id, chain_id, round, scope, provider,
+             state, created_ms, updated_ms, task_run_id, run_json)
+             VALUES ('rev-2', 's', 'c3', 1, 'workingTree', 'claude', 'done', 1, 1, 'run-2', '{{}}');
+         INSERT INTO review_approvals (id, run_id, tree_id, decision, decided_ms, consumed_ms, target_ref)
+             VALUES ('x1', 'rev-2', 't', 'approved', 1, NULL, '{other}'),
+                    ('x2', 'rev-2', 't', 'rejected', 1, 2, '{other}');",
+        f.task.id, f.repo
+    ));
+    assert!(f
+        .svc
+        .record_review_task_link("rev-2", other, TaskLinkKind::PullRequest, PR)
+        .is_err());
+    assert!(f.svc.task_links(&f.ws, &f.task.id).unwrap().is_empty());
+}
+
+#[test]
+fn ci_uses_the_commit_of_the_same_review_and_filters_by_head_sha() {
+    let f = fx(true);
+    let other = "1234567890abcdef1234567890abcdef12345678";
+    // Another review of the task committed `other` (no PR from it).
+    f.svc.exec_batch_for_tests(
+        "INSERT INTO review_runs (id, source_session_id, chain_id, round, scope, provider,
+             state, created_ms, updated_ms, task_run_id, run_json)
+             VALUES ('rev-3', 's', 'c4', 1, 'workingTree', 'claude', 'done', 1, 1, 'run-1', '{}');",
+    );
+    approve(&f, "rev-3", other);
+    publish(&f);
+    f.svc
+        .record_review_task_link("rev-3", other, TaskLinkKind::Commit, other)
+        .unwrap();
+    let client = gh(&[
+        (other, "completed", Some("failure")),
+        (&f.sha, "completed", Some("success")),
+    ]);
+    let res = record_ci_result(&f.svc, &client, &f.ws, &f.task.id, PR).unwrap();
+    assert_eq!(res.commit_sha, f.sha);
+    assert_eq!(res.result, EvidenceResult::Pass);
+    assert!(endpoints()
+        .iter()
+        .any(|e| e.contains(&format!("head_sha={}", f.sha))));
 }
 
 #[test]

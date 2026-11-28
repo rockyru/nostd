@@ -18,6 +18,8 @@ use crate::storage::{
 use crate::workspace::scope::{self, RepoScope};
 
 const MAX_RUNS_IN_OUTPUT: usize = 30;
+/// At most this many pages of 100 runs for one commit.
+const MAX_CI_PAGES: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -93,12 +95,16 @@ pub fn record_ci_result<T: GitHubTransport>(
     })?;
     let sha = links
         .iter()
-        .find(|l| l.kind == TaskLinkKind::Commit && l.repo_id == pr.repo_id)
+        .find(|l| {
+            l.kind == TaskLinkKind::Commit
+                && l.repo_id == pr.repo_id
+                && l.review_run_id.is_some()
+                && l.review_run_id == pr.review_run_id
+        })
         .map(|l| l.url.clone())
         .ok_or_else(|| AppError::NotFound("Approved commit of this pull request".into()))?;
     let (slug, number) = pull_slug(pull_url)?;
-    let listed = client.list_workflow_runs(&slug, 1, 100, None, None)?;
-    let all = listed.data.unwrap_or_default();
+    let all = client.list_workflow_runs_for_sha(&slug, &sha, MAX_CI_PAGES)?;
     let runs: Vec<&GitHubWorkflowRun> = all.iter().filter(|r| r.head_sha == sha).collect();
     let result = ci_verdict(&runs)?;
     let (spec_hash, _) = crate::specs::workflow::fresh_hashes(storage, workspace_id, &spec_id)?;
