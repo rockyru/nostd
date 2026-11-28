@@ -42,6 +42,22 @@ describe('markdown clickable file paths', () => {
     expect(html).toContain('>AgentDashboard.vue</button>');
   });
 
+  it('makes ~/ paths inside the workspace clickable', () => {
+    const codeHtml = renderInlineMarkdown(
+      'I made the PDF: `~/nostd-dev/docs/Report_2026-11-29.pdf`. It has 3 pages.',
+      root,
+    );
+    expect(codeHtml).toContain('data-file-path="docs/Report_2026-11-29.pdf"');
+    expect(codeHtml).toContain('>Report_2026-11-29.pdf</button>');
+    const proseHtml = renderInlineMarkdown('Open ~/nostd-dev/src/App.vue:12.', root);
+    expect(proseHtml).toContain('data-file-path="src/App.vue"');
+    expect(proseHtml).toContain('data-file-line="12"');
+    expect(proseHtml).toContain('</button>.');
+    // Outside the workspace, or with no home-based root: stays plain code.
+    expect(renderInlineMarkdown('`~/other/file.pdf`', root)).toContain('<code>~/other/file.pdf</code>');
+    expect(renderInlineMarkdown('`~/x/a.pdf`', '/opt/x')).toContain('<code>~/x/a.pdf</code>');
+  });
+
   it('shortens absolute workspace paths in inline code and plain text to clickable filenames', () => {
     const codeHtml = renderInlineMarkdown(
       'See `/Users/dev/nostd-dev/src/App.vue:120` for details.',
