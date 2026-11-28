@@ -150,6 +150,7 @@ pub fn run() {
             commands::github_list_pulls,
             commands::github_list_pull_files,
             commands::open_github_url,
+            commands::open_external_url,
             commands::git_worktree_for_pull,
             commands::github_list_workflow_runs,
             commands::github_list_run_jobs,

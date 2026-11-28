@@ -4,6 +4,12 @@ import type { EditorTab } from '../stores/workspace';
 import { renderMarkdownHtml } from '../utils/markdown';
 import { renderMermaidIn } from '../utils/mermaid';
 import { handleCodeCopyClick } from '../utils/codeCopy';
+import { handleExternalLinkClick } from '../utils/externalLinks';
+
+function onMarkdownClick(ev: MouseEvent): void {
+  if (handleCodeCopyClick(ev)) return;
+  handleExternalLinkClick(ev);
+}
 
 const props = defineProps<{
   tab: EditorTab;
@@ -140,7 +146,7 @@ const csvTable = computed(() => {
       v-if="previewKind === 'markdown'"
       ref="mdBodyRef"
       class="md-body"
-      @click="handleCodeCopyClick"
+      @click="onMarkdownClick"
       v-html="markdownHtml"
     />
 

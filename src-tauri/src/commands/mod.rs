@@ -1470,6 +1470,42 @@ pub fn validate_github_web_url(url: &str) -> Result<(), AppError> {
     }
 }
 
+/// Opens an http(s) link from agent chat or a Markdown preview in the system
+/// browser. The URL is passed as a single argument (no shell).
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), AppError> {
+    validate_external_web_url(&url)?;
+    crate::platform::open_url_in_browser(&url)
+}
+
+/// Accepts only absolute `http://`/`https://` URLs with a host, made of
+/// printable ASCII (the frontend normalises IDN hosts and non-ASCII paths
+/// with `new URL(..).href` first). Rejects quotes, backslashes, angle
+/// brackets and backticks.
+pub fn validate_external_web_url(url: &str) -> Result<(), AppError> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    let host_ok = rest
+        .and_then(|r| r.split(['/', '?', '#']).next())
+        .is_some_and(|authority| {
+            let host = authority.rsplit('@').next().unwrap_or("");
+            !host.is_empty() && !host.starts_with(':')
+        });
+    let ok = url.len() <= 2048
+        && host_ok
+        && url
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '<' | '>' | '`'));
+    if ok {
+        Ok(())
+    } else {
+        Err(AppError::InvalidPath(
+            "Only http:// and https:// links can be opened".into(),
+        ))
+    }
+}
+
 /// Checks out a pull request into a `nostd/pr-<n>` worktree (fetch is read-only).
 #[tauri::command]
 pub async fn git_worktree_for_pull(
@@ -2628,7 +2664,7 @@ pub fn extensions_set_enabled(
 
 #[cfg(test)]
 mod url_tests {
-    use super::validate_github_web_url;
+    use super::{validate_external_web_url, validate_github_web_url};
 
     #[test]
     fn github_web_url_validation_is_strict() {
@@ -2638,6 +2674,19 @@ mod url_tests {
         assert!(validate_github_web_url("https://example.com/").is_err());
         assert!(validate_github_web_url("https://github.com/a b").is_err());
         assert!(validate_github_web_url("-a https://github.com/").is_err());
+
+        assert!(validate_external_web_url("https://example.com/a?b=1#c").is_ok());
+        assert!(validate_external_web_url("http://localhost:5173/").is_ok());
+        assert!(validate_external_web_url("https://xn--bcher-kva.example/%C3%A9").is_ok());
+        assert!(validate_external_web_url("file:///etc/passwd").is_err());
+        assert!(validate_external_web_url("javascript:alert(1)").is_err());
+        assert!(validate_external_web_url("https://").is_err());
+        assert!(validate_external_web_url("https:///path").is_err());
+        assert!(validate_external_web_url("https://a b.com/").is_err());
+        assert!(validate_external_web_url("https://example.com/\"x").is_err());
+        assert!(validate_external_web_url("-a https://example.com/").is_err());
+        let long = format!("https://e.com/{}", "a".repeat(2050));
+        assert!(validate_external_web_url(&long).is_err());
     }
 }
 

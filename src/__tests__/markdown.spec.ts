@@ -64,7 +64,42 @@ describe('markdown clickable file paths', () => {
       'Check [docs](https://example.com) and `<script>alert(1)</script>`',
       root,
     );
-    expect(html).toContain('<a href="https://example.com"');
+    expect(html).toContain('<a class="md-ext-link" href="https://example.com"');
+    expect(html).toContain('>docs</a>');
     expect(html).not.toContain('<script>');
+  });
+});
+
+describe('bare links in chat', () => {
+  const links = (html: string) => [...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+
+  it('turns bare http(s) URLs into links and leaves trailing punctuation outside', () => {
+    const html = renderInlineMarkdown('Deployed to https://app.example.dev/x?a=1&b=2. Also (see http://localhost:5173)!');
+    expect(links(html)).toEqual(['https://app.example.dev/x?a=1&amp;b=2', 'http://localhost:5173']);
+    expect(html).toContain('</a>. Also (see ');
+    expect(html).toContain('</a>)!');
+  });
+
+  it('keeps balanced parentheses that belong to the URL', () => {
+    const html = renderInlineMarkdown('Read https://en.wikipedia.org/wiki/Rust_(programming_language) now');
+    expect(links(html)).toEqual(['https://en.wikipedia.org/wiki/Rust_(programming_language)']);
+  });
+
+  it('does not link URLs inside code spans or double-link markdown links', () => {
+    expect(renderInlineMarkdown('Run `curl https://example.com/api`')).not.toContain('<a ');
+    const html = renderInlineMarkdown('[https://example.com](https://example.com)');
+    expect(links(html)).toEqual(['https://example.com']);
+  });
+
+  it('does not link other schemes and escapes injected markup', () => {
+    expect(renderInlineMarkdown('javascript:alert(1) and ftp://x.org')).not.toContain('<a ');
+    const html = renderInlineMarkdown('https://x.dev/"><img src=x onerror=alert(1)>');
+    expect(html).not.toContain('<img');
+    expect(links(html)).toEqual(['https://x.dev/']);
+  });
+
+  it('links bare URLs in rendered chat paragraphs and lists', () => {
+    const html = renderMarkdownHtml('Preview:\n\n- https://preview.example.dev\n');
+    expect(links(html)).toEqual(['https://preview.example.dev']);
   });
 });
