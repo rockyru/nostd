@@ -1318,3 +1318,101 @@ export interface ReviewLegacyImportCounts {
   /** Positions (in the sent array) of the rejected rows. */
   rejectedIndexes: number[];
 }
+
+// SC-08: deterministic retrieval and context packages.
+
+export type ContextPurpose = 'research' | 'implement' | 'validate' | 'review' | 'handoff';
+
+/** The existing execution strategy values (`custom` is sent as `balanced`). */
+export type ContextStrategy = 'performance' | 'balanced' | 'economy' | 'precision' | 'manual';
+
+export type ContextReasonCode =
+  | 'lexical_match'
+  | 'path_match'
+  | 'explicit_path'
+  | 'changed_file'
+  | 'diagnostic'
+  | 'required_instruction';
+
+export interface ContextRequest {
+  workspaceId: string;
+  repoIds: string[];
+  taskId?: string | null;
+  purpose: ContextPurpose;
+  query: string;
+  budgetTokens?: number | null;
+  strategy: ContextStrategy;
+  /** Repository-relative paths. */
+  explicitPaths: string[];
+  includeDiff: boolean;
+  /** Client id; cancel with `contextIndexCancel(opId)`. */
+  opId?: string | null;
+}
+
+export interface ContextEvidence {
+  repoId: string;
+  relativePath: string;
+  startLine: number;
+  endLine: number;
+  contentHash: string;
+  reasonCodes: ContextReasonCode[];
+  /** Characters / 4; an estimate. */
+  estimatedTokens: number;
+  stale: boolean;
+  kind: 'instruction' | 'code' | 'diff';
+  category: 'instructions' | 'code' | 'tests_contracts' | 'diff_diagnostics';
+}
+
+export interface ContextCategoryUse {
+  allocated: number;
+  used: number;
+}
+
+/** Package manifest: metadata only, never source bodies. */
+export interface ContextManifest {
+  packageId: string;
+  digest: string;
+  createdAtMs: number;
+  workspaceId: string;
+  repoIds: string[];
+  taskId: string | null;
+  purpose: ContextPurpose;
+  strategy: ContextStrategy;
+  query: string;
+  explicitPaths: string[];
+  includeDiff: boolean;
+  evidence: ContextEvidence[];
+  estimatedTokens: number;
+  budget: number;
+  tokenizerId: string;
+  warnings: string[];
+  excludedCounts: Record<string, number>;
+  allocation: Record<string, ContextCategoryUse>;
+  heads: Record<string, string | null>;
+}
+
+export type ContextPreviewStatus = 'ok' | 'stale' | 'missing' | 'denied' | 'secret';
+
+export interface ContextPreviewItem extends ContextEvidence {
+  status: ContextPreviewStatus;
+  body: string | null;
+}
+
+export interface ContextPackagePreview {
+  manifest: ContextManifest;
+  items: ContextPreviewItem[];
+}
+
+export interface ContextPackageSummary {
+  packageId: string;
+  digest: string;
+  createdAtMs: number;
+  taskId: string | null;
+  purpose: string;
+  strategy: string;
+  repoIds: string[];
+  estimatedTokens: number;
+  budget: number;
+  evidenceCount: number;
+  warningCount: number;
+}

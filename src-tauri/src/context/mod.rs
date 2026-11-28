@@ -8,7 +8,9 @@
 pub mod chunk;
 pub mod db;
 pub mod indexer;
+pub mod package;
 pub mod policy;
+pub mod retrieve;
 pub mod search;
 pub mod service;
 pub mod watch;
@@ -29,5 +31,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg(test)]
+mod retrieve_tests;
 #[cfg(test)]
 mod tests;

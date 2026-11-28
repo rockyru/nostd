@@ -666,6 +666,54 @@ fn evaluation_fixture_recall_and_mrr() {
     );
     assert!(recall5 >= 0.6, "recall@5 {recall5}");
     assert!(mrr >= 0.4, "MRR {mrr}");
+
+    // SC-08: the same queries through `context_retrieve` (balanced), ranked
+    // by evidence order (required instructions left out).
+    let roots = [super::retrieve::RetrievalRoot {
+        repo_id: "repo".into(),
+        canonical_root: root.clone(),
+        diagnostics: None,
+    }];
+    let mut hits_at_5 = 0usize;
+    let mut rr_sum = 0f64;
+    for q in &queries {
+        let req = super::retrieve::ContextRequest {
+            workspace_id: "eval".into(),
+            repo_ids: vec!["repo".into()],
+            task_id: None,
+            purpose: super::retrieve::ContextPurpose::Research,
+            query: q.query.clone(),
+            budget_tokens: None,
+            strategy: super::retrieve::ContextStrategy::Balanced,
+            explicit_paths: Vec::new(),
+            include_diff: false,
+            op_id: None,
+        };
+        let m = svc.retrieve(&roots, &req).unwrap();
+        let mut ranked: Vec<String> = Vec::new();
+        for e in m.body.evidence {
+            if e.kind != super::retrieve::EvidenceKind::Instruction
+                && !ranked.contains(&e.relative_path)
+            {
+                ranked.push(e.relative_path);
+            }
+        }
+        let rank = ranked.iter().position(|p| q.expected.contains(p));
+        if rank.is_some_and(|r| r < 5) {
+            hits_at_5 += 1;
+        }
+        if let Some(r) = rank {
+            rr_sum += 1.0 / (r as f64 + 1.0);
+        }
+    }
+    let recall5 = hits_at_5 as f64 / queries.len() as f64;
+    let mrr = rr_sum / queries.len() as f64;
+    println!(
+        "context eval fixture (context_retrieve): {} queries, recall@5 = {recall5:.3}, MRR = {mrr:.3}",
+        queries.len()
+    );
+    assert!(recall5 >= 0.6, "retrieve recall@5 {recall5}");
+    assert!(mrr >= 0.4, "retrieve MRR {mrr}");
     svc.shutdown();
 }
 
