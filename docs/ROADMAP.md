@@ -15,3 +15,5 @@ Per owner-approved split of Phase 0 ([ADR 0001](adr/0001-control-plane-wedge-and
 | 7 | User-directed AI diagnostics, sanitized log attachments, proposed fixes | No secret exposure, no automatic privileged actions, human-reviewed diffs and pipeline execution |
 | 8 | LSP, remote development, browser tooling, resource budgets, and performance tuning | Comparable benchmarks and remote disconnect/recovery tests; no unsaved work lost |
 | 9 | Open-source distribution, signed macOS builds, contributor docs, extension design | License inventory, SBOM, security policy, signed releases; other OSes after stability |
+| W1–W12 | Multi-repository workspaces (MASTER_PLAN §21) | Implemented; see STATUS |
+| SC-00–SC-18 | Specification and Context Engines (MASTER_PLAN §22, [audit](architecture/sdd-ce-00-audit.md), [ADR 0003](adr/0003-spec-and-context-engines-foundation.md)) | Per-slice acceptance criteria in the audit §4; Direct mode unchanged; no SDD bypass of approvals; no unverified requirement shown as passed |
