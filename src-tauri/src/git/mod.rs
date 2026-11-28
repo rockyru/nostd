@@ -560,6 +560,62 @@ pub fn remove_agent_worktree(
     git_worktree_remove(root, &canon_str)
 }
 
+/// Removes an agent worktree of `root` when nothing in it can be lost: it
+/// belongs to nostd (`<repo>-wt-*`), no live session uses it, it has no
+/// uncommitted changes, and its branch is already contained in `root`'s
+/// current HEAD. The branch is then deleted with `git branch -d` (never `-D`).
+/// Returns `Ok(true)` when removed, `Ok(false)` when kept or not an agent
+/// worktree of `root`.
+pub fn prune_merged_agent_worktree(
+    root: &Path,
+    worktree_path: &str,
+    active_workdirs: &[String],
+) -> Result<bool, AppError> {
+    let Ok(canon) = fs::canonicalize(worktree_path) else {
+        return Ok(false);
+    };
+    let canon_str = canon.to_string_lossy().to_string();
+    let Some(wt) = repo_worktrees(root, active_workdirs)?
+        .into_iter()
+        .find(|w| w.path == canon_str)
+    else {
+        return Ok(false);
+    };
+    if !wt.is_agent || wt.in_use || wt.is_dirty {
+        return Ok(false);
+    }
+    let Some(branch) = wt.branch.clone() else {
+        return Ok(false);
+    };
+    // Exit 0: the branch tip is an ancestor of HEAD (merged or no new commits).
+    let merged = Command::new(git_bin())
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["merge-base", "--is-ancestor", &branch, "HEAD"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !merged {
+        return Ok(false);
+    }
+    git_worktree_remove(root, &canon_str)?;
+    let _ = run_git(root, &["branch", "-d", &branch]);
+    Ok(true)
+}
+
+/// Prunes every agent worktree of `root` that `prune_merged_agent_worktree`
+/// considers safe to remove. Returns the removed paths.
+pub fn prune_merged_agent_worktrees(root: &Path, active_workdirs: &[String]) -> Vec<String> {
+    let Ok(all) = repo_worktrees(root, active_workdirs) else {
+        return Vec::new();
+    };
+    all.into_iter()
+        .filter(|w| w.is_agent)
+        .filter(|w| prune_merged_agent_worktree(root, &w.path, active_workdirs).unwrap_or(false))
+        .map(|w| w.path)
+        .collect()
+}
+
 /// GitHub `owner/repo` parsed from a workspace's `origin` remote.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1250,5 +1306,58 @@ mod tests {
         fs::remove_file(wt_path.join("uncommitted.txt")).expect("clean wt");
         git_worktree_remove(&repo, &wt.path).expect("remove clean worktree");
         assert_eq!(git_worktrees(&repo).expect("after remove").len(), 1);
+    }
+
+    #[test]
+    fn prunes_only_clean_merged_unused_agent_worktrees() {
+        let container = tempdir().expect("container");
+        let repo = init_repo(container.path(), "prune");
+
+        // Fresh agent worktree with no commits: merged, clean, unused -> removed.
+        let fresh = create_agent_session_worktree(&repo, "fresh001").expect("fresh");
+        assert!(prune_merged_agent_worktree(&repo, &fresh.path, &[]).expect("prune fresh"));
+        assert!(!Path::new(&fresh.path).exists());
+        assert!(git_branches(&repo)
+            .expect("branches")
+            .iter()
+            .all(|b| b.name != "nostd/agent-fresh001"));
+
+        // In use by a live session -> kept.
+        let used = create_agent_session_worktree(&repo, "used0001").expect("used");
+        assert!(
+            !prune_merged_agent_worktree(&repo, &used.path, std::slice::from_ref(&used.path))
+                .expect("used")
+        );
+        assert!(Path::new(&used.path).exists());
+
+        // Uncommitted changes -> kept.
+        let dirty = create_agent_session_worktree(&repo, "dirty001").expect("dirty");
+        fs::write(Path::new(&dirty.path).join("wip.txt"), "wip\n").expect("wip");
+        assert!(!prune_merged_agent_worktree(&repo, &dirty.path, &[]).expect("dirty"));
+        assert!(Path::new(&dirty.path).exists());
+
+        // Unmerged commit -> kept, branch kept.
+        let ahead = create_agent_session_worktree(&repo, "ahead001").expect("ahead");
+        let ahead_path = Path::new(&ahead.path);
+        fs::write(ahead_path.join("feature.txt"), "feature\n").expect("feature");
+        git_cmd(ahead_path, &["add", "feature.txt"]);
+        git_cmd(ahead_path, &["commit", "-m", "feature"]);
+        assert!(!prune_merged_agent_worktree(&repo, &ahead.path, &[]).expect("ahead"));
+        assert!(ahead_path.exists());
+
+        // Once merged into the main checkout's HEAD -> removed.
+        git_cmd(&repo, &["merge", "--ff-only", "nostd/agent-ahead001"]);
+        assert!(prune_merged_agent_worktree(&repo, &ahead.path, &[]).expect("merged"));
+        assert!(!ahead_path.exists());
+
+        // The main checkout and unknown paths are never removed.
+        assert!(!prune_merged_agent_worktree(&repo, repo.to_str().unwrap(), &[]).expect("main"));
+        assert!(!prune_merged_agent_worktree(&repo, "/nonexistent/x", &[]).expect("missing"));
+
+        // Sweep removes nothing else: used and dirty remain.
+        assert!(prune_merged_agent_worktrees(&repo, std::slice::from_ref(&used.path)).is_empty());
+        let removed = prune_merged_agent_worktrees(&repo, &[]);
+        assert_eq!(removed, vec![used.path.clone()]);
+        assert!(Path::new(&dirty.path).exists());
     }
 }
