@@ -83,9 +83,9 @@ Each row is one requirement from the specs, mapped to its current state, what is
 
 | Requirement | State | Reuse | Slice |
 |---|---|---|---|
-| Read-only discovery without the CLI | Missing | path canonicalisation helpers | SC-05 |
-| Detect `specify` CLI version | Missing | allowlisted binary resolution (`platform.rs`) | SC-05 |
-| Map external ids by provenance, never rewrite | Missing | `artifact_bindings` (SC-04) | SC-05 |
+| Read-only discovery without the CLI | Exists (SC-05) | path canonicalisation helpers | SC-05 |
+| Detect `specify` CLI version | Exists (SC-05, `--version` only) | allowlisted binary resolution (`platform.rs`) | SC-05 |
+| Map external ids by provenance, never rewrite | Exists (SC-05, configurable patterns) | `artifact_bindings` (SC-04) | SC-05 |
 | Setup / upgrade / agent commands with preview | Missing | approval UI patterns | SC-13 (P1) |
 | Extensions / repository scripts never auto-run | Unsupported by design | — | — |
 

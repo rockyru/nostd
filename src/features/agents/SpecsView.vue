@@ -21,6 +21,8 @@ import {
   specTransitionLabel,
   toEditorText,
 } from '../../utils/specs';
+import { specSourceLabel } from '../../utils/speckit';
+import SpeckitImportDialog from './SpeckitImportDialog.vue';
 
 const workspace = useWorkspaceStore();
 const store = useSpecsStore();
@@ -49,8 +51,32 @@ const title = ref('');
 const homeRepo = ref('');
 const busy = ref(false);
 
+// Spec Kit import (SC-05): read-only discovery, then index in place.
+const importing = ref(false);
+function openImport(): void {
+  store.detail = null;
+  composing.value = false;
+  importing.value = true;
+}
+function onImported(): void {
+  void store.load();
+}
+
+const isSpeckit = computed(() => detail.value?.sourceKind === 'speckit');
+async function openInEditor(): Promise<void> {
+  const d = detail.value;
+  if (!d) return;
+  try {
+    await workspace.openRepoFile(d.homeRepoId, `${d.relDir}/spec.md`);
+    workspace.setMode('editor');
+  } catch (err) {
+    store.error = formatIpcError(err);
+  }
+}
+
 function openComposer(): void {
   store.detail = null;
+  importing.value = false;
   composing.value = true;
   title.value = '';
   homeRepo.value = workspace.focusedRepoId ?? repos.value[0]?.workspaceId ?? '';
@@ -106,7 +132,9 @@ const confirmOverwrite = ref(false);
 const editorBase = computed(() => toEditorText(specFile.value?.content ?? ''));
 const dirty = computed(() => specFile.value !== null && draft.value !== editorBase.value);
 /** Non-UTF-8 files cannot be saved without changing bytes: read-only. */
-const readOnly = computed(() => !!detail.value?.archived || specFile.value?.utf8 === false);
+const readOnly = computed(
+  () => !!detail.value?.archived || specFile.value?.utf8 === false || detail.value?.sourceKind === 'speckit',
+);
 const previewHtml = computed(() => (preview.value ? renderMarkdownHtml(draft.value) : ''));
 
 function resetDraft(): void {
@@ -202,6 +230,7 @@ function when(ms: number): string {
         <button type="button" class="sp-link" @click="store.clearSelection()">‹ All specs</button>
         <div class="sd-head">
           <span class="sp-key">{{ detail.specKey }}</span>
+          <span v-if="isSpeckit" class="sp-chip" data-testid="spec-detail-source">Spec Kit</span>
           <span class="sp-chip" :data-tone="specStateTone(detail.state)" data-testid="spec-detail-state">
             {{ SPEC_STATE_LABEL[detail.state] }}
           </span>
@@ -211,6 +240,16 @@ function when(ms: number): string {
           Revision {{ detail.currentRevision }} · {{ detail.homeRepoName ?? specRepoName(detail, repos) }} ·
           {{ detail.relDir }}
         </div>
+        <div v-if="detail.speckit?.changedOnDisk" class="sd-banner" role="alert" data-testid="spec-speckit-changed">
+          <span>Changed on disk since the import. Re-import to refresh the index.</span>
+          <div class="sp-row">
+            <button type="button" class="sp-btn" @click="openImport">Re-import…</button>
+          </div>
+        </div>
+        <p v-if="isSpeckit" class="sp-hint" role="note" data-testid="spec-speckit-note">
+          Imported from Spec Kit and read-only here. The files in the repository stay the source of truth; edit them
+          in the Editor.
+        </p>
 
         <div class="sd-actions" role="group" aria-label="Specification state">
           <button
@@ -244,7 +283,10 @@ function when(ms: number): string {
           >
             Archive
           </button>
-          <button type="button" class="sp-btn" :disabled="busy" data-testid="spec-export" @click="doExport">
+          <button v-if="isSpeckit" type="button" class="sp-btn" data-testid="spec-open-editor" @click="openInEditor">
+            Open file in editor
+          </button>
+          <button v-else type="button" class="sp-btn" :disabled="busy" data-testid="spec-export" @click="doExport">
             Export
           </button>
         </div>
@@ -299,7 +341,7 @@ function when(ms: number): string {
               <div v-if="q.answer" class="sp-meta">
                 Answer ({{ q.answerSource === 'file' ? 'in spec.md' : 'recorded in nostd' }}): {{ q.answer }}
               </div>
-              <div v-if="!detail.archived" class="sd-q-edit">
+              <div v-if="!detail.archived && !isSpeckit" class="sd-q-edit">
                 <input
                   v-if="q.answerSource !== 'file'"
                   v-model="answers[q.key]"
@@ -372,9 +414,12 @@ function when(ms: number): string {
               spec.md is not valid UTF-8, so it is read-only here. Edit it outside nostd.
             </p>
             <div class="sp-row">
-              <button type="button" class="sp-btn" :aria-pressed="!preview" @click="preview = false">Edit</button>
+              <button type="button" class="sp-btn" :aria-pressed="!preview" @click="preview = false">
+                {{ isSpeckit ? 'Raw' : 'Edit' }}
+              </button>
               <button type="button" class="sp-btn" :aria-pressed="preview" @click="preview = true">Preview</button>
               <button
+                v-if="!isSpeckit"
                 type="button"
                 class="sp-btn primary"
                 :disabled="busy || !dirty || readOnly"
@@ -445,7 +490,16 @@ function when(ms: number): string {
           <button type="button" class="sp-btn" @click="composing = false">Cancel</button>
         </div>
       </div>
-      <button v-else type="button" class="sp-new" data-testid="spec-new" @click="openComposer">+ New spec</button>
+      <SpeckitImportDialog
+        v-else-if="importing"
+        :workspace-id="workspace.activeGroupId ?? ''"
+        @close="importing = false"
+        @imported="onImported"
+      />
+      <div v-else class="sp-row">
+        <button type="button" class="sp-new" data-testid="spec-new" @click="openComposer">+ New spec</button>
+        <button type="button" class="sp-btn" data-testid="speckit-open" @click="openImport">Import from Spec Kit</button>
+      </div>
 
       <div class="sp-row sp-filters">
         <input v-model="store.query" class="sp-input" type="search" placeholder="Search specs" aria-label="Search specs" />
@@ -461,6 +515,7 @@ function when(ms: number): string {
             <span class="sd-item">
               <span class="sp-key">{{ s.specKey }}</span>
               <span class="sd-item-text">{{ s.title }}</span>
+              <span v-if="specSourceLabel(s)" class="sp-chip" data-testid="spec-source">{{ specSourceLabel(s) }}</span>
               <span class="sp-chip" :data-tone="specStateTone(s.state)" data-testid="spec-state">
                 {{ SPEC_STATE_LABEL[s.state] }}
               </span>
@@ -472,7 +527,7 @@ function when(ms: number): string {
           </button>
         </li>
       </ul>
-      <div v-else-if="!store.loading && !composing" class="sp-hint">No specifications found.</div>
+      <div v-else-if="!store.loading && !composing && !importing" class="sp-hint">No specifications found.</div>
       <button v-if="store.nextOffset !== null" type="button" class="sp-link" @click="store.loadMore()">
         Show more ({{ store.total - store.specs.length }})
       </button>

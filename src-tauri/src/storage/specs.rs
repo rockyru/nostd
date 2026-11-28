@@ -20,7 +20,7 @@ use super::{map_sqlite_err, now_ms, StorageService, TaskDetail};
 use crate::agents::redaction::redact_secrets;
 use crate::error::AppError;
 use crate::specs::files::SpecFileKind;
-use crate::specs::parser::{ParsedSpec, PARSER_VERSION};
+use crate::specs::parser::{AcceptanceCriterion, ParsedSpec, Requirement, PARSER_VERSION};
 
 pub const DEFAULT_SPEC_PAGE: u32 = 100;
 /// Most specs returned by one list call (the list is paginated).
@@ -148,6 +148,25 @@ impl ClarificationStatus {
     }
 }
 
+/// Where a specification's files come from.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecSourceKind {
+    /// `.nostd/specs/SPEC-NNN-slug/`, editable in nostd.
+    Native,
+    /// A Spec Kit feature folder indexed in place (SC-05), read-only.
+    Speckit,
+}
+
+impl SpecSourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Speckit => "speckit",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SpecSummary {
@@ -168,6 +187,7 @@ pub struct SpecSummary {
     pub open_question_count: i64,
     pub created_ms: u64,
     pub updated_ms: u64,
+    pub source_kind: SpecSourceKind,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -266,7 +286,7 @@ const SUMMARY_COLUMNS: &str = "s.id, s.workspace_id, s.home_repo_id, s.spec_key,
     s.current_revision, s.rel_dir, s.archived, s.missing, s.requirement_count,
     (SELECT COUNT(*) FROM spec_clarifications c WHERE c.spec_id = s.id
         AND c.status IN ('open', 'blocking')),
-    s.created_ms, s.updated_ms";
+    s.created_ms, s.updated_ms, s.source_kind";
 
 fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpecSummary> {
     let state: String = row.get(5)?;
@@ -285,6 +305,11 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpecSummary> {
         open_question_count: row.get(11)?,
         created_ms: row.get::<_, i64>(12)?.max(0) as u64,
         updated_ms: row.get::<_, i64>(13)?.max(0) as u64,
+        source_kind: if row.get::<_, String>(14)? == "speckit" {
+            SpecSourceKind::Speckit
+        } else {
+            SpecSourceKind::Native
+        },
     })
 }
 
@@ -772,7 +797,8 @@ impl StorageService {
         let mut stmt = conn
             .prepare(
                 "SELECT id, rel_dir FROM specifications
-                 WHERE workspace_id = ?1 AND home_repo_id = ?2 AND missing = 0",
+                 WHERE workspace_id = ?1 AND home_repo_id = ?2 AND missing = 0
+                    AND source_kind = 'native'",
             )
             .map_err(map_sqlite_err)?;
         let rows: Vec<(String, String)> = stmt
@@ -818,6 +844,7 @@ impl StorageService {
             .prepare(
                 "SELECT rel_dir FROM specifications WHERE workspace_id = ?1
                  AND home_repo_id = ?2 AND spec_key = ?3 AND id <> ?4 AND missing = 0
+                    AND source_kind = 'native'
                  ORDER BY rel_dir LIMIT 20",
             )
             .map_err(map_sqlite_err)?;
@@ -837,7 +864,7 @@ impl StorageService {
         let conn = self.lock_conn()?;
         conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM specifications
-             WHERE workspace_id = ?1 AND home_repo_id = ?2",
+             WHERE workspace_id = ?1 AND home_repo_id = ?2 AND source_kind = 'native'",
             params![workspace_id, repo_id],
             |r| r.get::<_, i64>(0),
         )
@@ -1238,4 +1265,291 @@ impl StorageService {
         }
         self.get_task(workspace_id, task_id)
     }
+
+    /// The spec row (id, source) indexed at `rel_dir` and its artifact
+    /// bindings, for Spec Kit previews and stale checks.
+    pub fn speckit_bindings(
+        &self,
+        workspace_id: &str,
+        repo_id: &str,
+        rel_dir: &str,
+    ) -> Result<SpeckitBindings, AppError> {
+        validate_id("workspace", workspace_id)?;
+        validate_id("repository", repo_id)?;
+        let conn = self.lock_conn()?;
+        let spec: Option<(String, String)> = conn
+            .query_row(
+                "SELECT id, source_kind FROM specifications
+                 WHERE workspace_id = ?1 AND home_repo_id = ?2 AND rel_dir = ?3",
+                params![workspace_id, repo_id, rel_dir],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?;
+        let Some((id, kind)) = spec else {
+            return Ok((None, Vec::new()));
+        };
+        let kind = if kind == "speckit" {
+            SpecSourceKind::Speckit
+        } else {
+            SpecSourceKind::Native
+        };
+        let mut stmt = conn
+            .prepare(
+                "SELECT rel_path, content_hash, parser_version FROM artifact_bindings
+                 WHERE spec_id = ?1 ORDER BY rel_path",
+            )
+            .map_err(map_sqlite_err)?;
+        let rows = stmt
+            .query_map(params![id], |r| {
+                Ok(SpeckitBinding {
+                    rel_path: r.get(0)?,
+                    hash: r.get(1)?,
+                    parser_version: r.get(2)?,
+                })
+            })
+            .map_err(map_sqlite_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite_err)?;
+        Ok((Some((id, kind)), rows))
+    }
+
+    /// Creates or refreshes the index of one imported Spec Kit feature
+    /// folder. Unchanged hashes (and parser version) are a no-op; any change
+    /// adds one revision (keyed on the `spec.md` hash) and replaces the
+    /// extracted ids. Returns the spec id and whether anything changed.
+    pub fn index_speckit(&self, input: &SpeckitIndexInput<'_>) -> Result<(String, bool), AppError> {
+        validate_id("workspace", input.workspace_id)?;
+        validate_id("repository", input.repo_id)?;
+        let now = now_ms() as i64;
+        let title = index_title(input.title);
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(map_sqlite_err)?;
+        let existing: Option<(String, i64, String)> = tx
+            .query_row(
+                "SELECT id, current_revision, source_kind FROM specifications
+                 WHERE workspace_id = ?1 AND home_repo_id = ?2 AND rel_dir = ?3",
+                params![input.workspace_id, input.repo_id, input.rel_dir],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?;
+        let (spec_id, revision) = match existing {
+            Some((_, _, kind)) if kind != "speckit" => {
+                return Err(AppError::Conflict(format!(
+                    "{} is already indexed as a native specification",
+                    input.rel_dir
+                )));
+            }
+            Some((id, rev, _)) => (id, rev),
+            None => {
+                let id = Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO specifications (id, workspace_id, home_repo_id, spec_key, seq,
+                        title, state, current_revision, rel_dir, archived, missing,
+                        requirement_count, created_ms, updated_ms, source_kind)
+                     VALUES (?1, ?2, ?3, ?4, 0, ?5, 'draft', 0, ?6, 0, 0, 0, ?7, ?7, 'speckit')",
+                    params![
+                        id,
+                        input.workspace_id,
+                        input.repo_id,
+                        input.spec_key,
+                        title,
+                        input.rel_dir,
+                        now
+                    ],
+                )
+                .map_err(map_sqlite_err)?;
+                (id, 0)
+            }
+        };
+        let mut bindings: HashMap<String, (String, i64)> = HashMap::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT rel_path, content_hash, parser_version FROM artifact_bindings
+                     WHERE spec_id = ?1",
+                )
+                .map_err(map_sqlite_err)?;
+            let rows = stmt
+                .query_map(params![spec_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(map_sqlite_err)?;
+            for row in rows {
+                let (p, h, v) = row.map_err(map_sqlite_err)?;
+                bindings.insert(p, (h, v));
+            }
+        }
+        let same = bindings.len() == input.files.len()
+            && input.files.iter().all(|f| {
+                bindings
+                    .get(&f.rel_path)
+                    .is_some_and(|(h, v)| h == &f.hash && *v == PARSER_VERSION)
+            });
+        if same {
+            tx.commit().map_err(map_sqlite_err)?;
+            return Ok((spec_id, false));
+        }
+        let changed: Vec<&str> = input
+            .files
+            .iter()
+            .filter(|f| bindings.get(&f.rel_path).map(|(h, _)| h) != Some(&f.hash))
+            .map(|f| f.rel_path.rsplit('/').next().unwrap_or(&f.rel_path))
+            .collect();
+        let note = if revision == 0 {
+            "Imported from Spec Kit".to_string()
+        } else if changed.is_empty() {
+            "Re-imported from Spec Kit".to_string()
+        } else {
+            format!("Re-imported from Spec Kit ({})", changed.join(", "))
+        };
+        let next = revision + 1;
+        let rid = Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO spec_revisions (id, spec_id, revision, file, sha256,
+                parent_revision, created_ms, note)
+             VALUES (?1, ?2, ?3, 'spec.md', ?4, ?5, ?6, ?7)",
+            params![
+                rid,
+                spec_id,
+                next,
+                input.spec_hash,
+                (revision > 0).then_some(revision),
+                now,
+                note
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+        tx.execute(
+            "DELETE FROM artifact_bindings WHERE spec_id = ?1",
+            params![spec_id],
+        )
+        .map_err(map_sqlite_err)?;
+        for f in input.files {
+            tx.execute(
+                "INSERT INTO artifact_bindings (id, workspace_id, repo_id, source_kind, rel_path,
+                    content_hash, size_bytes, modified_ms, parser_version, spec_id, updated_ms)
+                 VALUES (?1, ?2, ?3, 'speckit', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    input.workspace_id,
+                    input.repo_id,
+                    f.rel_path,
+                    f.hash,
+                    f.size as i64,
+                    f.modified_ms,
+                    PARSER_VERSION,
+                    spec_id,
+                    now
+                ],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        apply_parsed(&tx, &spec_id, &rid, input.parsed)?;
+        tx.execute(
+            "UPDATE specifications SET title = ?2, current_revision = ?3, missing = 0,
+                updated_ms = ?4 WHERE id = ?1",
+            params![spec_id, title, next, now],
+        )
+        .map_err(map_sqlite_err)?;
+        tx.execute(
+            "DELETE FROM spec_revisions WHERE spec_id = ?1 AND revision <= ?2
+                AND NOT EXISTS (SELECT 1 FROM requirements r WHERE r.revision_id = spec_revisions.id)
+                AND NOT EXISTS (SELECT 1 FROM acceptance_criteria a
+                    WHERE a.revision_id = spec_revisions.id)",
+            params![spec_id, next - MAX_REVISIONS_PER_SPEC],
+        )
+        .map_err(map_sqlite_err)?;
+        tx.commit().map_err(map_sqlite_err)?;
+        Ok((spec_id, true))
+    }
+
+    /// Indexed requirements and acceptance criteria of a spec, in file
+    /// order (the line number is not stored; it is reported as 0).
+    pub fn spec_indexed_ids(
+        &self,
+        spec_id: &str,
+    ) -> Result<(Vec<Requirement>, Vec<AcceptanceCriterion>), AppError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.stable_key, r.text FROM requirements r
+                 JOIN spec_revisions v ON v.id = r.revision_id
+                 WHERE v.spec_id = ?1 ORDER BY r.position",
+            )
+            .map_err(map_sqlite_err)?;
+        let reqs = stmt
+            .query_map(params![spec_id], |r| {
+                Ok(Requirement {
+                    key: r.get(0)?,
+                    text: r.get(1)?,
+                    line: 0,
+                })
+            })
+            .map_err(map_sqlite_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite_err)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.stable_key, a.requirement_key, a.text, a.mandatory
+                 FROM acceptance_criteria a
+                 JOIN spec_revisions v ON v.id = a.revision_id
+                 WHERE v.spec_id = ?1 ORDER BY a.position",
+            )
+            .map_err(map_sqlite_err)?;
+        let acs = stmt
+            .query_map(params![spec_id], |r| {
+                Ok(AcceptanceCriterion {
+                    key: r.get(0)?,
+                    requirement_key: r.get(1)?,
+                    text: r.get(2)?,
+                    mandatory: r.get::<_, i64>(3)? != 0,
+                    line: 0,
+                })
+            })
+            .map_err(map_sqlite_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite_err)?;
+        Ok((reqs, acs))
+    }
+}
+
+/// The spec row (id, source) at a folder, if any, and its bindings.
+pub type SpeckitBindings = (Option<(String, SpecSourceKind)>, Vec<SpeckitBinding>);
+
+/// One indexed artifact of a spec (relative path, hash, parser version).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpeckitBinding {
+    pub rel_path: String,
+    pub hash: String,
+    pub parser_version: i64,
+}
+
+/// A file of an imported Spec Kit feature folder, as just read.
+#[derive(Debug, Clone)]
+pub struct SpeckitIndexFile {
+    /// Relative to the repository root, `/`-separated.
+    pub rel_path: String,
+    pub hash: String,
+    pub size: u64,
+    pub modified_ms: i64,
+}
+
+/// What the importer read from one Spec Kit feature folder.
+pub struct SpeckitIndexInput<'a> {
+    pub workspace_id: &'a str,
+    pub repo_id: &'a str,
+    /// The original feature folder (`specs/001-my-feature`).
+    pub rel_dir: &'a str,
+    pub spec_key: &'a str,
+    pub title: &'a str,
+    pub spec_hash: &'a str,
+    pub files: &'a [SpeckitIndexFile],
+    /// Extracted ids (external keys kept verbatim).
+    pub parsed: &'a ParsedSpec,
 }
