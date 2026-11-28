@@ -298,6 +298,43 @@ pub fn contains_likely_secret(input: &str) -> bool {
         || redact_url_userinfo(input) != input
         || has_literal_bearer(input)
         || has_quoted_secret_assignment(input)
+        || has_unquoted_config_secret(input)
+}
+
+/// Config-style lines (`.env`, YAML, INI, properties) that assign an
+/// unquoted value to a secret-looking name: `DB_PASSWORD=hunter2abc`,
+/// `export API_TOKEN=q8Zr...`, `password: s3cr3t!x`. The value must be the
+/// rest of the line (an optional ` #` comment aside), at least 8 chars,
+/// free of code punctuation, and contain a digit or symbol, so type
+/// annotations (`password: string`) and references (`token: env.TOKEN`)
+/// stay unflagged.
+fn has_unquoted_config_secret(input: &str) -> bool {
+    input.lines().any(|line| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        let name_end = line
+            .bytes()
+            .position(|b| !(is_name_char(b) || b == b'.'))
+            .unwrap_or(line.len());
+        if name_end == 0 || !is_secret_name(&line[..name_end].to_ascii_lowercase()) {
+            return false;
+        }
+        let rest = line[name_end..].trim_start_matches(' ');
+        let Some(rest) = rest.strip_prefix('=').or_else(|| rest.strip_prefix(':')) else {
+            return false;
+        };
+        let rest = rest.trim();
+        let value = rest.split(" #").next().unwrap_or(rest).trim_end();
+        value.len() >= 8
+            && !value.starts_with(['"', '\''])
+            && !value
+                .chars()
+                .any(|c| c.is_whitespace() || "(){}[]<>$`,;".contains(c))
+            && !is_harmless_value(value)
+            && value
+                .chars()
+                .any(|c| c.is_ascii_digit() || !(c.is_ascii_alphabetic() || "_.-".contains(c)))
+    })
 }
 
 fn has_literal_bearer(input: &str) -> bool {
@@ -465,6 +502,12 @@ mod tests {
             "const message = 'password: must be at least 8 characters';",
             "let token = getToken();",
             "password = \"required\"",
+            "  password: string;",
+            "password: Password",
+            "token: process.env.API_TOKEN",
+            "secret = getSecret(name)",
+            "max_tokens: 4096",
+            "DB_PASSWORD=${DB_PASSWORD}",
         ] {
             assert!(!contains_likely_secret(code), "{code}");
         }
@@ -474,6 +517,10 @@ mod tests {
             "postgres://app:hunter22@db.local/app",
             "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
             "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345'",
+            "DB_PASSWORD=hunter2abc",
+            "export API_TOKEN=q8Zr1vLx0pT4kW2n",
+            "database:\n  password: s3cr3t!pw  # prod",
+            "app.datasource.password=Xk9#mP2q",
         ] {
             assert!(contains_likely_secret(secret), "{secret}");
         }
