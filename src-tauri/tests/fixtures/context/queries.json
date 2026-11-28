@@ -1,0 +1,17 @@
+[
+  { "query": "refresh expired session token", "expected": ["src/auth/session.ts"] },
+  { "query": "logout clears session", "expected": ["src/auth/session.ts"] },
+  { "query": "password minimum length digit symbol", "expected": ["src/auth/password.ts"] },
+  { "query": "retry exponential backoff jitter", "expected": ["src/api/client.ts"] },
+  { "query": "dark light theme palette css", "expected": ["src/ui/theme.ts"] },
+  { "query": "token bucket throttle requests", "expected": ["server/src/rate_limit.rs"] },
+  { "query": "apply pending schema migrations", "expected": ["server/src/db/migrations.rs"] },
+  { "query": "DATABASE_URL environment variable port", "expected": ["server/src/config.rs"] },
+  { "query": "rollback previous image release", "expected": ["docs/deployment.md"] },
+  { "query": "validatePassword", "expected": ["src/auth/password.ts"] },
+  { "query": "fetchWithRetry", "expected": ["src/api/client.ts"] },
+  { "query": "how is the client talking to the server", "expected": ["docs/architecture.md"] },
+  { "query": "renew login before expiry", "expected": ["src/auth/session.ts"] },
+  { "query": "limit requests per user", "expected": ["server/src/rate_limit.rs"] },
+  { "query": "forward-only database changes", "expected": ["server/src/db/migrations.rs"] }
+]

@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod commands;
+pub mod context;
 pub mod error;
 pub mod extensions;
 pub mod git;
@@ -56,6 +57,28 @@ pub fn run() {
             };
 
             app.manage(state);
+
+            // SC-07: opt-in context index in its own `context.db`.
+            let progress_handle = app.handle().clone();
+            let context = crate::context::ContextService::open(
+                &app_data_dir.join("context.db"),
+                Arc::new(move |p| {
+                    use tauri::Emitter;
+                    let _ = progress_handle.emit(commands::context::CONTEXT_PROGRESS_EVENT, p);
+                }),
+            );
+            if let Ok(groups) = app.state::<AppState>().storage.list_workspace_groups() {
+                let valid = groups
+                    .iter()
+                    .flat_map(|g| {
+                        g.repos
+                            .iter()
+                            .map(|r| (g.id.clone(), r.workspace_id.clone()))
+                    })
+                    .collect();
+                let _ = context.prune(&valid);
+            }
+            app.manage(context);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -227,6 +250,13 @@ pub fn run() {
             commands::lsp_list_active,
             commands::extensions_list,
             commands::extensions_set_enabled,
+            // SC-07 context index
+            commands::context::context_index_status,
+            commands::context::context_index_enable,
+            commands::context::context_index_start,
+            commands::context::context_index_cancel,
+            commands::context::context_index_clear,
+            commands::context::context_search,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -239,6 +269,9 @@ pub fn run() {
                 app_state.github_tracker.cancel_all();
                 app_state.agents.shutdown_all();
                 app_state.lsp.shutdown_all();
+            }
+            if let Some(context) = app_handle.try_state::<crate::context::ContextService>() {
+                context.shutdown();
             }
         }
     });
