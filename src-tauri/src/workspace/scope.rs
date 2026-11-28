@@ -42,6 +42,10 @@ pub struct ResolvedRepo {
     pub name: String,
 }
 
+/// A point-in-time snapshot: folders can move, be removed from the workspace
+/// or have worktrees added after resolution. Callers must resolve right
+/// before acting (never cache across user actions or persist it) and must
+/// operate on `canonical_root`, never on a caller-supplied path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedScope {
     pub workspace_id: String,
@@ -114,9 +118,13 @@ fn validate_id(kind: &str, id: &str) -> Result<(), AppError> {
 }
 
 /// Conservative base ref check: git branch-name rules (no `..`, leading `-`,
-/// whitespace, control characters, `@{`, ...) plus a length bound.
+/// whitespace, control characters, `@{`, ...), a length bound, no bare `@`,
+/// and no empty component or component starting with `.` / ending in `.lock`.
 pub fn validate_base_ref(r: &str) -> Result<(), AppError> {
-    if r.len() > MAX_REF_LEN || git::validate_branch_name(r).is_err() {
+    let bad_component = r
+        .split('/')
+        .any(|c| c.is_empty() || c.starts_with('.') || c.ends_with(".lock"));
+    if r.len() > MAX_REF_LEN || r == "@" || bad_component || git::validate_branch_name(r).is_err() {
         return Err(AppError::InvalidInput("Invalid base ref".into()));
     }
     Ok(())
@@ -128,6 +136,12 @@ pub fn resolve_scope(
     scope: &RepoScope,
 ) -> Result<ResolvedScope, AppError> {
     validate_id("workspace", &scope.workspace_id)?;
+    // Bound the raw input before any per-item work.
+    if scope.repo_ids.len() > MAX_SCOPE_REPOS * 4 || scope.base_refs.len() > MAX_SCOPE_REPOS {
+        return Err(AppError::InvalidInput(format!(
+            "Scope may name at most {MAX_SCOPE_REPOS} repositories"
+        )));
+    }
     if scope.repo_ids.is_empty() {
         return Err(AppError::InvalidInput(
             "Scope must name at least one repository".into(),
@@ -193,8 +207,27 @@ impl ResolvedScope {
     /// of its registered linked worktrees (`git::allowed_agent_dir`) — and
     /// the canonical directory. `None` for anything else, including a
     /// worktree of a repository outside the scope, `..` and symlink escapes.
+    ///
+    /// Linked worktrees count only when the root is itself a work-tree
+    /// top level (`git rev-parse --show-toplevel` == `canonical_root`), so a
+    /// plain folder nested inside another checkout matches its root exactly
+    /// and never that checkout's worktrees.
+    ///
+    /// Spawns `git` per repository: cache the result per operation and call
+    /// it off the UI thread.
     pub fn repo_for_dir(&self, dir: &Path) -> Result<Option<(&ResolvedRepo, PathBuf)>, AppError> {
+        let canon_dir = std::fs::canonicalize(dir).ok();
         for repo in &self.repos {
+            if canon_dir.as_deref() == Some(repo.canonical_root.as_path()) {
+                return Ok(Some((repo, repo.canonical_root.clone())));
+            }
+        }
+        for repo in &self.repos {
+            if git::work_tree_toplevel(&repo.canonical_root)?.as_deref()
+                != Some(repo.canonical_root.as_path())
+            {
+                continue;
+            }
             if let Some(found) = git::allowed_agent_dir(&repo.canonical_root, dir)? {
                 return Ok(Some((repo, found)));
             }
@@ -414,6 +447,14 @@ mod tests {
             err(&f, &scope(&f, &[""])),
             AppError::InvalidInput(_)
         ));
+        // Raw input over 4x the limit is refused before validation.
+        let raw = vec![""; MAX_SCOPE_REPOS * 4 + 1];
+        assert!(err(&f, &scope(&f, &raw)).to_string().contains("at most"));
+        let mut s = scope(&f, &[&f.api]);
+        for i in 0..=MAX_SCOPE_REPOS {
+            s.base_refs.insert(format!("r{i}"), "main".into());
+        }
+        assert!(err(&f, &s).to_string().contains("at most"));
         let many: Vec<String> = (0..=MAX_SCOPE_REPOS).map(|i| format!("r{i}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         assert!(err(&f, &scope(&f, &many)).to_string().contains("at most"));
@@ -447,6 +488,14 @@ mod tests {
             "ref@{1}",
             "a:b",
             "x.lock",
+            "a.lock/b",
+            "origin/x.lock",
+            ".hidden",
+            "a/.b",
+            "@",
+            "a//b",
+            "/a",
+            "a/",
             &"a".repeat(256),
         ] {
             let mut s = scope(&f, &[&f.api]);
@@ -456,7 +505,14 @@ mod tests {
                 "accepted {bad:?}"
             );
         }
-        for good in ["main", "origin/main", "release/1.2", "0123abcd"] {
+        for good in [
+            "main",
+            "origin/main",
+            "release/1.2",
+            "0123abcd",
+            "a@b",
+            "v1.0",
+        ] {
             let mut s = scope(&f, &[&f.api]);
             s.base_refs.insert(f.api.clone(), good.to_string());
             assert!(resolve_scope(&f.svc, &s).is_ok(), "rejected {good}");
@@ -526,5 +582,38 @@ mod tests {
         std::os::unix::fs::symlink(f.base.join("web"), &alias).unwrap();
         let (repo, _) = r.repo_for_dir(&alias).unwrap().unwrap();
         assert_eq!(repo.id, f.web);
+    }
+
+    #[test]
+    fn dir_helper_nested_plain_folder_matches_only_its_root() {
+        let f = fixture();
+        // A plain (non-Git) folder registered inside the `web` checkout.
+        let nested = repo_dir(&f.base.join("web"), "plain", false);
+        let g = f
+            .svc
+            .add_repo_to_workspace_group(&f.group, &nested, "plain")
+            .unwrap();
+        let plain_id = g
+            .repos
+            .iter()
+            .find(|r| r.name == "plain")
+            .unwrap()
+            .workspace_id
+            .clone();
+        let r = resolve_scope(&f.svc, &scope(&f, &[&plain_id])).unwrap();
+
+        let (repo, dir) = r.repo_for_dir(Path::new(&nested)).unwrap().unwrap();
+        assert_eq!(repo.id, plain_id);
+        assert_eq!(dir, PathBuf::from(&nested));
+
+        // The enclosing checkout's root and its linked worktree are not the
+        // nested folder's.
+        let wt = f.base.join("web-wt2");
+        run_git(
+            &f.base.join("web"),
+            &["worktree", "add", "-q", "-b", "wt2", wt.to_str().unwrap()],
+        );
+        assert!(r.repo_for_dir(&wt).unwrap().is_none());
+        assert!(r.repo_for_dir(&f.base.join("web")).unwrap().is_none());
     }
 }
