@@ -1,23 +1,88 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import type { AgentSessionSummary, ProviderDescriptor } from '../../ipc/types';
 import { resolveSessionStatus, type SessionStatus } from '../../utils/sessionStatus';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import RepoScopePicker from '../../components/RepoScopePicker.vue';
 import WorkspaceTaskPanel from './WorkspaceTaskPanel.vue';
-import { repoForPath } from '../../utils/repoScope';
+import { groupSessionsByLocation } from '../../utils/sessionGroups';
 import { isChatProvider, providerShortLabel } from './providerInstall';
 import ProviderIcon from '../../components/ProviderIcon.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 
-/** Repository tag for sessions, shown when the workspace has several repositories. */
-function sessionRepoName(workdir: string | undefined): string | null {
-  const repos = workspace.activeGroup?.repos ?? [];
-  if (repos.length < 2) return null;
-  return repoForPath(repos, workdir)?.name ?? null;
+/** Sessions grouped by the workspace or folder they run in. */
+const sessionGroups = computed(() =>
+  groupSessionsByLocation(agents.sessions, workspace.workspaceGroups, workspace.activeGroupId),
+);
+
+const COLLAPSED_GROUPS_KEY = 'nostd.agents.collapsedSessionGroups';
+
+function loadCollapsedGroups(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSED_GROUPS_KEY) ?? '[]');
+    return new Set(Array.isArray(raw) ? raw.filter((k): k is string => typeof k === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+const collapsedGroups = ref<Set<string>>(loadCollapsedGroups());
+
+function isGroupCollapsed(key: string): boolean {
+  return collapsedGroups.value.has(key);
+}
+
+function toggleGroup(key: string): void {
+  const next = new Set(collapsedGroups.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  collapsedGroups.value = next;
+  try {
+    localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify([...next]));
+  } catch {
+    // Storage full or unavailable: the toggle still works for this run.
+  }
+}
+
+/** Running / needs-approval counts shown on a group header. */
+function groupActivity(items: { session: AgentSessionSummary }[]): { running: number; awaiting: number } {
+  let running = 0;
+  let awaiting = 0;
+  for (const { session } of items) {
+    const kind = sessionStatus(session).kind;
+    if (kind === 'running') running += 1;
+    else if (kind === 'awaiting') awaiting += 1;
+  }
+  return { running, awaiting };
+}
+
+/**
+ * Opens a new chat in a group's workspace or folder. The editor moves there
+ * first (running sessions elsewhere keep running), so the composer's
+ * "Run in" picker and worktree toggle apply to that location.
+ */
+async function startSessionInGroup(key: string): Promise<void> {
+  if (key.startsWith('ws:')) {
+    const groupId = key.slice(3);
+    if (workspace.activeGroupId !== groupId) await workspace.switchWorkspaceGroup(groupId);
+    if (workspace.activeGroupId !== groupId) return; // workspace failed to open
+  } else if (key.startsWith('dir:')) {
+    const folder = key.slice(4);
+    if (workspace.workspace?.canonicalPath !== folder) await workspace.openWorkspacePath(folder);
+    if (workspace.workspace?.canonicalPath !== folder) return; // folder failed to open
+  } else {
+    return;
+  }
+  agents.setNewSessionRepoId(null);
+  agents.startNewChat();
+}
+
+/** Position of a session in the overall list, for the "Claude #2" fallback title. */
+function sessionIndex(id: string): number {
+  return agents.sessions.findIndex((s) => s.id === id);
 }
 
 onMounted(() => {
@@ -34,25 +99,8 @@ const resumableConversations = computed(() =>
   agents.savedConversations.filter((c) => !agents.sessions.some((s) => s.id === c.id)),
 );
 
-const workspaceBranchLabel = computed(() => {
-  const ws = workspace.workspace?.name;
-  if (!ws) return '';
-  const branch = workspace.gitSummary?.isRepo ? workspace.gitSummary.branch : null;
-  return branch ? `${ws} / ${branch}` : ws;
-});
-
 function providerLabel(provider: string): string {
   return providerShortLabel(provider);
-}
-
-/** Branch/tree label for a session row; isolated sessions show their worktree. */
-function sessionTreeLabel(s: AgentSessionSummary): string {
-  const root = workspace.workspace?.canonicalPath;
-  if (s.workdir && root && s.workdir !== root) {
-    const dir = s.workdir.split(/[\\/]/).filter(Boolean).pop() ?? s.workdir;
-    return `worktree / ${dir}`;
-  }
-  return workspaceBranchLabel.value;
 }
 
 function sessionStatus(s: AgentSessionSummary): SessionStatus {
@@ -125,8 +173,97 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
       </div>
 
       <div v-if="agents.sessions.length > 0" class="sessions-list">
+        <section
+          v-for="group in sessionGroups"
+          :key="group.key"
+          class="session-group"
+          data-testid="session-group"
+        >
+          <div class="session-group-head-row">
+          <button
+            type="button"
+            class="session-group-head"
+            :title="group.title"
+            :aria-expanded="!isGroupCollapsed(group.key)"
+            @click="toggleGroup(group.key)"
+          >
+            <svg
+              class="group-chevron"
+              :class="{ collapsed: isGroupCollapsed(group.key) }"
+              viewBox="0 0 16 16"
+              width="10"
+              height="10"
+              aria-hidden="true"
+            >
+              <path
+                d="M4 6l4 4 4-4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <svg class="group-kind" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path
+                v-if="group.kind === 'workspace'"
+                d="M2.5 5.5h11v7a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM4 3.5h8M5.5 1.75h5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <path
+                v-else
+                d="M1.75 4.25a1 1 0 0 1 1-1h3.2l1.5 1.5h5.8a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span class="group-label">{{ group.label }}</span>
+            <span
+              v-if="groupActivity(group.items).awaiting"
+              class="group-badge is-awaiting"
+              :title="`${groupActivity(group.items).awaiting} waiting for approval`"
+            >
+              {{ groupActivity(group.items).awaiting }} waiting
+            </span>
+            <span
+              v-if="groupActivity(group.items).running"
+              class="group-badge is-running"
+              :title="`${groupActivity(group.items).running} running`"
+            >
+              {{ groupActivity(group.items).running }} running
+            </span>
+            <span class="group-count">{{ group.items.length }}</span>
+          </button>
+          <button
+            v-if="group.kind !== 'other'"
+            type="button"
+            class="group-new-btn"
+            :title="`New agent session in ${group.label}`"
+            :aria-label="`New agent session in ${group.label}`"
+            data-testid="session-group-new"
+            @click="startSessionInGroup(group.key)"
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path
+                d="M8.5 2.5H4A1.5 1.5 0 0 0 2.5 4v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V7.5M6.5 9.5l.4-2L12.4 2a1 1 0 0 1 1.5 1.5L8.4 9z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+          </div>
+        <template v-if="!isGroupCollapsed(group.key)">
         <div
-          v-for="(s, idx) in agents.sessions"
+          v-for="{ session: s, location } in group.items"
           :key="s.id"
           class="session-row"
           :class="{ active: s.id === agents.activeSessionId && agents.showDashboard }"
@@ -137,16 +274,16 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
         >
           <div class="session-row-top">
             <ProviderIcon :provider="s.provider" :size="14" class="session-provider-icon" />
-            <span class="session-title" :title="displaySessionTitle(s.id, s.provider, idx)">
-              {{ displaySessionTitle(s.id, s.provider, idx) }}
+            <span class="session-title" :title="displaySessionTitle(s.id, s.provider, sessionIndex(s.id))">
+              {{ displaySessionTitle(s.id, s.provider, sessionIndex(s.id)) }}
             </span>
             <span
-              v-if="sessionRepoName(s.workdir)"
+              v-if="location.repoName"
               class="session-repo-tag"
               :title="s.workdir"
               data-testid="session-repo-tag"
             >
-              {{ sessionRepoName(s.workdir) }}
+              {{ location.repoName }}
             </span>
             <span class="session-row-end">
               <span
@@ -194,13 +331,15 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
             }}</span>
           </div>
           <div
-            v-if="s.id === agents.activeSessionId && sessionTreeLabel(s)"
+            v-if="location.worktreeName"
             class="session-branch"
-            :title="s.workdir ?? sessionTreeLabel(s)"
+            :title="s.workdir"
           >
-            {{ sessionTreeLabel(s) }}
+            worktree / {{ location.worktreeName }}
           </div>
         </div>
+        </template>
+        </section>
       </div>
 
       <div v-else class="empty-hint">
@@ -401,7 +540,109 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 .sessions-list {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+
+.session-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session-group-head-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.group-new-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.group-new-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.session-group-head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
   gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-group-head:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.group-chevron {
+  flex: none;
+  transition: transform 0.12s ease;
+}
+
+.group-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+
+.group-kind {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.group-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 500;
+  background: var(--bg-elevated);
+}
+
+.group-badge.is-running {
+  color: var(--status-running);
+}
+
+.group-badge.is-awaiting {
+  color: var(--status-awaiting);
+}
+
+.group-count {
+  flex: none;
+  min-width: 16px;
+  text-align: right;
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
 .session-row {

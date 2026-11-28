@@ -210,6 +210,19 @@ test.describe('multi-repository workspaces', () => {
     });
     expect(startArgs?.repoId).toBe('w-/tmp/pulse-api');
 
+    // The session is listed under its workspace group, which can collapse and
+    // start another session in the same workspace.
+    const group = sidebar.getByTestId('session-group');
+    await expect(group).toHaveCount(1);
+    const head = group.locator('.session-group-head');
+    await expect(head).toContainText('1');
+    await head.click();
+    await expect(group.locator('.session-row')).toHaveCount(0);
+    await head.click();
+    await expect(group.locator('.session-row')).toHaveCount(1);
+    await group.getByTestId('session-group-new').click();
+    await expect(page.getByPlaceholder('Ask anything about this project...')).toBeVisible();
+
     expect(tracker.errors).toEqual([]);
   });
   test('plans a workspace task in dependency order and starts sessions layer by layer', async ({
