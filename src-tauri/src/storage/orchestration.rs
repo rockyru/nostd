@@ -54,6 +54,10 @@ pub struct OrchestrationRepo {
     pub layer: u32,
     pub status: OrchestrationRepoStatus,
     pub session_id: Option<String>,
+    /// The task run this repository's session records (task-linked
+    /// orchestrations only, SC-12).
+    #[serde(default)]
+    pub task_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,6 +72,9 @@ pub struct Orchestration {
     /// Layers up to and including this one may start even if earlier layers
     /// are not done ("continue anyway"); `-1` = none released.
     pub released_layer: i64,
+    /// The SC-02 task this orchestration runs (SC-12); `None` for plain W8.
+    #[serde(default)]
+    pub task_id: Option<String>,
     pub repos: Vec<OrchestrationRepo>,
     pub created_ms: u64,
     pub updated_ms: u64,
@@ -95,6 +102,41 @@ impl StorageService {
         profile_id: Option<&str>,
         repo_ids: &[String],
     ) -> Result<Orchestration, AppError> {
+        self.create_orchestration_for(group_id, task, provider, profile_id, repo_ids, None)
+    }
+
+    /// [`Self::create_orchestration`], optionally for an SC-02 task of the
+    /// same workspace (SC-12): its repositories must be in the task's scope
+    /// and not marked out of scope.
+    pub fn create_orchestration_for(
+        &self,
+        group_id: &str,
+        task: &str,
+        provider: Provider,
+        profile_id: Option<&str>,
+        repo_ids: &[String],
+        task_id: Option<&str>,
+    ) -> Result<Orchestration, AppError> {
+        if let Some(tid) = task_id {
+            let t = self.get_task(group_id, tid)?;
+            for id in repo_ids {
+                match t.repos.iter().find(|r| &r.repo_id == id) {
+                    None => {
+                        return Err(AppError::InvalidInput(format!(
+                            "{id} is not in the scope of task {}",
+                            t.summary.stable_key
+                        )))
+                    }
+                    Some(r) if r.out_of_scope_reason.is_some() => {
+                        return Err(AppError::InvalidInput(format!(
+                            "{id} was marked out of scope for task {}",
+                            t.summary.stable_key
+                        )))
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
         let task = task.trim();
         if task.is_empty() || task.chars().count() > MAX_TASK_CHARS {
             return Err(AppError::InvalidInput(format!(
@@ -134,6 +176,7 @@ impl StorageService {
                     layer,
                     status: OrchestrationRepoStatus::Pending,
                     session_id: None,
+                    task_run_id: None,
                 });
                 any = true;
             }
@@ -154,9 +197,10 @@ impl StorageService {
             let tx = conn.transaction().map_err(map_sqlite_err)?;
             tx.execute(
                 "INSERT INTO workspace_orchestrations
-                 (id, group_id, task, provider, profile_id, released_layer, created_ms, updated_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, -1, ?6, ?6)",
-                params![id, group_id, redacted, provider_s, profile_id, now],
+                 (id, group_id, task, provider, profile_id, released_layer, created_ms, updated_ms,
+                  task_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, -1, ?6, ?6, ?7)",
+                params![id, group_id, redacted, provider_s, profile_id, now, task_id],
             )
             .map_err(map_sqlite_err)?;
             for (pos, r) in repos.iter().enumerate() {
@@ -204,7 +248,8 @@ impl StorageService {
         let conn = self.lock_conn()?;
         let head = conn
             .query_row(
-                "SELECT group_id, task, provider, profile_id, released_layer, created_ms, updated_ms
+                "SELECT group_id, task, provider, profile_id, released_layer, created_ms, updated_ms,
+                    task_id
                  FROM workspace_orchestrations WHERE id = ?1",
                 params![id],
                 |row| {
@@ -216,6 +261,7 @@ impl StorageService {
                         row.get::<_, i64>(4)?,
                         row.get::<_, i64>(5)?,
                         row.get::<_, i64>(6)?,
+                        row.get::<_, Option<String>>(7)?,
                     ))
                 },
             )
@@ -226,7 +272,8 @@ impl StorageService {
             .map_err(|_| AppError::InvalidInput("Unknown provider".into()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT repo_id, layer, status, session_id FROM workspace_orchestration_repos
+                "SELECT repo_id, layer, status, session_id, task_run_id
+                 FROM workspace_orchestration_repos
                  WHERE orchestration_id = ?1 ORDER BY position",
             )
             .map_err(map_sqlite_err)?;
@@ -237,6 +284,7 @@ impl StorageService {
                     layer: row.get::<_, i64>(1)? as u32,
                     status: OrchestrationRepoStatus::parse(&row.get::<_, String>(2)?),
                     session_id: row.get(3)?,
+                    task_run_id: row.get(4)?,
                 })
             })
             .map_err(map_sqlite_err)?
@@ -249,6 +297,7 @@ impl StorageService {
             provider,
             profile_id: head.3,
             released_layer: head.4,
+            task_id: head.7,
             repos,
             created_ms: head.5 as u64,
             updated_ms: head.6 as u64,
@@ -305,6 +354,54 @@ impl StorageService {
                 "UPDATE workspace_orchestrations
                  SET released_layer = MAX(released_layer, ?2), updated_ms = ?3 WHERE id = ?1",
                 params![id, layer as i64, now_ms() as i64],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        self.get_orchestration(id)
+    }
+
+    /// Links (or unlinks) the task run of one repository row (SC-12).
+    pub fn set_orchestration_repo_run(
+        &self,
+        id: &str,
+        repo_id: &str,
+        task_run_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE workspace_orchestration_repos SET task_run_id = ?3
+             WHERE orchestration_id = ?1 AND repo_id = ?2",
+            params![id, repo_id, task_run_id],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
+    /// Retry: a failed repository row goes back to pending (no session, no
+    /// run), so the next scheduling pass starts it again (SC-12).
+    pub fn retry_orchestration_repo(
+        &self,
+        id: &str,
+        repo_id: &str,
+    ) -> Result<Orchestration, AppError> {
+        {
+            let conn = self.lock_conn()?;
+            let n = conn
+                .execute(
+                    "UPDATE workspace_orchestration_repos
+                     SET status = 'pending', session_id = NULL, task_run_id = NULL
+                     WHERE orchestration_id = ?1 AND repo_id = ?2 AND status = 'failed'",
+                    params![id, repo_id],
+                )
+                .map_err(map_sqlite_err)?;
+            if n == 0 {
+                return Err(AppError::InvalidInput(
+                    "Only a failed repository can be retried".into(),
+                ));
+            }
+            conn.execute(
+                "UPDATE workspace_orchestrations SET updated_ms = ?2 WHERE id = ?1",
+                params![id, now_ms() as i64],
             )
             .map_err(map_sqlite_err)?;
         }

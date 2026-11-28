@@ -99,6 +99,8 @@ export interface ReviewRun {
   taskLink?: ReviewTaskLink | null;
   /** Findings marked resolved (stored as finding status, not in the document). */
   resolvedIds?: string[];
+  /** Integration review of a workspace task (SC-12); findings recorded against the task. Advisory. */
+  integrationTaskId?: string | null;
 }
 
 export interface ReviewApproval {
@@ -402,6 +404,81 @@ export const useReviewStore = defineStore('review', () => {
     } finally {
       starting.value = false;
     }
+  }
+
+  /**
+   * Integration review of a task-linked workspace task (SC-12): a read-only
+   * session whose structured findings are recorded against the task.
+   * Advisory: never approved or committed; each repository keeps its own
+   * review and approval.
+   */
+  async function startIntegrationReview(opts: {
+    taskId: string;
+    provider: AgentProviderId;
+    profileId: string | null;
+    repoId: string;
+    prompt: string;
+    title: string;
+  }): Promise<ReviewRun | null> {
+    if (starting.value) return null;
+    starting.value = true;
+    error.value = null;
+    try {
+      const summary = await agents.startAcpSession(opts.provider, {
+        repoId: opts.repoId,
+        isolate: false,
+        forceAsk: true,
+        profileId: opts.profileId,
+        focus: false,
+      });
+      if (!summary) {
+        error.value = agents.error ?? 'Could not start the integration review.';
+        return null;
+      }
+      agents.renameSession(summary.id, `Integration review: ${opts.title}`);
+      const billing: AgentBillingMode = summary.billingMode ?? 'unknown';
+      const run: ReviewRun = {
+        reviewSessionId: summary.id,
+        sourceSessionId: `task:${opts.taskId}`,
+        provider: opts.provider,
+        model: null,
+        billingMode: billing,
+        reviewerBillingMode: billing,
+        depth: 'standard',
+        scope: 'workingTree',
+        branch: null,
+        files: [],
+        truncated: false,
+        status: 'running',
+        startedAt: Date.now(),
+        finishedAt: null,
+        report: null,
+        dismissedIds: [],
+        policy: null,
+        requirements: null,
+        sourceTitle: `Integration: ${opts.title}`,
+        chainId: summary.id,
+        round: 1,
+        autoFixRounds: 0,
+        loopEnded: null,
+        treeId: null,
+        approval: null,
+        integrationTaskId: opts.taskId,
+      };
+      runs.value = [...runs.value, run];
+      void agents.sendPromptToSession(summary.id, opts.prompt);
+      return run;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return null;
+    } finally {
+      starting.value = false;
+    }
+  }
+
+  /** Integration reviews recorded against a task, oldest first. */
+  function integrationRunsFor(taskId: string): ReviewRun[] {
+    return runs.value.filter((r) => r.integrationTaskId === taskId);
   }
 
   function isReviewSession(sessionId: string | null): boolean {
@@ -741,6 +818,7 @@ export const useReviewStore = defineStore('review', () => {
   function approvalBlocker(run: ReviewRun | null): string | null {
     if (!run) return 'No review yet.';
     if (run.pull) return 'Pull request reviews are advisory; merge on GitHub.';
+    if (run.integrationTaskId) return "Integration reviews are advisory; approve each repository's own review.";
     if (run.approval) return 'Already committed.';
     if (run.status !== 'done' || !run.report) return 'The review is still running.';
     if (run.report.parseError) return 'The review result could not be read. Run it again.';
@@ -922,6 +1000,8 @@ export const useReviewStore = defineStore('review', () => {
     editorFindings,
     latestForPull,
     startPullReview,
+    startIntegrationReview,
+    integrationRunsFor,
     isLoopActive,
     startReview,
     completeReview,

@@ -156,6 +156,7 @@ fn build(
             repo_id: r.repo_id,
             canonical_root: r.canonical_root,
             diagnostics: None,
+            ..Default::default()
         })
         .collect();
     f.ctx.retrieve_task(

@@ -133,7 +133,8 @@ export interface TaskDetail extends TaskSummary {
   specId: string | null;
   planId: string | null;
   createdMs: number;
-  repos: { repoId: string; baseRef: string | null }[];
+  /** `outOfScopeReason`: taken out of scope after a partial failure (SC-12). */
+  repos: { repoId: string; baseRef: string | null; outOfScopeReason?: string | null }[];
   dependencies: TaskRef[];
   dependents: TaskRef[];
   /** Stable keys of prerequisites that are not completed. */
@@ -223,6 +224,8 @@ export interface OrchestrationRepo {
   layer: number;
   status: OrchestrationRepoStatus;
   sessionId: string | null;
+  /** The task run this repository's session records (task-linked only, SC-12). */
+  taskRunId?: string | null;
 }
 
 /** A cross-repository task: one isolated agent session per repository. */
@@ -235,6 +238,8 @@ export interface Orchestration {
   profileId: string | null;
   /** Layers up to this one were released with "continue anyway" (-1 = none). */
   releasedLayer: number;
+  /** The SC-02 task this orchestration runs (SC-12); null for a plain workspace task. */
+  taskId?: string | null;
   repos: OrchestrationRepo[];
   createdMs: number;
   updatedMs: number;

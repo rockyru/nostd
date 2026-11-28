@@ -31,6 +31,7 @@ import {
 } from '../../utils/tasks';
 import { providerShortLabel } from './providerInstall';
 import TaskContextSection from './TaskContextSection.vue';
+import TaskOrchestrationSection from './TaskOrchestrationSection.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
@@ -366,6 +367,8 @@ function when(ms: number): string {
         </section>
 
         <TaskContextSection :task="detail" />
+
+        <TaskOrchestrationSection :task="detail" />
 
         <section class="td-section" data-testid="task-workflow">
           <div class="td-section-head"><span>Workflow mode</span></div>

@@ -62,7 +62,7 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Task checkpoints (SDD-006: base/head revision per run) | Partial (SC-02: base/head commit per run) | `review_tree_id`, `git_worktrees` | SC-02 (`checkpoint_ref`); richer CE-07 checkpoints in SC-14 |
 | Restart reconciliation (`running` → `interrupted`) | Exists (SC-02, task runs) | frontend marks stale W8 sessions failed (`stores/workspaceTasks.ts`) | SC-02 |
 | Transitions enforced in Rust, optimistic revision | Exists (SC-02) | migration/transaction pattern | SC-02 |
-| Cross-repo delegation per repository worktree | Exists (W8) | `workspace_orchestrations` | SC-12 links tasks to it |
+| Cross-repo delegation per repository worktree | Exists (W8; task-linked since SC-12) | `workspace_orchestrations.task_id`, `workspace_orchestration_repos.task_run_id` | SC-12 |
 | Persisted stages, actual vs inferred shown separately | Exists (SC-06 `stage_runs`) | inferred graph (`orchestrationGraph.ts`) | SC-06 |
 | Workflow modes and gates (Direct unchanged) | Exists (SC-06) | Execution settings dialog | SC-06 |
 
@@ -102,7 +102,7 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Strategy-driven budgets | Exists (SC-08) | existing strategy enum (no second enum); tunable defaults | SC-08 |
 | Inspector Context section with evidence | Exists (SC-08) | Context tab "nostd context package" section, composer text attachment | SC-08 |
 | Stage-specific packages from requirement ids | Exists (SC-09) | SC-08 retrieval + `task_requirements` links, `task_context_build` | SC-09 |
-| Cross-repo retrieval within explicit scope | Missing | SC-01 scope | SC-12 |
+| Cross-repo retrieval within explicit scope | Exists (SC-12, declared edges only) | `declared_expansion`, reason `declared_dependency` | SC-12 |
 
 ### 2.6 Traceability, review, drift (SDD-009/010/015, CE-08)
 

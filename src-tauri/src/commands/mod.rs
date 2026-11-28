@@ -479,18 +479,34 @@ pub fn workspace_template_instantiate(
 
 /// Records a cross-repository task (W8): one entry per selected repository of
 /// the workspace, layered in dependency order. The task text is redacted.
+/// With `task_id` (SC-12) it runs that SC-02 task: its gates (SC-06) must be
+/// met before the first layer is released, and each repository session
+/// records a task run.
 #[tauri::command]
-pub fn workspace_orchestration_create(
-    state: State<'_, AppState>,
+pub async fn workspace_orchestration_create(
+    app: AppHandle,
     group_id: String,
     task: String,
     provider: Provider,
     profile_id: Option<String>,
     repo_ids: Vec<String>,
+    task_id: Option<String>,
 ) -> Result<Orchestration, AppError> {
-    state
-        .storage
-        .create_orchestration(&group_id, &task, provider, profile_id.as_deref(), &repo_ids)
+    on_blocking_thread(app, move |state| {
+        if let Some(tid) = task_id.as_deref() {
+            let t = state.storage.get_task(&group_id, tid)?;
+            crate::specs::workflow::require_gates(&state.storage, &t)?;
+        }
+        state.storage.create_orchestration_for(
+            &group_id,
+            &task,
+            provider,
+            profile_id.as_deref(),
+            &repo_ids,
+            task_id.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -502,31 +518,86 @@ pub fn workspace_orchestration_list(
 }
 
 #[tauri::command]
-pub fn workspace_orchestration_update_repo(
-    state: State<'_, AppState>,
+pub async fn workspace_orchestration_update_repo(
+    app: AppHandle,
     orchestration_id: String,
     repo_id: String,
     status: OrchestrationRepoStatus,
     session_id: Option<String>,
 ) -> Result<Orchestration, AppError> {
-    state.storage.update_orchestration_repo(
-        &orchestration_id,
-        &repo_id,
-        status,
-        session_id.as_deref(),
-    )
+    on_blocking_thread(app, move |state| {
+        let o = state.storage.get_orchestration(&orchestration_id)?;
+        let synced = crate::workspace::task_orchestration::sync_orchestration_run(
+            &state.storage,
+            &o,
+            &repo_id,
+            status,
+            session_id.as_deref(),
+            &|input| start_task_run_checked(state, input),
+        );
+        if let Err(e) = synced {
+            // A refused run start (gates, scope) leaves the repository failed.
+            if status == OrchestrationRepoStatus::Running {
+                state.storage.update_orchestration_repo(
+                    &orchestration_id,
+                    &repo_id,
+                    OrchestrationRepoStatus::Failed,
+                    session_id.as_deref(),
+                )?;
+            }
+            return Err(e);
+        }
+        state.storage.update_orchestration_repo(
+            &orchestration_id,
+            &repo_id,
+            status,
+            session_id.as_deref(),
+        )
+    })
+    .await
 }
 
 /// "Continue anyway": lets `layer` start before earlier layers finished.
+/// Task-linked orchestrations re-check the task's gates first (SC-12).
 #[tauri::command]
-pub fn workspace_orchestration_release_layer(
-    state: State<'_, AppState>,
+pub async fn workspace_orchestration_release_layer(
+    app: AppHandle,
     orchestration_id: String,
     layer: u32,
 ) -> Result<Orchestration, AppError> {
+    on_blocking_thread(app, move |state| {
+        let o = state.storage.get_orchestration(&orchestration_id)?;
+        crate::workspace::task_orchestration::require_orchestration_gates(&state.storage, &o)?;
+        state
+            .storage
+            .release_orchestration_layer(&orchestration_id, layer)
+    })
+    .await
+}
+
+/// Retry: a failed repository goes back to pending; the next scheduling pass
+/// starts a new session (and, for a task, a new task run) there (SC-12).
+#[tauri::command]
+pub fn workspace_orchestration_retry_repo(
+    state: State<'_, AppState>,
+    orchestration_id: String,
+    repo_id: String,
+) -> Result<Orchestration, AppError> {
+    let o = state.storage.get_orchestration(&orchestration_id)?;
+    if let Some(tid) = o.task_id.as_deref() {
+        let t = state.storage.get_task(&o.group_id, tid)?;
+        if t.repos
+            .iter()
+            .any(|r| r.repo_id == repo_id && r.out_of_scope_reason.is_some())
+        {
+            return Err(AppError::InvalidInput(
+                "The repository was marked out of scope for this task".into(),
+            ));
+        }
+    }
     state
         .storage
-        .release_orchestration_layer(&orchestration_id, layer)
+        .retry_orchestration_repo(&orchestration_id, &repo_id)
 }
 
 #[tauri::command]
@@ -754,28 +825,56 @@ pub async fn task_run_start(
     app: AppHandle,
     input: TaskRunStartInput,
 ) -> Result<TaskDetail, AppError> {
-    on_blocking_thread(app, move |state| {
-        require_workspace(state, &input.workspace_id)?;
-        let task = state
-            .storage
-            .get_task(&input.workspace_id, &input.task_id)?;
-        let resolved = resolve_task_scope(state, &task)?;
-        // Workflow gates (SC-06), checked against the files on disk. Direct
-        // mode has none and reads nothing.
-        crate::specs::workflow::require_gates(&state.storage, &task)?;
-        let repo = resolved
-            .repos
-            .iter()
-            .find(|r| r.id == input.repo_id)
-            .ok_or_else(|| {
-                AppError::InvalidInput("The repository is not in the task's scope".into())
-            })?;
-        let base = crate::git::git_status(&repo.canonical_root)
-            .ok()
-            .and_then(|s| s.head_sha);
-        state.storage.start_task_run(&input, base.as_deref())
-    })
-    .await
+    on_blocking_thread(app, move |state| start_task_run_checked(state, &input)).await
+}
+
+/// [`task_run_start`]'s checks and start (also used by task-linked W8
+/// orchestrations, SC-12): scope re-resolved, SC-06 gates read from disk,
+/// base checkpoint = the repository's HEAD.
+fn start_task_run_checked(
+    state: &AppState,
+    input: &TaskRunStartInput,
+) -> Result<TaskDetail, AppError> {
+    require_workspace(state, &input.workspace_id)?;
+    let task = state
+        .storage
+        .get_task(&input.workspace_id, &input.task_id)?;
+    let resolved = resolve_task_scope(state, &task)?;
+    // Workflow gates (SC-06), checked against the files on disk. Direct
+    // mode has none and reads nothing.
+    crate::specs::workflow::require_gates(&state.storage, &task)?;
+    let repo = resolved
+        .repos
+        .iter()
+        .find(|r| r.id == input.repo_id)
+        .ok_or_else(|| {
+            AppError::InvalidInput("The repository is not in the task's scope".into())
+        })?;
+    let base = crate::git::git_status(&repo.canonical_root)
+        .ok()
+        .and_then(|s| s.head_sha);
+    state.storage.start_task_run(input, base.as_deref())
+}
+
+/// Marks one of a task's repositories out of scope (with a reason) or back
+/// in scope, after a partial failure (SC-12).
+#[tauri::command]
+pub fn task_repo_set_scope(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    task_id: String,
+    expected_revision: i64,
+    repo_id: String,
+    out_of_scope_reason: Option<String>,
+) -> Result<TaskDetail, AppError> {
+    require_workspace(&state, &workspace_id)?;
+    state.storage.set_task_repo_scope(
+        &workspace_id,
+        &task_id,
+        expected_revision,
+        &repo_id,
+        out_of_scope_reason.as_deref(),
+    )
 }
 
 #[tauri::command]

@@ -183,6 +183,10 @@ pub struct ReviewRunDoc {
     /// Task-linked review (SC-11): the spec and plan revisions it reviewed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_link: Option<ReviewTaskLink>,
+    /// Integration review of a workspace task (SC-12): its findings are
+    /// recorded against this SC-02 task. Advisory; never committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration_task_id: Option<String>,
 }
 
 /// The task / spec / plan revisions of a task-linked review (SC-11). Set by
@@ -524,6 +528,9 @@ impl ReviewRunDoc {
             a.message = clean_text(&a.message, MAX_COMMIT_MESSAGE_CHARS, true);
             a.pull_url = a.pull_url.as_deref().map(|u| clean_line(u, 2_000));
         }
+        if let Some(t) = self.integration_task_id.as_deref() {
+            validate_key("task id", t)?;
+        }
         if let Some(l) = self.task_link.as_mut() {
             validate_key("task id", &l.task_id)?;
             validate_key("task run id", &l.task_run_id)?;
@@ -756,9 +763,9 @@ fn upsert_run(
         "INSERT INTO review_runs (
             id, source_session_id, workdir, chain_id, round, scope, tree_id, branch,
             base_ref, head_ref, pull_number, provider, model, state, verdict, summary,
-            created_ms, completed_ms, updated_ms, task_run_id, run_json
+            created_ms, completed_ms, updated_ms, task_run_id, run_json, task_id
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                   ?17, ?18, ?19, ?20, ?21)
+                   ?17, ?18, ?19, ?20, ?21, ?22)
          ON CONFLICT(id) DO UPDATE SET
             workdir = excluded.workdir,
             tree_id = excluded.tree_id,
@@ -774,6 +781,7 @@ fn upsert_run(
             completed_ms = excluded.completed_ms,
             updated_ms = excluded.updated_ms,
             task_run_id = COALESCE(excluded.task_run_id, review_runs.task_run_id),
+            task_id = COALESCE(excluded.task_id, review_runs.task_id),
             run_json = excluded.run_json",
         params![
             doc.review_session_id,
@@ -797,13 +805,15 @@ fn upsert_run(
             now,
             task_run_id,
             json,
+            doc.integration_task_id,
         ],
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(f, _)
-            if task_run_id.is_some() && f.code == rusqlite::ErrorCode::ConstraintViolation =>
+            if (task_run_id.is_some() || doc.integration_task_id.is_some())
+                && f.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
-            invalid("Unknown task run")
+            invalid("Unknown task run or task")
         }
         other => map_sqlite_err(other),
     })?;
@@ -1144,6 +1154,11 @@ impl StorageService {
         if doc.pull.is_some() || doc.scope == ReviewDiffScope::Branch {
             return Err(invalid("Pull request reviews are advisory"));
         }
+        if doc.integration_task_id.is_some() {
+            return Err(invalid(
+                "Integration reviews are advisory; approve each repository's own review",
+            ));
+        }
         if doc.tree_id.as_deref() != Some(tree_id) {
             return Err(AppError::Conflict(
                 "The approval does not match the reviewed change set".into(),
@@ -1430,6 +1445,36 @@ impl StorageService {
         validate_key("review id", run_id)?;
         let conn = self.lock_conn()?;
         load_record(&conn, run_id)
+    }
+
+    /// Integration reviews recorded against a task (SC-12), newest first.
+    pub fn integration_reviews_for_task(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<ReviewRunRecord>, AppError> {
+        validate_key("task id", task_id)?;
+        let conn = self.lock_conn()?;
+        let ids: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id FROM review_runs WHERE task_id = ?1
+                     ORDER BY created_ms DESC, id DESC LIMIT 20",
+                )
+                .map_err(map_sqlite_err)?;
+            let rows = stmt
+                .query_map(params![task_id], |r| r.get::<_, String>(0))
+                .map_err(map_sqlite_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_sqlite_err)?;
+            rows
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(r) = load_record(&conn, &id)? {
+                out.push(r);
+            }
+        }
+        Ok(out)
     }
 
     /// The newest review linked to a task run (SC-11 drift).
@@ -2405,6 +2450,36 @@ mod tests {
             .unwrap();
         assert!(v >= 20);
         assert_eq!(s.list_review_approvals("r1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn integration_review_findings_are_recorded_against_the_task_and_never_approved() {
+        let s = svc();
+        {
+            let conn = s.lock_conn().unwrap();
+            conn.execute_batch(
+                "INSERT INTO workspace_groups (id, name, active_repo_id, last_opened_ms, created_ms)
+                     VALUES ('g1', 'W', NULL, 1, 1);
+                 INSERT INTO tasks (id, workspace_id, seq, stable_key, title, description, state,
+                     workflow_mode, revision, created_ms, updated_ms)
+                     VALUES ('t1', 'g1', 1, 'TASK-0001', 'T', '', 'running', 'direct', 1, 1, 1);",
+            )
+            .unwrap();
+        }
+        let mut v = run_json("int-1", 100);
+        v["integrationTaskId"] = json!("t1");
+        v["treeId"] = serde_json::Value::Null;
+        s.save_review_run(v, None).unwrap();
+        let recs = s.integration_reviews_for_task("t1").unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].findings.len(), 2);
+        assert_eq!(recs[0].run.integration_task_id.as_deref(), Some("t1"));
+        assert!(s
+            .record_review_approval("int-1", &tree(), ApprovalDecision::Approved)
+            .is_err());
+        let mut bad = run_json("int-2", 100);
+        bad["integrationTaskId"] = json!("nope");
+        assert!(s.save_review_run(bad, None).is_err());
     }
 
     #[test]
