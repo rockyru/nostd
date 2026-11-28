@@ -25,6 +25,11 @@ pub use tasks::{
     RunState, TaskCreateInput, TaskDetail, TaskPage, TaskRun, TaskRunFinishInput,
     TaskRunStartInput, TaskState, TaskSummary,
 };
+mod review;
+pub use review::{
+    ApprovalClaim, ApprovalDecision, FindingStatus, LegacyImportCounts, ReviewApprovalRow,
+    ReviewFindingRow, ReviewRunRecord,
+};
 mod templates;
 pub use templates::{StructureEntry, WorkspaceTemplate};
 
@@ -1827,7 +1832,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 13;
+const LATEST_SCHEMA_VERSION: u32 = 14;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2391,6 +2396,87 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (13, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v14: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 14",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 14 && has_v14.is_none() {
+        // Review evidence in SQLite (SC-03, ADR 0003 decision 3): runs keep
+        // the frontend's run document (with the full report) plus indexed
+        // columns; findings and approvals are derived rows. An approval is
+        // single use (`consumed_ms`). A run may link the task run it reviewed.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS review_runs (
+                id TEXT PRIMARY KEY,
+                source_session_id TEXT NOT NULL,
+                workdir TEXT,
+                chain_id TEXT NOT NULL,
+                round INTEGER NOT NULL,
+                scope TEXT NOT NULL CHECK (scope IN ('workingTree', 'staged', 'branch')),
+                tree_id TEXT,
+                branch TEXT,
+                base_ref TEXT,
+                head_ref TEXT,
+                pull_number INTEGER,
+                provider TEXT NOT NULL,
+                model TEXT,
+                state TEXT NOT NULL CHECK (state IN ('running', 'done', 'cancelled')),
+                verdict TEXT,
+                summary TEXT NOT NULL DEFAULT '',
+                created_ms INTEGER NOT NULL,
+                completed_ms INTEGER,
+                updated_ms INTEGER NOT NULL,
+                task_run_id TEXT REFERENCES task_runs(id) ON DELETE SET NULL,
+                run_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_review_runs_created
+                ON review_runs(created_ms DESC);
+            CREATE INDEX IF NOT EXISTS idx_review_runs_source
+                ON review_runs(source_session_id, created_ms DESC);
+            CREATE INDEX IF NOT EXISTS idx_review_runs_workdir
+                ON review_runs(workdir, created_ms DESC);
+            CREATE INDEX IF NOT EXISTS idx_review_runs_chain ON review_runs(chain_id, round);
+            CREATE INDEX IF NOT EXISTS idx_review_runs_task_run ON review_runs(task_run_id);
+            CREATE TABLE IF NOT EXISTS review_findings (
+                run_id TEXT NOT NULL REFERENCES review_runs(id) ON DELETE CASCADE,
+                finding_id TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                category TEXT NOT NULL,
+                file TEXT,
+                line INTEGER,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open'
+                    CHECK (status IN ('open', 'resolved', 'dismissed')),
+                dismissal_reason TEXT,
+                updated_ms INTEGER NOT NULL,
+                PRIMARY KEY (run_id, finding_id)
+            );
+            CREATE TABLE IF NOT EXISTS review_approvals (
+                id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL REFERENCES review_runs(id) ON DELETE CASCADE,
+                tree_id TEXT NOT NULL,
+                decision TEXT NOT NULL CHECK (decision IN ('approved', 'rejected')),
+                decided_ms INTEGER NOT NULL,
+                consumed_ms INTEGER,
+                target_ref TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_review_approvals_run
+                ON review_approvals(run_id, decided_ms DESC);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (14, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

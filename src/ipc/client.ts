@@ -1231,6 +1231,8 @@ export async function agentReviewCommit(params: {
   scope: import('./types').ReviewDiffScope;
   approvedTree: string;
   message: string;
+  /** The stored review whose recorded approval this commit consumes. */
+  reviewRunId: string;
 }): Promise<import('./types').ReviewCommitResult> {
   return invoke('agent_review_commit', params);
 }
@@ -1440,4 +1442,50 @@ export async function onContextIndexProgress(
   return listen<ContextIndexProgress>('context:index-progress', (event) =>
     handler(event.payload),
   );
+}
+
+// SC-03: review evidence persisted in SQLite.
+export async function reviewRunSave<Run>(
+  run: Run,
+  taskRunId: string | null = null,
+): Promise<import('./types').ReviewRunRecord<Run>> {
+  return invoke('review_run_save', { run, taskRunId });
+}
+
+export async function reviewRunList<Run>(
+  filter: { sourceSessionId?: string | null; workdir?: string | null; limit?: number } = {},
+): Promise<import('./types').ReviewRunRecord<Run>[]> {
+  return invoke('review_run_list', {
+    sourceSessionId: filter.sourceSessionId ?? null,
+    workdir: filter.workdir ?? null,
+    limit: filter.limit ?? null,
+  });
+}
+
+export async function reviewRunDelete(runId: string): Promise<void> {
+  return invoke('review_run_delete', { runId });
+}
+
+export async function reviewFindingSetStatus(
+  runId: string,
+  findingId: string,
+  status: import('./types').ReviewFindingStatus,
+  reason: string | null = null,
+): Promise<import('./types').ReviewFindingRow> {
+  return invoke('review_finding_set_status', { runId, findingId, status, reason });
+}
+
+export async function reviewApprovalRecord(
+  runId: string,
+  treeId: string,
+  decision: import('./types').ReviewApprovalDecision,
+): Promise<import('./types').ReviewApprovalRow> {
+  return invoke('review_approval_record', { runId, treeId, decision });
+}
+
+/** One-time import of the legacy localStorage review runs (idempotent by run id). */
+export async function reviewImportLegacy(
+  runs: unknown[],
+): Promise<import('./types').ReviewLegacyImportCounts> {
+  return invoke('review_import_legacy', { runs });
 }

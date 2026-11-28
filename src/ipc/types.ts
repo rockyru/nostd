@@ -1273,3 +1273,48 @@ export interface ContextSearchHit {
   /** Characters / 4; an estimate, not a tokenizer count. */
   estimatedTokens: number;
 }
+
+// SC-03: review evidence persisted in SQLite.
+export type ReviewFindingStatus = 'open' | 'resolved' | 'dismissed';
+export type ReviewApprovalDecision = 'approved' | 'rejected';
+
+export interface ReviewFindingRow {
+  runId: string;
+  findingId: string;
+  severity: ReviewSeverity;
+  category: string;
+  file: string | null;
+  line: number | null;
+  title: string;
+  status: ReviewFindingStatus;
+  dismissalReason: string | null;
+  updatedMs: number;
+}
+
+/**
+ * A stored review run. `run` is the frontend `ReviewRun` document (see
+ * `src/stores/review.ts`) with dismissed ids rebuilt from the finding rows.
+ */
+export interface ReviewRunRecord<Run = unknown> {
+  run: Run;
+  taskRunId: string | null;
+  findings: ReviewFindingRow[];
+}
+
+export interface ReviewApprovalRow {
+  id: string;
+  runId: string;
+  treeId: string;
+  decision: ReviewApprovalDecision;
+  decidedMs: number;
+  consumedMs: number | null;
+  targetRef: string | null;
+}
+
+export interface ReviewLegacyImportCounts {
+  imported: number;
+  skipped: number;
+  rejected: number;
+  /** Positions (in the sent array) of the rejected rows. */
+  rejectedIndexes: number[];
+}

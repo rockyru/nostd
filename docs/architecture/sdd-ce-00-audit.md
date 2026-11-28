@@ -23,9 +23,9 @@ Legend: **Exists** (meets the need, reuse as is) · **Partial** (reuse, extend) 
 | Workflow mode (direct / plan-first / spec) | **Missing** | No concept today. |
 | Independent review | Exists | Fresh reviewer session, structured report (`agents/review.rs`), severities, category `passed/findings/notApplicable/notChecked`, repo policy from `nostd.yaml`. |
 | Review change-set binding | Exists (content only) | `review_tree_id` (`git write-tree` on a temp index, `git/review.rs` ~274); `git_commit_approved` (`git/review.rs` ~300, behind the `agent_review_commit` command) refuses a changed tree. The binding does not include artifact revisions or the target branch. |
-| Review persistence, finding status | Partial | Review runs, approvals and dismissals live in **localStorage** (`nostd.review.runs`, max 40, `src/stores/review.ts` ~98). Findings have no status; dismissals are a side list. Auto-fix rounds default to 2, user-adjustable 1–5 (`clampAutoFixRounds`, `MAX_AUTO_FIX_ROUNDS = 5`, `src/utils/codeReview.ts` ~105; default in `stores/review.ts` ~185). |
+| Review persistence, finding status | Exists (SC-03) | Review runs, findings (`open/resolved/dismissed`) and single-use approvals in SQLite v14 (`storage/review.rs`); legacy `nostd.review.runs` imported once. Before SC-03: localStorage, max 40, dismissals a side list. Auto-fix rounds default to 2, user-adjustable 1–5 (`clampAutoFixRounds`, `MAX_AUTO_FIX_ROUNDS = 5`, `src/utils/codeReview.ts` ~105; default in `stores/review.ts` ~185). |
 | Requirements given to reviewer | Partial | Optional free-text `requirements`, taken from the first user message (`review.rs` ~118, `codeReview.ts` ~72). |
-| Approval records | Partial | Agent permission decisions are in memory only; Ops actions persist `approved_by_user` (v4, v5); commit approval in localStorage. |
+| Approval records | Partial | Agent permission decisions are in memory only; Ops actions persist `approved_by_user` (v4, v5); commit approvals persist in `review_approvals` and are consumed by `agent_review_commit` (SC-03). |
 | File search | Exists | Allowlisted ripgrep with walk fallback, 500 result cap (`workspace/search.rs`); per repo `repo_search`. |
 | File watcher | Exists | `notify` 9 (`workspace/watcher.rs`). |
 | Code index (FTS5 / symbols) | Partial (SC-07) | Opt-in FTS5 line-chunk index in `context.db` (`src-tauri/src/context/`); FTS5 in the bundled SQLite confirmed by a runtime test. No Tree-sitter or symbol index. |
@@ -108,7 +108,7 @@ Each row is one requirement from the specs, mapped to its current state, what is
 
 | Requirement | State | Reuse | Slice |
 |---|---|---|---|
-| Review runs and findings in SQLite with status | Partial (localStorage) | `ReviewRun` shape, `review.rs` parser | SC-03 |
+| Review runs and findings in SQLite with status | Exists (SC-03) | `ReviewRun` shape, `review.rs` parser | SC-03 |
 | Requirement → AC → task → evidence relations | Missing | — | SC-10 |
 | Per-repository validation command | Missing (W9 shows "no check configured") | `nostd.yaml` | SC-10 |
 | Coverage states, no false passes, N/A ≠ 100% | Missing | — | SC-10 |

@@ -267,11 +267,17 @@ test.describe('agents workspace and provider picker', () => {
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({ base: 'develop', draft: true, title: 'Bound the agent event queue', approvedSha: 'c0ffee'.padEnd(40, '0') });
 
-    // The approval survives a reload.
+    // The approval was recorded, consumed by the commit, and survives a
+    // reload (stored through review_run_save, not localStorage).
     await page.reload();
     await page.getByRole('tab', { name: 'Agents' }).click();
-    const runs = await page.evaluate(() => JSON.parse(localStorage.getItem('nostd.review.runs') ?? '[]'));
-    expect(runs.at(-1).approval.message).toBe('Bound the agent event queue');
+    const db = await page.evaluate(
+      () => (window as unknown as { __nostdReviewDb: { runs: Array<{ approval: { message: string } | null }>; approvals: Array<{ consumedMs: number | null }> } }).__nostdReviewDb,
+    );
+    expect(db.runs.at(-1)?.approval?.message).toBe('Bound the agent event queue');
+    expect(db.approvals).toHaveLength(1);
+    expect(db.approvals[0].consumedMs).not.toBeNull();
+    expect(await page.evaluate(() => localStorage.getItem('nostd.review.runs'))).toBeNull();
 
     tracker.assertClean();
   });

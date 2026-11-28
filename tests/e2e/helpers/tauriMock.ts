@@ -256,6 +256,24 @@ export async function installTauriMock(
         updatedMs: number;
       };
       const mockTasks: MockTask[] = [];
+
+      // SC-03: stored review runs and approvals, in memory and mirrored to
+      // sessionStorage so they survive a reload like the SQLite tables do.
+      type MockReviewRun = Record<string, unknown> & { reviewSessionId: string; startedAt: number };
+      type MockApproval = { id: string; runId: string; treeId: string; decision: string; decidedMs: number; consumedMs: number | null; targetRef: string | null };
+      const REVIEW_MOCK_KEY = '__nostdMock.reviews';
+      const reviewDb: { runs: MockReviewRun[]; approvals: MockApproval[] } = (() => {
+        try {
+          const v = JSON.parse(sessionStorage.getItem(REVIEW_MOCK_KEY) ?? 'null');
+          if (v && Array.isArray(v.runs) && Array.isArray(v.approvals)) return v;
+        } catch {
+          // fall through
+        }
+        return { runs: [], approvals: [] };
+      })();
+      const saveReviewDb = () => sessionStorage.setItem(REVIEW_MOCK_KEY, JSON.stringify(reviewDb));
+      (window as unknown as { __nostdReviewDb?: typeof reviewDb }).__nostdReviewDb = reviewDb;
+      const reviewRecord = (run: MockReviewRun) => ({ run, taskRunId: null, findings: [] });
       let taskClock = 0;
       const taskSummary = (t: MockTask) => ({
         id: t.id,
@@ -1062,8 +1080,88 @@ export async function installTauriMock(
             const w = window as unknown as { __nostdTreeId?: string };
             return w.__nostdTreeId ?? 'a'.repeat(40);
           }
-          case 'agent_review_commit':
-            return { sha: 'c0ffee'.padEnd(40, '0'), branch: 'feat/e2e-demo' };
+          case 'agent_review_commit': {
+            // Like the backend: only against a recorded, unused approval.
+            const approval = reviewDb.approvals.find(
+              (a) => a.runId === args.reviewRunId && a.treeId === args.approvedTree && a.decision === 'approved' && a.consumedMs === null,
+            );
+            if (!approval) throw { code: 'CONFLICT', message: 'No unused approval for this review. Approve it again.' };
+            const sha = 'c0ffee'.padEnd(40, '0');
+            approval.consumedMs = Date.now();
+            approval.targetRef = sha;
+            saveReviewDb();
+            return { sha, branch: 'feat/e2e-demo' };
+          }
+          case 'review_run_save': {
+            const run = args.run as MockReviewRun;
+            const i = reviewDb.runs.findIndex((r) => r.reviewSessionId === run.reviewSessionId);
+            if (i >= 0) reviewDb.runs[i] = run;
+            else reviewDb.runs.push(run);
+            saveReviewDb();
+            return reviewRecord(run);
+          }
+          case 'review_run_list': {
+            const limit = Math.min(Number(args.limit ?? 100) || 100, 100);
+            return reviewDb.runs
+              .filter((r) => !args.sourceSessionId || r.sourceSessionId === args.sourceSessionId)
+              .filter((r) => !args.workdir || r.workdir === args.workdir)
+              .sort((a, b) => b.startedAt - a.startedAt)
+              .slice(0, limit)
+              .map(reviewRecord);
+          }
+          case 'review_run_delete': {
+            reviewDb.runs = reviewDb.runs.filter((r) => r.reviewSessionId !== args.runId);
+            reviewDb.approvals = reviewDb.approvals.filter((a) => a.runId !== args.runId);
+            saveReviewDb();
+            return null;
+          }
+          case 'review_finding_set_status':
+            return {
+              runId: args.runId,
+              findingId: args.findingId,
+              severity: 'info',
+              category: 'quality',
+              file: null,
+              line: null,
+              title: '',
+              status: args.status,
+              dismissalReason: args.status === 'dismissed' ? (args.reason ?? null) : null,
+              updatedMs: Date.now(),
+            };
+          case 'review_approval_record': {
+            const run = reviewDb.runs.find((r) => r.reviewSessionId === args.runId);
+            if (!run) throw { code: 'NOT_FOUND', message: `Review run ${String(args.runId)}` };
+            if (run.treeId !== args.treeId) throw { code: 'CONFLICT', message: 'The approval does not match the reviewed change set' };
+            const approval: MockApproval = {
+              id: `appr-${reviewDb.approvals.length + 1}`,
+              runId: String(args.runId),
+              treeId: String(args.treeId),
+              decision: String(args.decision),
+              decidedMs: Date.now(),
+              consumedMs: null,
+              targetRef: null,
+            };
+            reviewDb.approvals.push(approval);
+            saveReviewDb();
+            return approval;
+          }
+          case 'review_import_legacy': {
+            const counts = { imported: 0, skipped: 0, rejected: 0, rejectedIndexes: [] as number[] };
+            for (const [i, row] of ((args.runs as unknown[]) ?? []).entries()) {
+              const r = row as MockReviewRun;
+              if (!r || typeof r.reviewSessionId !== 'string') {
+                counts.rejected += 1;
+                counts.rejectedIndexes.push(i);
+              }
+              else if (reviewDb.runs.some((x) => x.reviewSessionId === r.reviewSessionId)) counts.skipped += 1;
+              else {
+                reviewDb.runs.push(r);
+                counts.imported += 1;
+              }
+            }
+            saveReviewDb();
+            return counts;
+          }
           case 'agent_parse_review': {
             const out = String(args.agentOutput ?? '');
             if (!out.includes('nostd-review')) {

@@ -2053,7 +2053,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(v, 13);
+        assert_eq!(v, super::super::LATEST_SCHEMA_VERSION as i64);
         drop(conn);
         assert_eq!(svc.list_tasks("g1", None, None, None).unwrap().total, 0);
     }

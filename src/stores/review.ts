@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue';
+import { computed, ref, toRaw, watch } from 'vue';
 import { defineStore } from 'pinia';
 import {
   agentBuildReview,
@@ -8,6 +8,10 @@ import {
   agentReviewTreeId,
   formatIpcError,
   projectConfigLoad,
+  reviewApprovalRecord,
+  reviewImportLegacy,
+  reviewRunList,
+  reviewRunSave,
 } from '../ipc/client';
 import type {
   AgentBillingMode,
@@ -84,6 +88,8 @@ export interface ReviewRun {
    * checked. Reports saved before that rule have no value.
    */
   reportSchema?: 2;
+  /** Set by the backend when content was dropped to fit the storage bound. */
+  storageTruncated?: boolean;
 }
 
 export interface ReviewApproval {
@@ -95,8 +101,19 @@ export interface ReviewApproval {
   pullUrl?: string | null;
 }
 
-const RUNS_KEY = 'nostd.review.runs';
-const MAX_SAVED_RUNS = 40;
+/**
+ * Legacy localStorage key. Review runs now live in SQLite (SC-03); on first
+ * load this key is imported once, then removed.
+ */
+export const LEGACY_RUNS_KEY = 'nostd.review.runs';
+/** Legacy rows the import rejected, kept as a backup. */
+export const LEGACY_REJECTED_KEY = 'nostd.review.runs.rejected';
+/** Set after the legacy runs were imported (value: when). */
+export const RUNS_MIGRATED_KEY = 'nostd.review.runsMigrated';
+/** Runs loaded at startup (newest). */
+const MAX_LOADED_RUNS = 100;
+/** Most legacy rows sent to the import (the old store kept 40). */
+const MAX_LEGACY_ROWS = 500;
 
 /**
  * Reports parsed before the reviewer had to list what it checked treated
@@ -112,38 +129,34 @@ function withoutUnprovenPasses(report: ReviewReport): ReviewReport {
   };
 }
 
-function loadSavedRuns(): ReviewRun[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(RUNS_KEY) ?? '[]') as ReviewRun[];
-    if (!Array.isArray(parsed)) return [];
-    // A review still running at shutdown can't finish: its session is gone.
-    return parsed.map((r) =>
-      r.status === 'running'
-        ? {
-            ...r,
-            status: 'done' as const,
-            finishedAt: r.finishedAt ?? Date.now(),
-            report: r.report ?? {
-              verdict: 'unknown' as const,
-              summary: '',
-              findings: [],
-              categories: [],
-              parseError: 'The review was interrupted when nostd closed. Run it again.',
-            },
-            loopEnded: r.autoFixRounds > 0 && !r.loopEnded ? 'Interrupted when nostd closed.' : r.loopEnded,
-          }
-        : {
-            ...r,
-            report: r.report && !r.reportSchema ? withoutUnprovenPasses(r.report) : r.report,
-            treeId: r.treeId ?? null,
-            approval: r.approval ?? null,
-            model: r.model ?? null,
-            reviewerBillingMode: r.reviewerBillingMode ?? r.billingMode,
-          },
-    );
-  } catch {
-    return [];
-  }
+/**
+ * Prepares a stored run for display. A review still running at shutdown
+ * can't finish: its session is gone. Reports from before the "listed as
+ * checked" rule never show categories as passed.
+ */
+function normalizeLoaded(r: ReviewRun): ReviewRun {
+  return r.status === 'running'
+    ? {
+        ...r,
+        status: 'done' as const,
+        finishedAt: r.finishedAt ?? Date.now(),
+        report: r.report ?? {
+          verdict: 'unknown' as const,
+          summary: '',
+          findings: [],
+          categories: [],
+          parseError: 'The review was interrupted when nostd closed. Run it again.',
+        },
+        loopEnded: r.autoFixRounds > 0 && !r.loopEnded ? 'Interrupted when nostd closed.' : r.loopEnded,
+      }
+    : {
+        ...r,
+        report: r.report && !r.reportSchema ? withoutUnprovenPasses(r.report) : r.report,
+        treeId: r.treeId ?? null,
+        approval: r.approval ?? null,
+        model: r.model ?? null,
+        reviewerBillingMode: r.reviewerBillingMode ?? r.billingMode,
+      };
 }
 
 const AUTO_FIX_KEY = 'nostd.review.autoFixApi';
@@ -167,12 +180,103 @@ function loadReviewers(): Partial<Record<string, ReviewerChoice>> {
  */
 export const useReviewStore = defineStore('review', () => {
   const agents = useAgentsStore();
-  const runs = ref<ReviewRun[]>(loadSavedRuns());
-  watch(
-    runs,
-    (v) => localStorage.setItem(RUNS_KEY, JSON.stringify(v.slice(-MAX_SAVED_RUNS))),
-    { deep: false },
-  );
+  const runs = ref<ReviewRun[]>([]);
+
+  // Persistence (SC-03): every changed run object is saved to SQLite. Runs
+  // are replaced, never mutated, so a changed reference means a change.
+  // Writes run one at a time, and only the latest version of a run is sent.
+  const savedRefs = new Map<string, ReviewRun>();
+  const pendingSaves = new Map<string, ReviewRun>();
+  /** The last failed save per run, until a later save of it succeeds. */
+  const saveErrors = new Map<string, unknown>();
+  let writes: Promise<void> = Promise.resolve();
+
+  function persist(list: ReviewRun[]): void {
+    for (const item of list) {
+      // Compare raw objects: reading the ref yields reactive proxies.
+      const r = toRaw(item);
+      const id = r.reviewSessionId;
+      if (savedRefs.get(id) === r) continue;
+      savedRefs.set(id, r);
+      const queued = pendingSaves.has(id);
+      pendingSaves.set(id, r);
+      if (queued) continue;
+      writes = writes.then(async () => {
+        const latest = pendingSaves.get(id);
+        pendingSaves.delete(id);
+        if (!latest) return;
+        try {
+          await reviewRunSave(latest);
+          saveErrors.delete(id);
+        } catch (err) {
+          saveErrors.set(id, err);
+          // Forget the failed version so the next change or flush retries it.
+          if (savedRefs.get(id) === latest) savedRefs.delete(id);
+          console.warn(`nostd: could not save review ${id}: ${formatIpcError(err)}`);
+        }
+      });
+    }
+  }
+  watch(runs, (v) => persist(v), { deep: false });
+
+  /**
+   * Resolves once every change made so far is written (failed saves are
+   * retried). With `runId`, rejects with that run's save error if it still
+   * could not be saved.
+   */
+  async function flushSaves(runId?: string): Promise<void> {
+    persist(runs.value);
+    await writes;
+    if (runId && saveErrors.has(runId)) throw saveErrors.get(runId);
+  }
+
+  /**
+   * Moves the legacy localStorage runs into SQLite once. The key is removed
+   * only after the import succeeded; on failure it stays for the next start.
+   */
+  async function migrateLegacy(): Promise<void> {
+    const raw = localStorage.getItem(LEGACY_RUNS_KEY);
+    if (raw === null) return;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new Error('the saved reviews are not a list');
+      const rows = parsed.slice(-MAX_LEGACY_ROWS);
+      const counts = await reviewImportLegacy(rows);
+      if (counts.rejected > 0) {
+        // Keep what could not be imported rather than losing it.
+        const rejected = new Set(counts.rejectedIndexes ?? []);
+        const backup = rejected.size ? rows.filter((_, i) => rejected.has(i)) : rows;
+        localStorage.setItem(LEGACY_REJECTED_KEY, JSON.stringify(backup));
+        console.warn(`nostd: ${counts.rejected} saved review(s) could not be imported; kept in ${LEGACY_REJECTED_KEY}`);
+      }
+      localStorage.removeItem(LEGACY_RUNS_KEY);
+      localStorage.setItem(RUNS_MIGRATED_KEY, String(Date.now()));
+    } catch (err) {
+      console.warn(`nostd: saved reviews were not moved to the database yet: ${formatIpcError(err)}`);
+    }
+  }
+
+  async function hydrate(): Promise<void> {
+    await migrateLegacy();
+    try {
+      const records = await reviewRunList<ReviewRun>({ limit: MAX_LOADED_RUNS });
+      const inMemory = new Set(runs.value.map((r) => r.reviewSessionId));
+      const loaded: ReviewRun[] = [];
+      for (const rec of [...records].reverse()) {
+        const id = rec.run.reviewSessionId;
+        if (inMemory.has(id)) continue;
+        const run = normalizeLoaded(rec.run);
+        // Interrupted runs are saved back as finished; the rest are as stored.
+        if (run.status === rec.run.status) savedRefs.set(id, run);
+        loaded.push(run);
+      }
+      if (loaded.length) runs.value = [...loaded, ...runs.value];
+    } catch (err) {
+      console.warn(`nostd: could not load saved reviews: ${formatIpcError(err)}`);
+    }
+  }
+  /** Settles once saved runs are loaded (or loading failed). */
+  const ready: Promise<void> = hydrate();
   const starting = ref(false);
   const committing = ref(false);
   const publishing = ref(false);
@@ -651,11 +755,16 @@ export const useReviewStore = defineStore('review', () => {
     committing.value = true;
     error.value = null;
     try {
+      // The backend only commits against a recorded, unused approval of the
+      // stored review, so the run (with its dismissals) must be saved first.
+      await flushSaves(run.reviewSessionId);
+      await reviewApprovalRecord(run.reviewSessionId, run.treeId as string, 'approved');
       const res = await agentReviewCommit({
         sourceSessionId: run.sourceSessionId,
         scope: run.scope,
         approvedTree: run.treeId as string,
         message,
+        reviewRunId: run.reviewSessionId,
       });
       patch(reviewSessionId, {
         approval: { approvedAt: Date.now(), sha: res.sha, branch: res.branch, message: message.trim() },
@@ -748,6 +857,8 @@ export const useReviewStore = defineStore('review', () => {
 
   return {
     runs,
+    ready,
+    flushSaves,
     starting,
     committing,
     publishing,

@@ -64,6 +64,10 @@ use crate::storage::{
     TaskPage, TaskRunFinishInput, TaskRunStartInput, TaskState, WorkspaceGroup,
     WorkspaceGroupRepoUpdate, WorkspaceRecord, WorkspaceSessionState, WorkspaceTemplate,
 };
+use crate::storage::{
+    ApprovalClaim, ApprovalDecision, FindingStatus, LegacyImportCounts, ReviewApprovalRow,
+    ReviewFindingRow, ReviewRunRecord,
+};
 use crate::terminal::PtyManager;
 use crate::workspace::dependency_graph::DependencyOrder;
 use crate::workspace::scope;
@@ -2745,13 +2749,17 @@ pub async fn agent_review_tree_id(
 
 /// Commits the reviewed changes after the user clicks "Approve & commit".
 /// Never called automatically; refuses if the files changed since the review.
+/// Also requires the recorded, unused approval of that review (SC-03): it is
+/// claimed before the commit, kept on success and released on failure.
 #[tauri::command]
 pub async fn agent_review_commit(
+    app: AppHandle,
     state: State<'_, AppState>,
     source_session_id: Option<String>,
     scope: git::ReviewDiffScope,
     approved_tree: String,
     message: String,
+    review_run_id: String,
 ) -> Result<git::ReviewCommitResult, AppError> {
     let roots = agent_repo_roots(&state)?;
     let dir = match source_session_id.as_deref() {
@@ -2762,7 +2770,16 @@ pub async fn agent_review_commit(
         if agent_root_for(&roots, &dir)?.is_none() {
             return Err(AppError::PathEscape(dir.to_string_lossy().to_string()));
         }
-        git::git_commit_approved(&dir, scope, &approved_tree, &message)
+        app.state::<AppState>().storage.commit_approved_review(
+            &dir,
+            &ApprovalClaim {
+                run_id: &review_run_id,
+                source_session_id: source_session_id.as_deref().unwrap_or_default(),
+                scope,
+                approved_tree: &approved_tree,
+            },
+            &message,
+        )
     })
     .await
     .map_err(|e| AppError::AgentError(format!("Commit task failed: {e}")))?
@@ -2793,6 +2810,79 @@ pub async fn agent_review_publish(
     })
     .await
     .map_err(|e| AppError::AgentError(format!("Publish task failed: {e}")))?
+}
+
+/// Saves (inserts or updates) one review run document (SC-03).
+#[tauri::command]
+pub async fn review_run_save(
+    app: AppHandle,
+    run: serde_json::Value,
+    task_run_id: Option<String>,
+) -> Result<ReviewRunRecord, AppError> {
+    on_blocking_thread(app, move |state| {
+        state.storage.save_review_run(run, task_run_id.as_deref())
+    })
+    .await
+}
+
+/// Newest review runs first, optionally for one session or working folder.
+#[tauri::command]
+pub async fn review_run_list(
+    app: AppHandle,
+    source_session_id: Option<String>,
+    workdir: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<ReviewRunRecord>, AppError> {
+    on_blocking_thread(app, move |state| {
+        state
+            .storage
+            .list_review_runs(source_session_id.as_deref(), workdir.as_deref(), limit)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn review_run_delete(state: State<'_, AppState>, run_id: String) -> Result<(), AppError> {
+    state.storage.delete_review_run(&run_id)
+}
+
+#[tauri::command]
+pub fn review_finding_set_status(
+    state: State<'_, AppState>,
+    run_id: String,
+    finding_id: String,
+    status: FindingStatus,
+    reason: Option<String>,
+) -> Result<ReviewFindingRow, AppError> {
+    state
+        .storage
+        .set_review_finding_status(&run_id, &finding_id, status, reason.as_deref())
+}
+
+/// Records the user's approval (or rejection) of a review's exact tree; an
+/// approval is consumed by the commit it allows.
+#[tauri::command]
+pub fn review_approval_record(
+    state: State<'_, AppState>,
+    run_id: String,
+    tree_id: String,
+    decision: ApprovalDecision,
+) -> Result<ReviewApprovalRow, AppError> {
+    state
+        .storage
+        .record_review_approval(&run_id, &tree_id, decision)
+}
+
+/// One-time import of the legacy localStorage review runs.
+#[tauri::command]
+pub async fn review_import_legacy(
+    app: AppHandle,
+    runs: Vec<serde_json::Value>,
+) -> Result<LegacyImportCounts, AppError> {
+    on_blocking_thread(app, move |state| {
+        state.storage.import_legacy_review_runs(runs)
+    })
+    .await
 }
 
 #[tauri::command]
