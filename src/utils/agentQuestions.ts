@@ -129,6 +129,33 @@ export function extractQuickReplyPanel(assistantText: string): QuickReplyPanel |
  * Detects when an assistant message ends by asking the user a question and
  * returns contextual quick-answer options.
  */
+/** The last sentence ending in `?`, without Markdown emphasis or code ticks. */
+function lastQuestionSentence(paragraph: string): string {
+  const text = paragraph.replace(/`/g, '').replace(/\*\*/g, '');
+  const end = text.lastIndexOf('?');
+  if (end < 0) return '';
+  const head = text.slice(0, end + 1);
+  // Start after the previous sentence break (". ", "! ", "? ", ": " or a newline).
+  const breaks = [...head.slice(0, -1).matchAll(/[.!?:]\s+|\n/g)];
+  const last = breaks[breaks.length - 1];
+  const start = last ? (last.index ?? 0) + last[0].length : 0;
+  return head.slice(start).trim();
+}
+
+/**
+ * True when the closing question asks for information or a choice between
+ * named alternatives rather than a yes/no confirmation.
+ */
+export function isOpenQuestion(paragraph: string): boolean {
+  const q = lastQuestionSentence(paragraph)
+    .toLowerCase()
+    .replace(/^(so|and|then|ok|okay|also|now|but)\b[,\s]*/, '');
+  if (!q) return false;
+  if (/^(who|whom|whose|what|which|where|when|why|how)\b/.test(q)) return true;
+  // "Postgres or SQLite?" offers named alternatives, not a yes/no.
+  return /\w\s+or\s+\w/.test(q) && !/\bor not\b/.test(q);
+}
+
 export function extractQuickReplies(assistantText: string): QuickReplyOption[] {
   const trimmed = assistantText.trim();
   if (!trimmed) return [];
@@ -226,6 +253,10 @@ export function extractQuickReplies(assistantText: string): QuickReplyOption[] {
     });
     return options;
   }
+
+  // Open questions ("Who should get the alert?", "Which database?") need a
+  // typed answer, so Yes/No chips would be wrong. Offer no quick replies.
+  if (isOpenQuestion(lastPara)) return [];
 
   // Yes / No confirmation questions
   if (

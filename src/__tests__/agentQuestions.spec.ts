@@ -92,6 +92,19 @@ describe('extractQuickReplies', () => {
     expect(replies[0].primary).toBe(true);
   });
 
+  it('offers no Yes/No for open questions that need a typed answer', () => {
+    expect(
+      extractQuickReplies(
+        'Before this goes to production I need one answer: who should get the alert email? It goes in PHONE_RECORDINGS_ALERT_TO.',
+      ),
+    ).toEqual([]);
+    expect(extractQuickReplies('Which database should I use?')).toEqual([]);
+    expect(extractQuickReplies('So, what port do you want?')).toEqual([]);
+    expect(extractQuickReplies('Should I use Postgres or SQLite?')).toEqual([]);
+    expect(extractQuickReplies('Do you want me to deploy it or not?')).not.toEqual([]);
+    expect(extractQuickReplies('Is the build green?').map((o) => o.label)).toEqual(['Yes', 'No']);
+  });
+
   it('suggests Yes/No for confirmation questions and returns empty for statements', () => {
     const yn = extractQuickReplies('Should I proceed with updating the schema?');
     expect(yn.map((r) => r.label)).toEqual(['Yes, go ahead', 'No, hold off']);
