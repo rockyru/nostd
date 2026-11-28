@@ -115,7 +115,7 @@ describe('ContextPackageSection', () => {
     expect(w.emitted('open-evidence')?.[0]).toEqual(['r1', 'src/a.ts', 5]);
     await w.get('[data-testid="context-package-attach"]').trigger('click');
     await flushPromises();
-    expect(ipcClient.contextPackageRender).toHaveBeenCalledWith(manifest().packageId);
+    expect(ipcClient.contextPackageRender).toHaveBeenCalledWith('g1', manifest().packageId);
     expect(w.emitted('attach')?.[0]).toEqual(['nostd-context-abcdef12.md', '# nostd context package\n']);
   });
 
@@ -133,6 +133,21 @@ describe('ContextPackageSection', () => {
     await flushPromises();
     expect(vi.mocked(ipcClient.contextRetrieve).mock.calls[0][0].explicitPaths).toEqual(['src/a.ts']);
     expect(w.get('[role="alert"]').text()).toContain('Insufficient budget');
+  });
+
+  it('cancels an in-flight build when the repository changes or on unmount', async () => {
+    vi.mocked(ipcClient.contextRetrieve).mockReturnValue(new Promise(() => undefined));
+    const w = mountSection();
+    await flushPromises();
+    await w.get('[data-testid="context-package-build"]').trigger('click');
+    const op = vi.mocked(ipcClient.contextRetrieve).mock.calls[0][0].opId;
+    await w.setProps({ repoId: 'r2' });
+    expect(ipcClient.contextIndexCancel).toHaveBeenCalledWith(op);
+    expect(w.get('[data-testid="context-package-build"]').text()).toBe('Build');
+    await w.get('[data-testid="context-package-build"]').trigger('click');
+    const op2 = vi.mocked(ipcClient.contextRetrieve).mock.calls[1][0].opId;
+    w.unmount();
+    expect(ipcClient.contextIndexCancel).toHaveBeenCalledWith(op2);
   });
 
   it('shows the not-indexed hint', async () => {

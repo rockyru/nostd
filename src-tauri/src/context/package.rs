@@ -15,7 +15,9 @@ use crate::context::retrieve::{
     contains_secret, diff_sections, slice_lines, Assembled, ContextEvidence, DiffSections,
     EvidenceKind,
 };
-use crate::context::retrieve::{retrieve, ContextRequest, RetrievalRoot};
+use crate::context::retrieve::{
+    neutralize_body, retrieve, ContextRequest, RetrievalRoot, RENDER_REPO_NAME_CHARS,
+};
 use crate::context::sha256_hex;
 use crate::context::ContextService;
 use crate::error::AppError;
@@ -207,10 +209,23 @@ fn fence_for(body: &str) -> String {
     "`".repeat((longest + 1).max(3))
 }
 
+/// Paths and names inside inline code: backticks and control characters
+/// cannot break out of the span (same character count).
+fn escape_inline(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '`' => '\'',
+            c if c.is_control() => '?',
+            c => c,
+        })
+        .collect()
+}
+
 fn location(e: &ContextEvidence, repo: &str) -> String {
+    let path = escape_inline(&e.relative_path);
     match e.kind {
-        EvidenceKind::Diff => format!("{repo}:{} (diff)", e.relative_path),
-        _ => format!("{repo}:{}:{}-{}", e.relative_path, e.start_line, e.end_line),
+        EvidenceKind::Diff => format!("{repo}:{path} (diff)"),
+        _ => format!("{repo}:{path}:{}-{}", e.start_line, e.end_line),
     }
 }
 
@@ -219,10 +234,8 @@ fn location(e: &ContextEvidence, repo: &str) -> String {
 pub fn render(p: &ContextPackagePreview, repo_names: &HashMap<String, String>) -> String {
     let m = &p.manifest;
     let name = |id: &str| {
-        repo_names
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| id.to_string())
+        let raw = repo_names.get(id).map(String::as_str).unwrap_or(id);
+        escape_inline(&raw.chars().take(RENDER_REPO_NAME_CHARS).collect::<String>())
     };
     let mut out = String::new();
     out.push_str("# nostd context package\n\n");
@@ -251,6 +264,11 @@ pub fn render(p: &ContextPackagePreview, repo_names: &HashMap<String, String>) -
             head.as_deref().unwrap_or("no commit")
         ));
     }
+    for w in &m.body.warnings {
+        if w.starts_with("instructions_truncated") {
+            out.push_str(&format!("- Warning: {}\n", escape_inline(w)));
+        }
+    }
     out.push_str("\n## Provenance\n\n");
     for it in &p.items {
         let e = &it.evidence;
@@ -274,7 +292,8 @@ pub fn render(p: &ContextPackagePreview, repo_names: &HashMap<String, String>) -
     for it in &p.items {
         let Some(body) = &it.body else { continue };
         let e = &it.evidence;
-        let fence = fence_for(body);
+        let body = neutralize_body(body);
+        let fence = fence_for(&body);
         let lang = match e.kind {
             EvidenceKind::Diff => "diff",
             _ => language_for(&e.relative_path).unwrap_or(""),
@@ -309,16 +328,27 @@ impl ContextService {
         Ok(m)
     }
 
-    pub fn package(&self, package_id: &str) -> Result<ContextManifest, AppError> {
-        load(self.db(), package_id)
+    /// A stored package of `workspace_id`; another workspace's package is
+    /// reported as not found.
+    pub fn package(
+        &self,
+        workspace_id: &str,
+        package_id: &str,
+    ) -> Result<ContextManifest, AppError> {
+        let m = load(self.db(), package_id)?;
+        if m.body.workspace_id != workspace_id {
+            return Err(AppError::NotFound(format!("Context package {package_id}")));
+        }
+        Ok(m)
     }
 
     pub fn package_preview(
         &self,
+        workspace_id: &str,
         package_id: &str,
         roots: &HashMap<String, PathBuf>,
     ) -> Result<ContextPackagePreview, AppError> {
-        Ok(preview(load(self.db(), package_id)?, roots))
+        Ok(preview(self.package(workspace_id, package_id)?, roots))
     }
 
     pub fn package_list(&self, workspace_id: &str) -> Result<Vec<ContextPackageSummary>, AppError> {

@@ -508,7 +508,9 @@ impl LspManager {
 
     /// Diagnostics already published for files under `root` by running
     /// sessions, as `(relative path, diagnostic)` (SC-08 retrieval). Read
-    /// only; never starts a server. Bounded to `limit` entries.
+    /// only; never starts a server. URIs are percent-decoded; everything is
+    /// collected and sorted (severity, path, line) before truncating to
+    /// `limit`, so the result does not depend on map order.
     pub fn diagnostics_under(&self, root: &Path, limit: usize) -> Vec<(String, LspDiagnostic)> {
         let prefix = format!("{}/", path_to_file_uri(root));
         let Ok(guard) = self.sessions.lock() else {
@@ -520,17 +522,24 @@ impl LspManager {
                 continue;
             };
             for (uri, list) in diags.iter() {
-                let Some(rel) = uri.strip_prefix(&prefix) else {
+                let decoded = percent_decode(uri);
+                let Some(rel) = decoded.strip_prefix(&prefix) else {
                     continue;
                 };
                 for d in list {
-                    if out.len() >= limit {
-                        return out;
-                    }
                     out.push((rel.to_string(), d.clone()));
                 }
             }
         }
+        out.sort_by(|a, b| {
+            a.1.severity
+                .cmp(&b.1.severity)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.1.line.cmp(&b.1.line))
+                .then_with(|| a.1.character.cmp(&b.1.character))
+        });
+        out.dedup();
+        out.truncate(limit);
         out
     }
 
@@ -559,6 +568,27 @@ impl LspManager {
             terminate_lsp_handle(&h);
         }
     }
+}
+
+/// `%XX` escapes decoded (invalid escapes and non-UTF-8 results are kept
+/// as they are).
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 fn path_to_file_uri(path: &Path) -> String {
@@ -852,5 +882,14 @@ mod tests {
         });
         let parsed = parse_hover_response(&hover).expect("hover");
         assert!(parsed.contents.contains("fn main()"));
+    }
+
+    #[test]
+    fn percent_decoding_of_file_uris() {
+        assert_eq!(
+            percent_decode("file:///a%20b/c%2Ed.rs"),
+            "file:///a b/c.d.rs"
+        );
+        assert_eq!(percent_decode("x%zz%2"), "x%zz%2");
     }
 }

@@ -5,7 +5,7 @@
  * evidence and, on request, renders it as a composer text attachment.
  * Nothing is sent to a provider from here.
  */
-import { computed, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import {
   contextIndexCancel,
   contextIndexStatus,
@@ -117,9 +117,18 @@ watch(
   { immediate: true },
 );
 
+/** Drops (and cancels) an in-flight build; its result is ignored. */
+function abandonBuild(): void {
+  const op = currentOp;
+  currentOp = null;
+  building.value = false;
+  if (op) void contextIndexCancel(op).catch(() => undefined);
+}
+
 watch(
   () => [props.workspaceId, props.repoId],
   () => {
+    abandonBuild();
     manifest.value = null;
     error.value = null;
     notice.value = null;
@@ -130,6 +139,8 @@ watch(
 onMounted(() => {
   void refreshIndex();
 });
+
+onBeforeUnmount(abandonBuild);
 
 function onQueryInput(ev: Event): void {
   query.value = (ev.target as HTMLTextAreaElement).value;
@@ -187,10 +198,11 @@ async function cancel(): Promise<void> {
 async function attach(): Promise<void> {
   const m = manifest.value;
   if (!m || attaching.value) return;
+  const ws = m.workspaceId;
   attaching.value = true;
   error.value = null;
   try {
-    const text = await contextPackageRender(m.packageId);
+    const text = await contextPackageRender(ws, m.packageId);
     emit('attach', contextAttachmentName(m), text);
     notice.value = 'Attached to the composer. Nothing is sent until you press Send.';
   } catch (err) {

@@ -1504,13 +1504,16 @@ export async function contextRetrieve(request: ContextRequest): Promise<ContextM
 }
 
 /** Bodies re-validated against disk (stale or changed items have none). */
-export async function contextPackagePreview(packageId: string): Promise<ContextPackagePreview> {
-  return invoke<ContextPackagePreview>('context_package_preview', { packageId });
+export async function contextPackagePreview(
+  workspaceId: string,
+  packageId: string,
+): Promise<ContextPackagePreview> {
+  return invoke<ContextPackagePreview>('context_package_preview', { workspaceId, packageId });
 }
 
 /** One Markdown block (untrusted-data header, provenance) for an attachment. */
-export async function contextPackageRender(packageId: string): Promise<string> {
-  return invoke<string>('context_package_render', { packageId });
+export async function contextPackageRender(workspaceId: string, packageId: string): Promise<string> {
+  return invoke<string>('context_package_render', { workspaceId, packageId });
 }
 
 export async function contextPackageList(workspaceId: string): Promise<ContextPackageSummary[]> {

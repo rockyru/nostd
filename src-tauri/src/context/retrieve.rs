@@ -62,7 +62,55 @@ const MAX_STORED_QUERY_CHARS: usize = 512;
 const REFERENCE_BUDGET: usize = 12_000;
 const ALLOC_INSTRUCTIONS: usize = 2_000;
 const ALLOC_DIFF: usize = 1_000;
-const ALLOC_MANIFEST: usize = 500;
+/// Render overhead (CE §7 manifest share), counted during assembly so the
+/// rendered Markdown stays within the shown estimate: a fixed header
+/// (untrusted-data note, package/strategy/token lines, truncation notes)
+/// plus a line per repository, plus per item a provenance line, a heading
+/// and fences.
+pub const RENDER_HEADER_CHARS: usize = 1_400;
+pub const RENDER_REPO_LINE_CHARS: usize = 160;
+/// Repository names are cut to this many characters when rendered.
+pub const RENDER_REPO_NAME_CHARS: usize = 64;
+/// Fixed per-item characters besides the location: list/heading markup,
+/// reason brackets, omitted-state note, two fences with a language tag.
+const RENDER_ITEM_FIXED_CHARS: usize = 120;
+
+/// Estimated tokens the render adds for one item (location twice).
+pub fn item_overhead_tokens(e: &ContextEvidence) -> usize {
+    let loc = RENDER_REPO_NAME_CHARS + e.relative_path.chars().count() + 48;
+    let reasons: usize = e.reason_codes.iter().map(|r| r.len() + 2).sum();
+    estimate_tokens(2 * loc + reasons + RENDER_ITEM_FIXED_CHARS)
+}
+
+/// Body text as rendered: a literal `</attached_file` (the composer's
+/// attachment delimiter) is broken with a zero-width space.
+pub fn neutralize_body(body: &str) -> String {
+    body.replace("</attached_file", "<\u{200B}/attached_file")
+}
+
+fn body_tokens(body: &str) -> usize {
+    estimate_tokens(neutralize_body(body).chars().count())
+}
+
+fn item_cost(e: &ContextEvidence) -> usize {
+    e.estimated_tokens + item_overhead_tokens(e)
+}
+
+fn instruction_evidence(repo_id: &str, name: &str, lines: &[&str], end: usize) -> ContextEvidence {
+    let body = lines[..end].join("\n");
+    ContextEvidence {
+        repo_id: repo_id.to_string(),
+        relative_path: name.to_string(),
+        start_line: 1,
+        end_line: end as i64,
+        content_hash: sha256_hex(body.as_bytes()),
+        reason_codes: vec![reason::REQUIRED_INSTRUCTION.into()],
+        estimated_tokens: body_tokens(&body),
+        stale: false,
+        kind: EvidenceKind::Instruction,
+        category: category::INSTRUCTIONS.into(),
+    }
+}
 
 pub mod category {
     pub const INSTRUCTIONS: &str = "instructions";
@@ -702,17 +750,29 @@ struct RootCtx<'a> {
 impl RootCtx<'_> {
     /// Chunks of a file: from the index when present, else from disk
     /// (policy-checked). Bounded to `limit`.
+    ///
+    /// The file is read (policy-checked) first; if its content no longer
+    /// matches the indexed hash, it is re-chunked from disk instead of
+    /// handing out stale index ranges. Only index-only lexical hits can be
+    /// dropped as stale later.
     fn file_chunks(&self, db: &ContextDb, rel: &str, limit: usize) -> Vec<(Key, String)> {
-        if let Some(id) = self.index_id {
-            if let Ok(rows) = db.chunks_for_file(id, rel, limit) {
-                if !rows.is_empty() {
-                    return rows.iter().map(chunk_key).collect();
-                }
-            }
-        }
         let Ok(text) = read_text_checked(&self.root.canonical_root, rel) else {
             return Vec::new();
         };
+        if let Some(id) = self.index_id {
+            let fresh = db
+                .file(id, rel)
+                .ok()
+                .flatten()
+                .is_some_and(|f| f.content_hash == sha256_hex(text.as_bytes()));
+            if fresh {
+                if let Ok(rows) = db.chunks_for_file(id, rel, limit) {
+                    if !rows.is_empty() {
+                        return rows.iter().map(chunk_key).collect();
+                    }
+                }
+            }
+        }
         chunk_text(&text)
             .into_iter()
             .take(limit)
@@ -732,13 +792,12 @@ impl RootCtx<'_> {
     }
 }
 
-/// `git diff HEAD` (plus untracked files) of one repository, split per
-/// file: `path -> (section text, changed new-side line ranges)`.
 /// Changed new-side line ranges of one file diff.
 pub type Hunks = Vec<(i64, i64)>;
 /// Per-file `git diff` sections: `path -> (section text, hunks)`.
 pub type DiffSections = BTreeMap<String, (String, Hunks)>;
 
+/// `git diff HEAD` (plus untracked files) of one repository, split per file.
 pub fn diff_sections(root: &Path) -> DiffSections {
     let mut out = BTreeMap::new();
     let Ok(d) =
@@ -889,8 +948,8 @@ pub fn retrieve(
         ctxs.push(RootCtx { root, index_id });
     }
 
-    // Mandatory instructions.
-    let mut instructions: Vec<ContextEvidence> = Vec::new();
+    // Mandatory instructions (secret-checked whole, then capped below).
+    let mut instruction_texts: Vec<(String, &str, String)> = Vec::new();
     for ctx in &ctxs {
         for name in INSTRUCTION_FILES {
             let path = ctx.root.canonical_root.join(name);
@@ -909,39 +968,61 @@ pub fn retrieve(
                         ));
                         continue;
                     }
-                    instructions.push(ContextEvidence {
-                        repo_id: ctx.root.repo_id.clone(),
-                        relative_path: name.to_string(),
-                        start_line: 1,
-                        end_line: lines,
-                        content_hash: sha256_hex(body.as_bytes()),
-                        reason_codes: vec![reason::REQUIRED_INSTRUCTION.into()],
-                        estimated_tokens: estimate_tokens(body.chars().count()),
-                        stale: false,
-                        kind: EvidenceKind::Instruction,
-                        category: category::INSTRUCTIONS.into(),
-                    });
+                    instruction_texts.push((ctx.root.repo_id.clone(), *name, text));
                 }
                 Err(SkipReason::Denied | SkipReason::Escape) => counts.bump(excluded::DENIED),
                 Err(_) => counts.bump(excluded::UNREADABLE),
             }
         }
     }
-    let manifest_reserve = scaled(ALLOC_MANIFEST, budget);
-    let available = budget.saturating_sub(manifest_reserve);
-    let mandatory: usize = instructions.iter().map(|e| e.estimated_tokens).sum();
-    if mandatory > available {
-        return Err(AppError::InvalidInput(format!(
-            "insufficient_budget: required instructions need {mandatory} estimated tokens but \
-             only {available} of the {budget}-token budget are available; raise the budget"
-        )));
-    }
-    let alloc_instructions = scaled(ALLOC_INSTRUCTIONS, budget);
-    if mandatory > alloc_instructions {
+    let header = estimate_tokens(RENDER_HEADER_CHARS + RENDER_REPO_LINE_CHARS * ctxs.len());
+    let available = budget.saturating_sub(header);
+    // Instructions are capped at their category share (2k at 12k, scaled):
+    // a longer file contributes its first whole lines plus an explicit,
+    // user-visible `instructions_truncated` warning; code is not squeezed.
+    let alloc_instructions = scaled(ALLOC_INSTRUCTIONS, budget).min(available);
+    let mut instructions: Vec<ContextEvidence> = Vec::new();
+    let mut mandatory = 0usize;
+    for (repo_id, name, text) in &instruction_texts {
+        let lines: Vec<&str> = text
+            .lines()
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let full = instruction_evidence(repo_id, name, &lines, lines.len());
+        if mandatory + item_cost(&full) <= alloc_instructions {
+            mandatory += item_cost(&full);
+            instructions.push(full);
+            continue;
+        }
+        // Largest whole-line prefix that fits.
+        let (mut lo, mut hi) = (0usize, lines.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let e = instruction_evidence(repo_id, name, &lines, mid);
+            if mandatory + item_cost(&e) <= alloc_instructions {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if lo == 0 {
+            return Err(AppError::InvalidInput(format!(
+                "insufficient_budget: required instructions ({name} in {repo_id}) do not fit \
+                 the {budget}-token budget even in part; raise the budget"
+            )));
+        }
+        let part = instruction_evidence(repo_id, name, &lines, lo);
+        let omitted = full.estimated_tokens.saturating_sub(part.estimated_tokens);
         warnings.push(format!(
-            "instructions_over_allocation: required instructions use {mandatory} of their \
-             {alloc_instructions}-token allocation; the rest comes from spare space"
+            "instructions_truncated: {omitted} tokens omitted; open {name} \
+             ({lo} of {} lines included, repository {repo_id})",
+            lines.len()
         ));
+        mandatory += item_cost(&part);
+        instructions.push(part);
     }
 
     // Ranked candidate lists.
@@ -990,184 +1071,194 @@ pub fn retrieve(
     }
 
     let exact = exact_needles(&terms);
-    if params.automatic {
-        // Lexical (FTS5 bm25).
-        let index_ids: Vec<i64> = ctxs.iter().filter_map(|c| c.index_id).collect();
-        let lexical = if terms.words.is_empty() || index_ids.is_empty() {
-            Vec::new()
-        } else {
-            db.search_chunks(
-                &req.workspace_id,
-                &index_ids,
-                &fts_expression(&terms.words),
-                params.lexical_limit,
-            )?
-        };
-        let lex_list: Vec<(Key, String)> = lexical.iter().map(chunk_key).collect();
-        fusion.add(&lex_list, reason::LEXICAL_MATCH);
-        for (c, (k, _)) in lexical.iter().zip(&lex_list) {
-            if exact.iter().any(|n| c.body.contains(n)) {
-                fusion.boost(k, 1.0 / (RRF_K + 1.0));
-            }
-        }
-        check(&mut warnings, &mut timed_out)?;
-
-        // Path names: path tokens, then identifiers / words as file names.
-        let mut path_list: Vec<(Key, String)> = Vec::new();
-        let mut needles: Vec<(String, bool)> =
-            query_paths.iter().map(|p| (p.clone(), true)).collect();
-        for w in terms.identifiers.iter().chain(&terms.words) {
-            if w.chars().count() >= 4 {
-                needles.push((w.to_lowercase(), false));
-            }
-        }
-        needles.truncate(MAX_RETRIEVAL_TERMS);
-        for ctx in &ctxs {
-            let Some(id) = ctx.index_id else { continue };
-            for (needle, is_path) in &needles {
-                for rel in db.paths_matching(id, needle, params.path_limit)? {
-                    let name = rel.rsplit('/').next().unwrap_or(&rel).to_lowercase();
-                    // Words must match the file name, not any directory.
-                    if !is_path && !name.contains(needle.as_str()) {
-                        continue;
-                    }
-                    let exact_hit = *is_path
-                        && (rel.eq_ignore_ascii_case(needle)
-                            || rel.to_lowercase().ends_with(&format!("/{needle}")));
-                    for (k, h) in ctx.file_chunks(db, &rel, 1) {
-                        if exact_hit {
-                            exact_path_keys.push(k.clone());
-                        }
-                        if !path_list.iter().any(|(x, _)| x == &k) {
-                            path_list.push((k, h));
-                        }
-                    }
-                }
-            }
-        }
-        fusion.add(&path_list, reason::PATH_MATCH);
-        for k in &exact_path_keys {
-            fusion.boost(k, 1.0 / (RRF_K + 1.0));
-        }
-        check(&mut warnings, &mut timed_out)?;
-
-        // Changed files (and optionally their diff), per repository.
-        let mut changed_list: Vec<(Key, String)> = Vec::new();
-        let mut diff_list: Vec<(Key, String)> = Vec::new();
-        let mut diff_too_large = 0usize;
-        for ctx in &ctxs {
-            if timed_out {
-                break;
-            }
-            let Ok(st) = crate::git::git_status(&ctx.root.canonical_root) else {
-                continue;
-            };
-            if !st.is_repo {
-                continue;
-            }
-            let mut changed: Vec<String> = st
-                .entries
-                .iter()
-                .map(|e| e.relative_path.clone())
-                .filter(|p| !p.ends_with('/'))
-                .collect();
-            changed.sort();
-            changed.dedup();
-            let denied = changed.iter().filter(|p| is_denied(p)).count();
-            for _ in 0..denied {
-                counts.bump(excluded::DENIED);
-            }
-            changed.retain(|p| !is_denied(p));
-            changed.truncate(params.changed_files);
-            let sections = if params.use_diff_hunks || req.include_diff {
-                diff_sections(&ctx.root.canonical_root)
+    // Automatic stages stop at the time bound; explicit paths and
+    // instructions (gathered above) are always guarded and kept.
+    if params.automatic && check(&mut warnings, &mut timed_out)? {
+        'auto: {
+            // Lexical (FTS5 bm25).
+            let index_ids: Vec<i64> = ctxs.iter().filter_map(|c| c.index_id).collect();
+            let lexical = if terms.words.is_empty() || index_ids.is_empty() {
+                Vec::new()
             } else {
-                BTreeMap::new()
+                db.search_chunks(
+                    &req.workspace_id,
+                    &index_ids,
+                    &fts_expression(&terms.words),
+                    params.lexical_limit,
+                )?
             };
-            for rel in &changed {
-                let chunks = ctx.file_chunks(db, rel, 64);
-                match sections.get(rel) {
-                    Some((_, hunks)) if !hunks.is_empty() && params.use_diff_hunks => {
-                        changed_list.extend(
-                            chunks
-                                .into_iter()
-                                .filter(|(k, _)| {
-                                    hunks.iter().any(|(s, e)| k.start <= *e && k.end >= *s)
-                                })
-                                .take(params.chunks_per_explicit_file),
-                        );
-                    }
-                    _ => changed_list.extend(chunks.into_iter().take(1)),
+            let lex_list: Vec<(Key, String)> = lexical.iter().map(chunk_key).collect();
+            fusion.add(&lex_list, reason::LEXICAL_MATCH);
+            for (c, (k, _)) in lexical.iter().zip(&lex_list) {
+                if exact.iter().any(|n| c.body.contains(n)) {
+                    fusion.boost(k, 1.0 / (RRF_K + 1.0));
                 }
-                if req.include_diff {
-                    if let Some((body, hunks)) = sections.get(rel) {
-                        if body.len() > MAX_DIFF_SECTION_BYTES {
-                            diff_too_large += 1;
+            }
+            if !check(&mut warnings, &mut timed_out)? {
+                break 'auto;
+            }
+
+            // Path names: path tokens, then identifiers / words as file names.
+            let mut path_list: Vec<(Key, String)> = Vec::new();
+            let mut needles: Vec<(String, bool)> =
+                query_paths.iter().map(|p| (p.clone(), true)).collect();
+            for w in terms.identifiers.iter().chain(&terms.words) {
+                if w.chars().count() >= 4 {
+                    needles.push((w.to_lowercase(), false));
+                }
+            }
+            needles.truncate(MAX_RETRIEVAL_TERMS);
+            for ctx in &ctxs {
+                let Some(id) = ctx.index_id else { continue };
+                for (needle, is_path) in &needles {
+                    for rel in db.paths_matching(id, needle, params.path_limit)? {
+                        let name = rel.rsplit('/').next().unwrap_or(&rel).to_lowercase();
+                        // Words must match the file name, not any directory.
+                        if !is_path && !name.contains(needle.as_str()) {
                             continue;
                         }
-                        let (s, e) = diff_line_range(hunks);
-                        diff_list.push((
-                            Key {
-                                repo_id: ctx.root.repo_id.clone(),
-                                path: rel.clone(),
-                                start: s,
-                                end: e,
-                                kind: EvidenceKind::Diff,
-                            },
-                            sha256_hex(body.as_bytes()),
-                        ));
+                        let exact_hit = *is_path
+                            && (rel.eq_ignore_ascii_case(needle)
+                                || rel.to_lowercase().ends_with(&format!("/{needle}")));
+                        for (k, h) in ctx.file_chunks(db, &rel, 1) {
+                            if exact_hit {
+                                exact_path_keys.push(k.clone());
+                            }
+                            if !path_list.iter().any(|(x, _)| x == &k) {
+                                path_list.push((k, h));
+                            }
+                        }
                     }
                 }
             }
-        }
-        if diff_too_large > 0 {
-            warnings.push(format!(
-                "diff_too_large: {diff_too_large} file diff(s) over {} KiB were left out",
-                MAX_DIFF_SECTION_BYTES / 1024
-            ));
-        }
-        fusion.add(&changed_list, reason::CHANGED_FILE);
-        fusion.add(&diff_list, reason::CHANGED_FILE);
-        check(&mut warnings, &mut timed_out)?;
+            fusion.add(&path_list, reason::PATH_MATCH);
+            for k in &exact_path_keys {
+                fusion.boost(k, 1.0 / (RRF_K + 1.0));
+            }
+            if !check(&mut warnings, &mut timed_out)? {
+                break 'auto;
+            }
 
-        // LSP diagnostics already published for these roots.
-        let mut diag_list: Vec<(Key, String)> = Vec::new();
-        let mut lsp_unavailable = false;
-        for ctx in &ctxs {
-            let Some(diags) = &ctx.root.diagnostics else {
-                lsp_unavailable = true;
-                continue;
-            };
-            let mut diags: Vec<&DiagnosticHint> = diags
-                .iter()
-                .filter(|d| !is_denied(&d.relative_path))
-                .collect();
-            diags.sort_by(|a, b| {
-                a.severity
-                    .cmp(&b.severity)
-                    .then_with(|| a.relative_path.cmp(&b.relative_path))
-                    .then_with(|| a.line.cmp(&b.line))
-            });
-            diags.truncate(MAX_DIAGNOSTICS_PER_REPO);
-            for d in diags {
-                for (k, h) in ctx.file_chunks(db, &d.relative_path, 64) {
-                    if k.start <= d.line as i64
-                        && k.end >= d.line as i64
-                        && !diag_list.iter().any(|(x, _)| x == &k)
-                    {
-                        diag_list.push((k, h));
+            // Changed files (and optionally their diff), per repository.
+            let mut changed_list: Vec<(Key, String)> = Vec::new();
+            let mut diff_list: Vec<(Key, String)> = Vec::new();
+            let mut diff_too_large = 0usize;
+            for ctx in &ctxs {
+                if timed_out {
+                    break;
+                }
+                let Ok(st) = crate::git::git_status(&ctx.root.canonical_root) else {
+                    continue;
+                };
+                if !st.is_repo {
+                    continue;
+                }
+                let mut changed: Vec<String> = st
+                    .entries
+                    .iter()
+                    .map(|e| e.relative_path.clone())
+                    .filter(|p| !p.ends_with('/'))
+                    .collect();
+                changed.sort();
+                changed.dedup();
+                let denied = changed.iter().filter(|p| is_denied(p)).count();
+                for _ in 0..denied {
+                    counts.bump(excluded::DENIED);
+                }
+                changed.retain(|p| !is_denied(p));
+                changed.truncate(params.changed_files);
+                let sections = if params.use_diff_hunks || req.include_diff {
+                    diff_sections(&ctx.root.canonical_root)
+                } else {
+                    BTreeMap::new()
+                };
+                for rel in &changed {
+                    let chunks = ctx.file_chunks(db, rel, 64);
+                    match sections.get(rel) {
+                        Some((_, hunks)) if !hunks.is_empty() && params.use_diff_hunks => {
+                            changed_list.extend(
+                                chunks
+                                    .into_iter()
+                                    .filter(|(k, _)| {
+                                        hunks.iter().any(|(s, e)| k.start <= *e && k.end >= *s)
+                                    })
+                                    .take(params.chunks_per_explicit_file),
+                            );
+                        }
+                        _ => changed_list.extend(chunks.into_iter().take(1)),
+                    }
+                    if req.include_diff {
+                        if let Some((body, hunks)) = sections.get(rel) {
+                            if body.len() > MAX_DIFF_SECTION_BYTES {
+                                diff_too_large += 1;
+                                continue;
+                            }
+                            let (s, e) = diff_line_range(hunks);
+                            diff_list.push((
+                                Key {
+                                    repo_id: ctx.root.repo_id.clone(),
+                                    path: rel.clone(),
+                                    start: s,
+                                    end: e,
+                                    kind: EvidenceKind::Diff,
+                                },
+                                sha256_hex(body.as_bytes()),
+                            ));
+                        }
                     }
                 }
             }
-        }
-        if lsp_unavailable {
-            warnings.push(
-                "diagnostics_unavailable: no running language server covers a repository; \
+            if diff_too_large > 0 {
+                warnings.push(format!(
+                    "diff_too_large: {diff_too_large} file diff(s) over {} KiB were left out",
+                    MAX_DIFF_SECTION_BYTES / 1024
+                ));
+            }
+            fusion.add(&changed_list, reason::CHANGED_FILE);
+            fusion.add(&diff_list, reason::CHANGED_FILE);
+            if !check(&mut warnings, &mut timed_out)? {
+                break 'auto;
+            }
+
+            // LSP diagnostics already published for these roots.
+            let mut diag_list: Vec<(Key, String)> = Vec::new();
+            let mut lsp_unavailable = false;
+            for ctx in &ctxs {
+                let Some(diags) = &ctx.root.diagnostics else {
+                    lsp_unavailable = true;
+                    continue;
+                };
+                let mut diags: Vec<&DiagnosticHint> = diags
+                    .iter()
+                    .filter(|d| !is_denied(&d.relative_path))
+                    .collect();
+                diags.sort_by(|a, b| {
+                    a.severity
+                        .cmp(&b.severity)
+                        .then_with(|| a.relative_path.cmp(&b.relative_path))
+                        .then_with(|| a.line.cmp(&b.line))
+                });
+                diags.truncate(MAX_DIAGNOSTICS_PER_REPO);
+                for d in diags {
+                    for (k, h) in ctx.file_chunks(db, &d.relative_path, 64) {
+                        if k.start <= d.line as i64
+                            && k.end >= d.line as i64
+                            && !diag_list.iter().any(|(x, _)| x == &k)
+                        {
+                            diag_list.push((k, h));
+                        }
+                    }
+                }
+            }
+            if lsp_unavailable {
+                warnings.push(
+                    "diagnostics_unavailable: no running language server covers a repository; \
                  diagnostics were not used"
-                    .into(),
-            );
+                        .into(),
+                );
+            }
+            fusion.add(&diag_list, reason::DIAGNOSTIC);
         }
-        fusion.add(&diag_list, reason::DIAGNOSTIC);
     }
 
     // Guard every ranked candidate: deny list, re-read and hash, secrets.
@@ -1175,8 +1266,8 @@ pub fn retrieve(
     let mut diffs: HashMap<String, DiffSections> = HashMap::new();
     let mut guarded: Vec<Guarded> = Vec::new();
     for (rank, cand) in fusion.ranked().into_iter().take(MAX_CANDIDATES).enumerate() {
-        if !check(&mut warnings, &mut timed_out)? {
-            break;
+        if !check(&mut warnings, &mut timed_out)? && !cand.reasons.contains(reason::EXPLICIT_PATH) {
+            continue;
         }
         let key = &cand.key;
         if is_denied(&key.path) {
@@ -1248,7 +1339,7 @@ pub fn retrieve(
                 end_line: key.end,
                 content_hash: cand.content_hash.clone(),
                 reason_codes: cand.reasons.iter().map(|r| r.to_string()).collect(),
-                estimated_tokens: estimate_tokens(body.chars().count()),
+                estimated_tokens: body_tokens(&body),
                 stale: false,
                 kind: key.kind,
                 category: category.into(),
@@ -1306,12 +1397,11 @@ pub fn retrieve(
             counts.bump(excluded::DUPLICATE);
             continue;
         }
+        let c = item_cost(e);
         let cat = alloc.get_mut(&e.category).expect("known category");
-        if cat.used + e.estimated_tokens <= cat.allocated
-            && used_total + e.estimated_tokens <= available
-        {
-            cat.used += e.estimated_tokens;
-            used_total += e.estimated_tokens;
+        if cat.used + c <= cat.allocated && used_total + c <= available {
+            cat.used += c;
+            used_total += c;
             seen_hashes.insert(e.content_hash.clone());
             selected.push(g);
         } else {
@@ -1324,9 +1414,10 @@ pub fn retrieve(
             counts.bump(excluded::DUPLICATE);
             continue;
         }
-        if used_total + e.estimated_tokens <= available {
-            alloc.get_mut(&e.category).expect("known category").used += e.estimated_tokens;
-            used_total += e.estimated_tokens;
+        let c = item_cost(e);
+        if used_total + c <= available {
+            alloc.get_mut(&e.category).expect("known category").used += c;
+            used_total += c;
             seen_hashes.insert(e.content_hash.clone());
             selected.push(g);
         } else {
@@ -1354,7 +1445,8 @@ pub fn retrieve(
         explicit_paths: explicit,
         include_diff: req.include_diff,
         evidence,
-        estimated_tokens: used_total,
+        // Evidence bodies, per-item render overhead and the header.
+        estimated_tokens: used_total + header,
         budget,
         tokenizer_id: TOKENIZER_ID.into(),
         warnings,

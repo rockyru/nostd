@@ -310,7 +310,12 @@ pub fn contains_likely_secret(input: &str) -> bool {
 /// stay unflagged.
 fn has_unquoted_config_secret(input: &str) -> bool {
     input.lines().any(|line| {
-        let line = line.trim_start();
+        // Diff markers (`+`/`-`) and YAML list items (`- KEY=value`,
+        // docker-compose `environment:`) prefix the assignment.
+        let mut line = line.trim_start();
+        for _ in 0..2 {
+            line = line.strip_prefix(['+', '-']).unwrap_or(line).trim_start();
+        }
         let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
         let name_end = line
             .bytes()
@@ -331,10 +336,34 @@ fn has_unquoted_config_secret(input: &str) -> bool {
                 .chars()
                 .any(|c| c.is_whitespace() || "(){}[]<>$`,;".contains(c))
             && !is_harmless_value(value)
-            && value
-                .chars()
-                .any(|c| c.is_ascii_digit() || !(c.is_ascii_alphabetic() || "_.-".contains(c)))
+            && !is_placeholder_value(value)
+            && !is_dotted_reference(value)
     })
+}
+
+/// `changeme`, `example`, `xxxxxxxx`, `your-api-key`, `<token>` and the like.
+fn is_placeholder_value(value: &str) -> bool {
+    let v = value.to_ascii_lowercase();
+    v.contains("changeme")
+        || v.contains("change_me")
+        || v.contains("example")
+        || v.contains("xxx")
+        || v.contains("placeholder")
+        || v.starts_with("your-")
+        || v.starts_with("your_")
+        || v.starts_with('<')
+        || v.starts_with("${")
+}
+
+/// `process.env.API_TOKEN`, `config.secret`: a reference, not a value.
+fn is_dotted_reference(value: &str) -> bool {
+    value.contains('.')
+        && value.split('.').all(|part| {
+            part.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
 }
 
 fn has_literal_bearer(input: &str) -> bool {
@@ -503,7 +532,10 @@ mod tests {
             "let token = getToken();",
             "password = \"required\"",
             "  password: string;",
-            "password: Password",
+            "DB_PASSWORD=changeme",
+            "API_TOKEN=your-api-token",
+            "token = <your token>",
+            "SECRET_KEY=xxxxxxxxxxxx",
             "token: process.env.API_TOKEN",
             "secret = getSecret(name)",
             "max_tokens: 4096",
@@ -521,6 +553,10 @@ mod tests {
             "export API_TOKEN=q8Zr1vLx0pT4kW2n",
             "database:\n  password: s3cr3t!pw  # prod",
             "app.datasource.password=Xk9#mP2q",
+            "services:\n  db:\n    environment:\n      - POSTGRES_PASSWORD=supersecretpw",
+            "token = abcdefghijkl",
+            "db_password: plainletters",
+            "@@ -1,2 +1,2 @@\n-DB_PASSWORD=oldsecret99\n+DB_PASSWORD=${DB_PASSWORD}",
         ] {
             assert!(contains_likely_secret(secret), "{secret}");
         }

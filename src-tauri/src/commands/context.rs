@@ -319,14 +319,22 @@ pub async fn context_retrieve(
     .await
 }
 
+/// Loads a package and checks it belongs to `workspace_id` (which must exist).
 async fn load_manifest(
+    storage: &StorageService,
     ctx: &ContextService,
+    workspace_id: &str,
     package_id: &str,
 ) -> Result<ContextManifest, AppError> {
+    check_id("workspace", workspace_id)?;
     check_package_id(package_id)?;
+    if !storage.workspace_group_exists(workspace_id)? {
+        return Err(AppError::NotFound(format!("Workspace {workspace_id}")));
+    }
     let ctx = ctx.clone();
+    let ws = workspace_id.to_string();
     let id = package_id.to_string();
-    blocking(move || ctx.package(&id)).await
+    blocking(move || ctx.package(&ws, &id)).await
 }
 
 /// Package bodies, re-validated against disk (stale, missing, denied and
@@ -335,12 +343,13 @@ async fn load_manifest(
 pub async fn context_package_preview(
     state: State<'_, AppState>,
     context: State<'_, ContextService>,
+    workspace_id: String,
     package_id: String,
 ) -> Result<ContextPackagePreview, AppError> {
     let ctx = context.inner().clone();
-    let manifest = load_manifest(&ctx, &package_id).await?;
+    let manifest = load_manifest(&state.storage, &ctx, &workspace_id, &package_id).await?;
     let (roots, _) = package_roots(&state.storage, &manifest);
-    blocking(move || ctx.package_preview(&package_id, &roots)).await
+    blocking(move || ctx.package_preview(&workspace_id, &package_id, &roots)).await
 }
 
 /// One Markdown text block (untrusted-data header and provenance) for a
@@ -349,13 +358,14 @@ pub async fn context_package_preview(
 pub async fn context_package_render(
     state: State<'_, AppState>,
     context: State<'_, ContextService>,
+    workspace_id: String,
     package_id: String,
 ) -> Result<String, AppError> {
     let ctx = context.inner().clone();
-    let manifest = load_manifest(&ctx, &package_id).await?;
+    let manifest = load_manifest(&state.storage, &ctx, &workspace_id, &package_id).await?;
     let (roots, names) = package_roots(&state.storage, &manifest);
     blocking(move || {
-        let preview = ctx.package_preview(&package_id, &roots)?;
+        let preview = ctx.package_preview(&workspace_id, &package_id, &roots)?;
         Ok(ctx_package::render(&preview, &names))
     })
     .await

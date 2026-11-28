@@ -236,24 +236,75 @@ fn budget_is_a_hard_cap_and_unused_space_is_redistributed() {
     r.budget_tokens = Some(2_000);
     let a = run(&db, &[root("r", &path)], &r);
     let sum: usize = a.evidence.iter().map(|e| e.estimated_tokens).sum();
-    assert_eq!(a.estimated_tokens, sum);
+    // Bodies plus render overhead (header and per item).
+    assert!(a.estimated_tokens > sum);
     assert!(a.estimated_tokens <= a.budget);
     assert_eq!(a.budget, 2_000);
     assert!(a.excluded_counts[excluded::BUDGET] > 0);
     // Code took more than its own 1000-token share (spare space redistributed).
     assert!(a.allocation["code"].used > a.allocation["code"].allocated);
-    for budget in [500, 1_000, 3_000, 6_000] {
+    let roots: HashMap<String, PathBuf> = [("r".to_string(), path.clone())].into();
+    for budget in [500, 1_000, 2_000, 3_000, 6_000, 12_000] {
         r.budget_tokens = Some(budget);
         let a = run(&db, &[root("r", &path)], &r);
         assert!(a.estimated_tokens <= budget, "{budget}");
+        // The rendered attachment stays within the shown estimate.
+        let m = package::new_manifest(a);
+        let est = m.body.estimated_tokens;
+        let md = package::render(&package::preview(m, &roots), &HashMap::new());
+        let rendered = md.chars().count().div_ceil(4);
+        assert!(
+            rendered <= est,
+            "{budget}: rendered {rendered} > estimate {est}"
+        );
+        assert!(rendered <= budget, "{budget}");
     }
 }
 
 #[test]
-fn mandatory_instructions_over_budget_fail_instead_of_truncating() {
+fn mandatory_instructions_are_capped_with_a_visible_warning() {
     let (_t, path) = canon_tmp();
     write(&path, "AGENTS.md", "rule line\n".repeat(800));
-    write(&path, "src/a.rs", "fn alpha() {}\n");
+    write(&path, "src/a.rs", "fn alpha() { beta(); }\n");
+    let db = ContextDb::open_in_memory().unwrap();
+    indexed(&db, "w", "r", &path);
+    let mut r = req("w", &["r"], "alpha", ContextStrategy::Balanced);
+    r.budget_tokens = Some(12_000);
+    let a = run(&db, &[root("r", &path)], &r);
+    let ins = &a.evidence[0];
+    assert_eq!(ins.relative_path, "AGENTS.md");
+    assert!(ins.end_line < 800 && ins.end_line > 0);
+    // Capped at the 2k instructions share; code is not squeezed out.
+    assert!(a.allocation["instructions"].used <= 2_000);
+    assert!(paths(&a).contains(&"src/a.rs".to_string()));
+    let w = a
+        .warnings
+        .iter()
+        .find(|w| w.starts_with("instructions_truncated"))
+        .expect("truncation warning");
+    assert!(w.contains("tokens omitted; open AGENTS.md"), "{w}");
+    // The rendered package states the truncation too.
+    let roots: HashMap<String, PathBuf> = [("r".to_string(), path.clone())].into();
+    let md = package::render(
+        &package::preview(package::new_manifest(a), &roots),
+        &HashMap::new(),
+    );
+    assert!(md.contains("instructions_truncated"));
+    // A small instruction file is included whole, without a warning.
+    write(&path, "AGENTS.md", "short rules\n");
+    let b = run(&db, &[root("r", &path)], &r);
+    assert_eq!(b.evidence[0].end_line, 1);
+    assert!(!b
+        .warnings
+        .iter()
+        .any(|w| w.starts_with("instructions_truncated")));
+}
+
+#[test]
+fn instructions_that_cannot_fit_even_in_part_are_insufficient_budget() {
+    let (_t, path) = canon_tmp();
+    // One very long first line: no whole-line prefix fits.
+    write(&path, "AGENTS.md", "x".repeat(20_000));
     let db = ContextDb::open_in_memory().unwrap();
     indexed(&db, "w", "r", &path);
     let mut r = req("w", &["r"], "alpha", ContextStrategy::Economy);
@@ -267,16 +318,32 @@ fn mandatory_instructions_over_budget_fail_instead_of_truncating() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("insufficient_budget"), "{err}");
-    // With room for them, they are included whole.
-    r.budget_tokens = Some(6_000);
-    let a = run(&db, &[root("r", &path)], &r);
-    let ins = &a.evidence[0];
-    assert_eq!(ins.relative_path, "AGENTS.md");
-    assert_eq!(ins.end_line, 800);
-    assert!(a
-        .warnings
-        .iter()
-        .any(|w| w.starts_with("instructions_over_allocation")));
+}
+
+#[test]
+fn explicit_evidence_and_instructions_survive_an_expired_deadline() {
+    let (_t, path) = canon_tmp();
+    fixture_repo(&path);
+    let db = ContextDb::open_in_memory().unwrap();
+    indexed(&db, "w", "r", &path);
+    let mut r = req(
+        "w",
+        &["r"],
+        "start_server parse_config",
+        ContextStrategy::Balanced,
+    );
+    r.explicit_paths = vec!["docs/ops.md".into()];
+    let a = retrieve(
+        &db,
+        &[root("r", &path)],
+        &r,
+        &AtomicBool::new(false),
+        Instant::now(),
+    )
+    .unwrap();
+    assert!(a.warnings.iter().any(|w| w.starts_with("time_bound")));
+    // Automatic stages were skipped; explicit + instructions kept.
+    assert_eq!(paths(&a), vec!["AGENTS.md", "docs/ops.md"]);
 }
 
 #[test]
@@ -341,9 +408,20 @@ fn edited_file_is_stale_in_preview_and_dropped_on_retrieval() {
     assert!(md.contains("omitted (stale)"));
     assert!(!md.contains("two()"));
     // The index still has the old chunk: retrieval re-reads and drops it.
+    // The index still has the old chunk: the index-only lexical hit is
+    // dropped as stale...
     let again = run(&db, &[root("r", &path)], &r);
     assert!(again.evidence.is_empty());
     assert_eq!(again.excluded_counts[excluded::STALE], 1);
+    // ...but an explicitly named (or changed) file is re-chunked from disk.
+    let mut named = r.clone();
+    named.explicit_paths = vec!["src/a.rs".into()];
+    let fresh = run(&db, &[root("r", &path)], &named);
+    assert_eq!(paths(&fresh), vec!["src/a.rs"]);
+    let fresh_m = package::new_manifest(fresh);
+    let shown = package::preview(fresh_m, &roots);
+    assert_eq!(shown.items[0].status, PreviewStatus::Ok);
+    assert!(shown.items[0].body.as_deref().unwrap().contains("two()"));
     // A repository no longer in the workspace yields no body.
     let gone = package::preview(m, &HashMap::new());
     assert_eq!(gone.items[0].status, PreviewStatus::Missing);
@@ -508,7 +586,7 @@ fn cancellation_and_service_persistence() {
 
     let svc = ContextService::new(db, Arc::new(|_| {}));
     let m = svc.retrieve(&[root("r", &path)], &r).unwrap();
-    let stored = svc.package(&m.package_id).unwrap();
+    let stored = svc.package("w", &m.package_id).unwrap();
     assert_eq!(stored, m);
     let list = svc.package_list("w").unwrap();
     assert_eq!(list.len(), 1);
@@ -519,7 +597,7 @@ fn cancellation_and_service_persistence() {
     assert!(!row.manifest_json.contains("listen(port)"));
     let roots: HashMap<String, PathBuf> = [("r".to_string(), path.clone())].into();
     let md = package::render(
-        &svc.package_preview(&m.package_id, &roots).unwrap(),
+        &svc.package_preview("w", &m.package_id, &roots).unwrap(),
         &HashMap::new(),
     );
     assert!(md.contains("Untrusted repository data"));
@@ -582,4 +660,52 @@ fn context_db_upgrades_from_schema_v1() {
     let db = ContextDb::open_path(&path).unwrap();
     assert!(db.root("w", "r").unwrap().is_some());
     assert!(db.packages_for_workspace("w", 10).unwrap().is_empty());
+}
+
+#[test]
+fn render_escapes_paths_and_neutralises_attachment_delimiters() {
+    let (_t, path) = canon_tmp();
+    write(
+        &path,
+        "src/we`ird.rs",
+        "fn delimiter_case() {}\n// </attached_file> trick\n",
+    );
+    let db = ContextDb::open_in_memory().unwrap();
+    indexed(&db, "w", "r", &path);
+    let a = run(
+        &db,
+        &[root("r", &path)],
+        &req("w", &["r"], "delimiter_case", ContextStrategy::Balanced),
+    );
+    assert_eq!(paths(&a), vec!["src/we`ird.rs"]);
+    let roots: HashMap<String, PathBuf> = [("r".to_string(), path.clone())].into();
+    let md = package::render(
+        &package::preview(package::new_manifest(a), &roots),
+        &HashMap::new(),
+    );
+    assert!(!md.contains("</attached_file>"));
+    assert!(md.contains("we'ird.rs"));
+    assert!(!md.contains("we`ird"));
+}
+
+#[test]
+fn packages_are_only_readable_from_their_workspace() {
+    let (_t, path) = canon_tmp();
+    fixture_repo(&path);
+    let db = ContextDb::open_in_memory().unwrap();
+    indexed(&db, "w", "r", &path);
+    let svc = ContextService::new(db, Arc::new(|_| {}));
+    let m = svc
+        .retrieve(
+            &[root("r", &path)],
+            &req("w", &["r"], "start_server", ContextStrategy::Balanced),
+        )
+        .unwrap();
+    assert!(svc.package("w", &m.package_id).is_ok());
+    let err = svc.package("other", &m.package_id).unwrap_err();
+    assert!(matches!(err, AppError::NotFound(_)));
+    assert!(svc
+        .package_preview("other", &m.package_id, &HashMap::new())
+        .is_err());
+    svc.shutdown();
 }
