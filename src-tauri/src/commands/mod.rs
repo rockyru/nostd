@@ -121,9 +121,16 @@ pub fn open_workspace(
 
     let root = state.workspace.current_root()?;
     let app_fs = app;
-    state.watcher.watch(root, move |payload| {
+    state.watcher.watch(root.clone(), move |payload| {
         let _ = app_fs.emit("workspace:fs-changed", payload);
     })?;
+
+    // Best effort, off the UI path: remove agent worktrees left by earlier
+    // sessions when they are clean, unused and already merged.
+    let active = state.agents.active_workdirs();
+    std::thread::spawn(move || {
+        let _ = git::prune_merged_agent_worktrees(&root, &active);
+    });
 
     Ok(info)
 }
@@ -2128,7 +2135,19 @@ pub fn agent_reveal_session_folder(
 
 #[tauri::command]
 pub fn agent_close_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
-    state.agents.close_session(&session_id)
+    let workdir = state.agents.session_workdir(&session_id).ok();
+    state.agents.close_session(&session_id)?;
+    // Best effort: drop the session's worktree when nothing in it can be lost
+    // (clean, branch already merged). Otherwise it stays for resume/review.
+    if let (Some(wd), Ok(roots)) = (workdir, conversation_repo_roots(&state)) {
+        let active = state.agents.active_workdirs();
+        for root in roots {
+            if git::prune_merged_agent_worktree(&root, &wd, &active).unwrap_or(false) {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Continues an open Claude Code chat on another account profile.
