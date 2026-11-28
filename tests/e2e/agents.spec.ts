@@ -27,16 +27,29 @@ test.describe('agents workspace and provider picker', () => {
     await menu.locator('.provider-option', { hasText: 'Ollama' }).click();
     await expect(trigger).toContainText('Ollama');
 
-    // Configure Execution strategy right from composer
-    const strategyTrigger = page.getByRole('button', { name: 'Execution strategy' });
+    // Execution settings open from the composer and apply only on "Apply settings"
+    const strategyTrigger = page.getByTestId('composer-execution-settings');
     await expect(strategyTrigger).toContainText('Balanced');
     await strategyTrigger.click();
-    const strategyDialog = page.getByRole('dialog', { name: 'Execution strategy' });
+    const strategyDialog = page.getByRole('dialog', { name: 'Execution settings' });
     await expect(strategyDialog).toBeVisible();
     await expect(strategyDialog).toContainText('Performance');
     await expect(strategyDialog).toContainText('Precision');
     await expect(strategyDialog).toContainText('Manual');
+    // Ollama has no subscription account or reasoning effort to configure.
+    await expect(strategyDialog.getByTestId('execution-account')).toHaveCount(0);
+    await expect(strategyDialog.getByTestId('execution-effort')).toHaveCount(0);
+    const apply = strategyDialog.getByTestId('execution-apply');
+    await expect(apply).toBeDisabled();
     await strategyDialog.getByRole('radio', { name: /Economy/ }).click();
+    await expect(strategyTrigger).toContainText('Balanced');
+    await apply.click();
+    await expect(strategyDialog).toBeHidden();
+    await expect(strategyTrigger).toContainText('Economy');
+    // Cancel discards a change.
+    await strategyTrigger.click();
+    await strategyDialog.getByRole('radio', { name: /Precision/ }).click();
+    await strategyDialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(strategyTrigger).toContainText('Economy');
 
     // Open Orchestration inspector tab
@@ -68,7 +81,7 @@ test.describe('agents workspace and provider picker', () => {
     // Send a standard prompt and verify user message + mocked reply
     const composer = page.getByPlaceholder('Ask anything about this project...');
     await composer.fill('summarize this repository');
-    await page.getByRole('button', { name: '↑' }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
 
     await expect(page.locator('.user-bubble')).toContainText('summarize this repository');
     await expect(page.locator('.assistant-msg')).toContainText(
@@ -80,7 +93,7 @@ test.describe('agents workspace and provider picker', () => {
 
     // Send a slow prompt and interrupt via Stop button
     await composer.fill('run slow analysis');
-    await page.getByRole('button', { name: '↑' }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
 
     const stopBtn = page.getByRole('button', { name: 'Stop reply' });
     await expect(stopBtn).toBeVisible();
@@ -100,7 +113,7 @@ test.describe('agents workspace and provider picker', () => {
 
     const composer = page.getByPlaceholder('Ask anything about this project...');
     await composer.fill('add a bounded queue');
-    await page.getByRole('button', { name: '↑' }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
 
     await page.getByRole('tab', { name: 'Review' }).click();
@@ -159,7 +172,7 @@ test.describe('agents workspace and provider picker', () => {
       .click();
     const composer = page.getByPlaceholder('Ask anything about this project...');
     await composer.fill('add a bounded queue');
-    await page.getByRole('button', { name: '↑' }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
 
     await page.getByRole('tab', { name: 'Review' }).click();
@@ -181,7 +194,7 @@ test.describe('agents workspace and provider picker', () => {
     await page.goto('/');
     await page.getByRole('tab', { name: 'Agents' }).click();
     await page.getByPlaceholder('Ask anything about this project...').fill('add a bounded queue');
-    await page.getByRole('button', { name: '↑' }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
 
     await page.getByRole('tab', { name: 'Review' }).click();
@@ -218,7 +231,7 @@ test.describe('agents workspace and provider picker', () => {
 
     const composer = page.getByPlaceholder('Ask anything about this project...');
     await composer.fill('add a bounded queue');
-    await page.getByRole('button', { name: '↑' }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
 
     await page.getByRole('tab', { name: 'Review' }).click();
@@ -275,7 +288,7 @@ test.describe('agents workspace and provider picker', () => {
       .click();
     const composer = page.getByPlaceholder('Ask anything about this project...');
     await composer.fill('add a bounded queue');
-    await page.getByRole('button', { name: '↑' }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: add a bounded queue');
 
     await page.getByRole('tab', { name: 'Review' }).click();
@@ -307,15 +320,22 @@ test.describe('agents workspace and provider picker', () => {
     await page.getByRole('tab', { name: 'Agents' }).click();
     await page.getByTestId('new-session-btn').click();
     await page.getByPlaceholder('Ask anything about this project...').fill('hello');
-    await page.getByRole('button', { name: '↑' }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
 
-    const subs = page.getByRole('button', { name: /^Subs:/ });
-    await expect(subs).toContainText('Default');
-    await subs.click();
-    await expect(page.locator('.account-menu-hint')).toContainText('continue this chat');
-    await page.locator('.account-select-btn', { hasText: 'Work' }).click();
+    const settings = page.getByTestId('composer-execution-settings');
+    await expect(settings).toHaveAttribute('title', /account Default/);
+    await settings.click();
+    const dialog = page.getByRole('dialog', { name: 'Execution settings' });
+    const account = dialog.getByTestId('execution-account');
+    await expect(account).toContainText('Default');
+    await expect(dialog.getByTestId('execution-account-hint')).toContainText('continues this chat');
+    await account.click();
+    await dialog.locator('.xs-account', { hasText: 'Work' }).click();
+    await expect(account).toContainText('Work');
+    await dialog.getByTestId('execution-apply').click();
+    await expect(dialog).toBeHidden();
 
-    await expect(subs).toContainText('Work');
+    await expect(settings).toHaveAttribute('title', /account Work/);
     await expect(page.locator('.new-session-git-note')).toContainText('This chat now continues on Work');
     const moveArgs = await page.evaluate(() => {
       const calls = (

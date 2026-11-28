@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue';
-import RepoScopePicker from '../../components/RepoScopePicker.vue';
 import NostdLogo from '../../components/NostdLogo.vue';
 import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
 import ProviderIcon from '../../components/ProviderIcon.vue';
@@ -2474,7 +2473,6 @@ const orchestrationRunning = computed(
                 Not a Git repository: the session runs directly in this folder (no worktree,
                 review or commit).
               </p>
-              <RepoScopePicker class="welcome-repo-scope" />
             </div>
 
             <div
@@ -3145,12 +3143,13 @@ const orchestrationRunning = computed(
             :ai-option-items="aiOptionItems"
             :current-ai-option-label="currentAiOptionLabel"
             :codex-effort-options="codexEffortOptions"
-            :workflow-config="workflowConfig"
             :compact-suggestion-pct="compactSuggestionPct"
             :slash-command-pool="slashCommandPool"
             :session-state="agents.activeSession?.state ?? null"
             :has-pending-approval="sessionPermissions.length > 0"
             :status-label="loadingStatusLabel === 'Thinking' ? 'Agent running' : loadingStatusLabel"
+            :elapsed-label="agents.loading ? telemetryElapsed : null"
+            :session-env="sessionEnv?.sessionId === agents.activeSessionId ? sessionEnv : null"
             @send="onSendPrompt"
             @jump-to-bottom="scrollToBottom(true)"
             @open-file="openFileInSplit"

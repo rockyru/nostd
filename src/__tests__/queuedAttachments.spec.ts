@@ -31,6 +31,11 @@ describe('queued prompts', () => {
       },
       global: { plugins: [pinia], stubs: { Teleport: true } },
     });
+    // The queue sits folded in the status bar until you open it.
+    expect(wrapper.find('.queued-item').exists()).toBe(false);
+    const toggle = wrapper.find('.cmp-status-queue');
+    expect(toggle.text()).toContain('1 queued');
+    await toggle.trigger('click');
     const item = wrapper.find('.queued-item');
     expect(item.text()).toContain('look at this');
     expect(item.text()).toContain('shot.png');
