@@ -1007,10 +1007,21 @@ const claudeLiveLimits = computed<CachedLimits | null>(() => {
 /** Limits Claude reported in an earlier chat for the active account. */
 const cachedClaudeLimits = ref<CachedLimits | null>(null);
 
+/**
+ * Account the Claude limits belong to: the open chat's own account (chats can
+ * run on different accounts), else the account new chats start with.
+ */
+const claudeLimitsProfileId = computed(() => {
+  const session = agents.activeSession;
+  return session?.provider === 'claude-terminal'
+    ? agents.sessionProfileId(session.id)
+    : agents.getActiveProfileId('claude-terminal');
+});
+
 function reloadCachedClaudeLimits(): void {
   cachedClaudeLimits.value =
     activeChatProvider.value?.provider === 'claude-terminal'
-      ? loadLimits('claude-terminal', agents.getActiveProfileId('claude-terminal'))
+      ? loadLimits('claude-terminal', claudeLimitsProfileId.value)
       : null;
 }
 
@@ -1828,7 +1839,7 @@ const claudeUsage = computed(() => {
 watch(
   () => [
     activeChatProvider.value?.provider,
-    agents.getActiveProfileId('claude-terminal'),
+    claudeLimitsProfileId.value,
     agents.activeSession?.id,
   ],
   reloadCachedClaudeLimits,
@@ -1841,7 +1852,7 @@ watch(
   (key) => {
     const live = claudeLiveLimits.value;
     if (!key || !live) return;
-    saveLimits('claude-terminal', agents.getActiveProfileId('claude-terminal'), live);
+    saveLimits('claude-terminal', claudeLimitsProfileId.value, live);
   },
 );
 
