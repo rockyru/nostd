@@ -890,6 +890,18 @@ impl StorageService {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(map_sqlite_err)?;
         upsert_run(&tx, &doc, &json, task_run_id)?;
+        // A review linked to a task run records the task's `review` stage.
+        let linked: Option<(Option<String>, String)> = tx
+            .query_row(
+                "SELECT task_run_id, state FROM review_runs WHERE id = ?1",
+                params![doc.review_session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?;
+        if let Some((Some(run), state)) = linked {
+            super::plans::on_review_saved(&tx, &run, &state)?;
+        }
         tx.execute(
             "DELETE FROM review_runs WHERE id IN (
                 SELECT id FROM review_runs ORDER BY created_ms DESC, id DESC

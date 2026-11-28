@@ -459,7 +459,7 @@ fn provider_str(p: Provider) -> String {
 }
 
 /// Fails with `Conflict` unless the task's current revision is `expected`.
-fn check_revision(current: i64, expected: i64) -> Result<(), AppError> {
+pub(super) fn check_revision(current: i64, expected: i64) -> Result<(), AppError> {
     if current != expected {
         return Err(AppError::Conflict(format!(
             "The task changed (revision {current}, expected {expected}); reload and retry"
@@ -468,13 +468,13 @@ fn check_revision(current: i64, expected: i64) -> Result<(), AppError> {
     Ok(())
 }
 
-struct TaskHead {
-    state: TaskState,
-    revision: i64,
+pub(super) struct TaskHead {
+    pub(super) state: TaskState,
+    pub(super) revision: i64,
 }
 
 /// Loads a task of `workspace_id`; tasks of other workspaces are not found.
-fn task_head(
+pub(super) fn task_head(
     tx: &Transaction<'_>,
     workspace_id: &str,
     task_id: &str,
@@ -494,7 +494,7 @@ fn task_head(
 }
 
 /// Bumps the revision iff it is still `expected` (the optimistic check).
-fn bump(tx: &Transaction<'_>, task_id: &str, expected: i64) -> Result<(), AppError> {
+pub(super) fn bump(tx: &Transaction<'_>, task_id: &str, expected: i64) -> Result<(), AppError> {
     let n = tx
         .execute(
             "UPDATE tasks SET revision = revision + 1, updated_ms = ?3
@@ -558,7 +558,7 @@ fn require_prerequisites(tx: &Transaction<'_>, task_id: &str) -> Result<(), AppE
     )))
 }
 
-fn active_run_count(tx: &Transaction<'_>, task_id: &str) -> Result<i64, AppError> {
+pub(super) fn active_run_count(tx: &Transaction<'_>, task_id: &str) -> Result<i64, AppError> {
     tx.query_row(
         &format!(
             "SELECT COUNT(*) FROM task_runs WHERE task_id = ?1 AND state IN {ACTIVE_RUN_STATES_SQL}"
@@ -1151,12 +1151,13 @@ impl StorageService {
                     false,
                 )?;
             }
+            let run_id = Uuid::new_v4().to_string();
             tx.execute(
                 "INSERT INTO task_runs (id, task_id, session_id, provider, profile_id, repo_id,
                     state, checkpoint_base, started_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8)",
                 params![
-                    Uuid::new_v4().to_string(),
+                    run_id,
                     input.task_id,
                     session_id,
                     provider,
@@ -1167,6 +1168,7 @@ impl StorageService {
                 ],
             )
             .map_err(map_sqlite_err)?;
+            super::plans::on_run_started(&tx, &input.task_id, &run_id)?;
             bump(&tx, &input.task_id, input.expected_revision)?;
             tx.commit().map_err(map_sqlite_err)?;
         }
@@ -1215,6 +1217,7 @@ impl StorageService {
                 ],
             )
             .map_err(map_sqlite_err)?;
+            super::plans::on_run_finished(&tx, &input.run_id, input.state == RunState::Completed)?;
             tx.execute(
                 &format!(
                     "DELETE FROM task_runs WHERE task_id = ?1
@@ -1291,6 +1294,7 @@ impl StorageService {
             params![now],
         )
         .map_err(map_sqlite_err)?;
+        super::plans::fail_running_stages(&tx)?;
         tx.commit().map_err(map_sqlite_err)?;
         Ok(changed)
     }

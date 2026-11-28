@@ -63,8 +63,8 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Restart reconciliation (`running` → `interrupted`) | Exists (SC-02, task runs) | frontend marks stale W8 sessions failed (`stores/workspaceTasks.ts`) | SC-02 |
 | Transitions enforced in Rust, optimistic revision | Exists (SC-02) | migration/transaction pattern | SC-02 |
 | Cross-repo delegation per repository worktree | Exists (W8) | `workspace_orchestrations` | SC-12 links tasks to it |
-| Persisted stages, actual vs inferred shown separately | Partial | inferred graph (`orchestrationGraph.ts`) | SC-06 |
-| Workflow modes and gates (Direct unchanged) | Missing | Execution settings dialog | SC-06 |
+| Persisted stages, actual vs inferred shown separately | Exists (SC-06 `stage_runs`) | inferred graph (`orchestrationGraph.ts`) | SC-06 |
+| Workflow modes and gates (Direct unchanged) | Exists (SC-06) | Execution settings dialog | SC-06 |
 
 ### 2.3 Specifications (SDD-001/002/003/005/014)
 
@@ -73,8 +73,8 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | Spec create/edit/archive with stable ids and revisions | Exists (SC-04; duplicate later) | atomic write (`workspace` service) | SC-04 |
 | Markdown artifacts in `.nostd/specs/`, SQLite derived index | Exists (SC-04) | `.nostd/` convention (W12) | SC-04 |
 | REQ / AC extraction, unknown sections preserved | Exists (SC-04) | — | SC-04 |
-| Clarifications, blockers, approved assumptions | Partial (SC-04 records) | — | SC-04 (records), SC-06 (gates) |
-| Approval bound to revision hash | Missing | review `tree_id` binding pattern | SC-06 |
+| Clarifications, blockers, approved assumptions | Exists (SC-04 records, SC-06 spec_full gate) | — | SC-04 (records), SC-06 (gates) |
+| Approval bound to revision hash | Exists (SC-06 `approvals`) | review `tree_id` binding pattern | SC-06 |
 | Portable export without secrets / absolute paths | Exists (SC-04) | W12 export rules and secret refusal | SC-04 |
 | SDD-013 views: Specs list/detail, task list, inspector links | Missing | Agents sidebar, inspector tabs | SC-02 (tasks), SC-04 (specs), SC-16 (board, polish) |
 | Spec list responsive at 1,000 specs (proposed 150 ms p95, unmeasured) | Missing | — | SC-04 builds it, SC-17 measures it |

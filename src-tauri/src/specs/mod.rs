@@ -12,6 +12,7 @@
 pub mod files;
 pub mod parser;
 pub mod speckit;
+pub mod workflow;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,9 +22,10 @@ use serde::Serialize;
 
 use crate::error::AppError;
 use crate::storage::{
-    check_spec_transition, spec_manual_targets, validate_spec_title, ClarificationStatus,
-    IndexedFile, SpecClarificationRecord, SpecIndexInput, SpecListFilter, SpecPage, SpecRevision,
-    SpecSourceKind, SpecState, SpecSummary, SpecTaskRef, StorageService,
+    check_spec_transition, spec_manual_targets, validate_spec_title, ApprovalRecord,
+    ClarificationStatus, IndexedFile, Plan, SpecClarificationRecord, SpecIndexInput,
+    SpecListFilter, SpecPage, SpecRevision, SpecSourceKind, SpecState, SpecSummary, SpecTaskRef,
+    StorageService,
 };
 use crate::workspace::portable::looks_secret;
 use crate::workspace::scope::{self, RepoScope};
@@ -63,6 +65,12 @@ pub struct SpecDetail {
     pub linked_tasks: Vec<SpecTaskRef>,
     /// Set for Spec Kit imports (read-only; rechecked on every get).
     pub speckit: Option<speckit::SpeckitSpecInfo>,
+    /// Current plan revision (SC-06), when plan.md was ever indexed.
+    pub plan: Option<Plan>,
+    /// Spec and plan approvals, newest first (superseded ones included).
+    pub approvals: Vec<ApprovalRecord>,
+    /// Why an earlier approval of this spec no longer applies.
+    pub stale_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -512,6 +520,9 @@ pub fn get_spec(
         requirements: parsed.requirements,
         acceptance_criteria: parsed.acceptance,
         diagnostics: all,
+        plan: storage.current_plan(spec_id)?,
+        approvals: storage.spec_approvals(spec_id)?,
+        stale_reason: workflow::spec_stale_reason(storage, &summary)?,
         summary,
     })
 }

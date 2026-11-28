@@ -22,6 +22,7 @@ import {
   toEditorText,
 } from '../../utils/specs';
 import { specSourceLabel } from '../../utils/speckit';
+import { PLAN_STATE_LABEL, approvalLabel, planTemplate } from '../../utils/workflow';
 import SpeckitImportDialog from './SpeckitImportDialog.vue';
 
 const workspace = useWorkspaceStore();
@@ -105,7 +106,7 @@ function submit(): void {
 }
 
 // Detail.
-type Tab = 'overview' | 'requirements' | 'spec' | 'history';
+type Tab = 'overview' | 'requirements' | 'spec' | 'plan' | 'history';
 const tab = ref<Tab>('overview');
 const specFile = computed(() => detail.value?.files.find((f) => f.file === 'spec.md') ?? null);
 const rows = computed(() => (detail.value ? requirementRows(detail.value) : []));
@@ -184,6 +185,76 @@ async function reloadFromDisk(): Promise<void> {
   });
 }
 
+// Approvals (SC-06): bound to the hash of the file as loaded here.
+const canApproveSpec = computed(() => {
+  const d = detail.value;
+  if (!d || d.archived || !specFile.value) return false;
+  return d.sourceKind === 'speckit'
+    ? ['draft', 'clarifying', 'awaiting_approval'].includes(d.state)
+    : d.state === 'awaiting_approval';
+});
+const planFile = computed(() => detail.value?.files.find((f) => f.file === 'plan.md') ?? null);
+const plan = computed(() => detail.value?.plan ?? null);
+const canApprovePlan = computed(
+  () =>
+    detail.value?.state === 'approved' &&
+    !!planFile.value &&
+    !!plan.value &&
+    ['draft', 'analyzing', 'awaiting_approval'].includes(plan.value.state) &&
+    plan.value.contentHash === planFile.value.hash,
+);
+const hasPlanTab = computed(() => !!planFile.value || !!plan.value);
+
+function onApproveSpec(): void {
+  const h = specFile.value?.hash;
+  if (h) void run(() => store.approve(h, null));
+}
+function onApprovePlan(): void {
+  const h = planFile.value?.hash;
+  if (h) void run(() => store.approvePlanRevision(h, null));
+}
+
+// Plan editor (plan.md through the same save path as spec.md).
+const planDraft = ref('');
+const planBase = computed(() => toEditorText(planFile.value?.content ?? ''));
+const planDirty = computed(() => !!planFile.value && planDraft.value !== planBase.value);
+const planReadOnly = computed(
+  () => !!detail.value?.archived || isSpeckit.value || planFile.value?.utf8 === false,
+);
+watch(
+  () => [detail.value?.id, planFile.value?.hash],
+  () => {
+    planDraft.value = toEditorText(planFile.value?.content ?? '');
+  },
+  { immediate: true },
+);
+
+async function savePlan(content: string, expected: string | null): Promise<void> {
+  const ws = store.workspaceId;
+  const d = detail.value;
+  if (!ws || !d) return;
+  await run(async () => {
+    try {
+      const ending = detectLineEnding(planFile.value?.content ?? specFile.value?.content ?? '');
+      store.put(await saveSpecFile(ws, d.id, 'plan.md', content, expected, ending));
+      store.error = null;
+    } catch (err) {
+      if (isArtifactConflict(err)) {
+        store.error = 'plan.md changed on disk since it was loaded; it has been reloaded.';
+        store.put(await getSpec(ws, d.id));
+      } else store.error = formatIpcError(err);
+    }
+  });
+}
+
+function createPlan(): void {
+  const d = detail.value;
+  if (!d) return;
+  void savePlan(planTemplate(d.specKey, d.title, specFile.value?.hash ?? null), null).then(() => {
+    if (planFile.value) tab.value = 'plan';
+  });
+}
+
 // Clarifications (answers are stored in nostd, not written to spec.md).
 const answers = ref<Record<string, string>>({});
 function setQuestion(key: string, status: ClarificationStatus): void {
@@ -251,7 +322,50 @@ function when(ms: number): string {
           in the Editor.
         </p>
 
+        <div v-if="detail.staleReason" class="sd-banner" role="alert" data-testid="spec-stale">
+          <span>Approval superseded: {{ detail.staleReason }}. Review the spec and approve it again.</span>
+        </div>
+        <div
+          v-if="plan && (plan.state === 'stale' || (plan.state === 'draft' && plan.stateReason))"
+          class="sd-banner"
+          role="alert"
+          data-testid="plan-stale"
+        >
+          <span>Plan r{{ plan.revision }} is {{ PLAN_STATE_LABEL[plan.state].toLowerCase() }}: {{ plan.stateReason }}.</span>
+        </div>
+
         <div class="sd-actions" role="group" aria-label="Specification state">
+          <button
+            v-if="canApproveSpec"
+            type="button"
+            class="sp-btn primary"
+            :disabled="busy"
+            data-testid="spec-approve"
+            :title="`Approve spec.md ${shortHash(specFile?.hash ?? '')}`"
+            @click="onApproveSpec"
+          >
+            Approve spec
+          </button>
+          <button
+            v-if="canApprovePlan"
+            type="button"
+            class="sp-btn primary"
+            :disabled="busy"
+            data-testid="plan-approve"
+            @click="onApprovePlan"
+          >
+            Approve plan
+          </button>
+          <button
+            v-if="!hasPlanTab && !isSpeckit && !detail.archived"
+            type="button"
+            class="sp-btn"
+            :disabled="busy"
+            data-testid="plan-create"
+            @click="createPlan"
+          >
+            Create plan
+          </button>
           <button
             v-if="primary"
             type="button"
@@ -290,13 +404,15 @@ function when(ms: number): string {
             Export
           </button>
         </div>
-        <p v-if="detail.state === 'awaiting_approval'" class="sp-hint">
-          Approval is not available in this version yet.
+        <p v-if="canApproveSpec" class="sp-hint">
+          Approving binds to this exact spec.md revision. Any later edit supersedes the approval.
         </p>
 
         <div class="sd-tabs" role="tablist" aria-label="Specification">
           <button
-            v-for="t in (['overview', 'requirements', 'spec', 'history'] as const)"
+            v-for="t in hasPlanTab
+              ? (['overview', 'requirements', 'spec', 'plan', 'history'] as const)
+              : (['overview', 'requirements', 'spec', 'history'] as const)"
             :key="t"
             type="button"
             role="tab"
@@ -445,7 +561,62 @@ function when(ms: number): string {
           </template>
         </section>
 
+        <section v-else-if="tab === 'plan'" class="sd-section" data-testid="spec-plan">
+          <div class="sp-meta" data-testid="plan-state">
+            <template v-if="plan">
+              Plan r{{ plan.revision }} · {{ PLAN_STATE_LABEL[plan.state] }} · written against spec.md
+              <code :title="plan.specRevisionHash">{{ shortHash(plan.specRevisionHash) }}</code>
+            </template>
+            <template v-else>plan.md is not indexed yet.</template>
+          </div>
+          <p v-if="plan && plan.state !== 'approved' && detail.state !== 'approved'" class="sp-hint">
+            Approve the spec first; the plan is then approved against that exact spec revision.
+          </p>
+          <div v-if="!planFile" class="sp-hint">plan.md is not in the folder.</div>
+          <template v-else>
+            <div class="sp-row">
+              <button
+                v-if="!planReadOnly"
+                type="button"
+                class="sp-btn primary"
+                :disabled="busy || !planDirty"
+                data-testid="plan-save"
+                @click="savePlan(planDraft, planFile.hash)"
+              >
+                Save
+              </button>
+              <span v-if="planDirty" class="sp-meta">Unsaved changes</span>
+            </div>
+            <textarea
+              v-model="planDraft"
+              class="sp-input sd-editor"
+              rows="18"
+              spellcheck="false"
+              aria-label="plan.md"
+              data-testid="plan-textarea"
+              :readonly="planReadOnly"
+            />
+          </template>
+        </section>
+
         <section v-else class="sd-section" data-testid="spec-history">
+          <div class="sd-sub">Approvals</div>
+          <ul v-if="detail.approvals.length" class="sp-list" data-testid="spec-approvals">
+            <li v-for="a in detail.approvals" :key="a.id" class="sd-rev">
+              <div class="sd-item">
+                <span class="sd-item-text">{{ approvalLabel(a) }}</span>
+              </div>
+              <div class="sp-meta">
+                <code :title="a.fingerprint">{{ shortHash(a.fingerprint) }}</code> · {{ when(a.decidedMs) }}
+                <template v-if="a.note"> · {{ a.note }}</template>
+              </div>
+              <div v-if="a.supersededMs" class="sp-meta">
+                Superseded {{ when(a.supersededMs) }}<template v-if="a.supersededReason">: {{ a.supersededReason }}</template>
+              </div>
+            </li>
+          </ul>
+          <div v-else class="sp-hint">No approvals yet.</div>
+          <div class="sd-sub">Revisions</div>
           <ul v-if="detail.revisions.length" class="sp-list">
             <li v-for="r in detail.revisions" :key="r.revision" class="sd-rev">
               <div class="sd-item">

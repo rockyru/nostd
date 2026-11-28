@@ -9,8 +9,11 @@ use tauri::{AppHandle, Manager};
 use crate::commands::AppState;
 use crate::error::AppError;
 use crate::specs::files::SpecFileKind;
-use crate::specs::{self, speckit, SpecDetail, SpecExport};
-use crate::storage::{ClarificationStatus, SpecListFilter, SpecPage, SpecState, TaskDetail};
+use crate::specs::{self, speckit, workflow, SpecDetail, SpecExport};
+use crate::storage::{
+    ApprovalRecord, ApprovalTargetKind, ClarificationStatus, SpecListFilter, SpecPage, SpecState,
+    StageRun, TaskDetail, TaskGates, WorkflowMode,
+};
 
 async fn blocking<T, F>(app: AppHandle, f: F) -> Result<T, AppError>
 where
@@ -246,4 +249,139 @@ pub async fn speckit_import(
         )
     })
     .await
+}
+
+// Plans, approvals, workflow modes, gates and stages (SC-06).
+
+/// Approves a spec bound to the spec.md hash on disk (= `expected_hash`).
+#[tauri::command]
+pub async fn spec_approve(
+    app: AppHandle,
+    workspace_id: String,
+    spec_id: String,
+    expected_hash: String,
+    note: Option<String>,
+) -> Result<SpecDetail, AppError> {
+    blocking(app, move |s| {
+        workflow::approve_spec(
+            &s.storage,
+            &workspace_id,
+            &spec_id,
+            &expected_hash,
+            note.as_deref(),
+        )
+    })
+    .await
+}
+
+/// Approves the spec's current plan revision (plan.md hash = `expected_hash`).
+#[tauri::command]
+pub async fn plan_approve(
+    app: AppHandle,
+    workspace_id: String,
+    spec_id: String,
+    expected_hash: String,
+    note: Option<String>,
+) -> Result<SpecDetail, AppError> {
+    blocking(app, move |s| {
+        workflow::approve_plan(
+            &s.storage,
+            &workspace_id,
+            &spec_id,
+            &expected_hash,
+            note.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plan_get(
+    app: AppHandle,
+    workspace_id: String,
+    spec_id: String,
+) -> Result<workflow::PlanView, AppError> {
+    blocking(app, move |s| {
+        workflow::plan_get(&s.storage, &workspace_id, &spec_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn approval_list(
+    state: tauri::State<'_, AppState>,
+    workspace_id: String,
+    target_kind: ApprovalTargetKind,
+    target_id: String,
+) -> Result<Vec<ApprovalRecord>, AppError> {
+    state
+        .storage
+        .list_approvals(&workspace_id, target_kind, &target_id)
+}
+
+/// Changes a task's workflow mode; refused while the task has active runs.
+#[tauri::command]
+pub fn task_set_workflow_mode(
+    state: tauri::State<'_, AppState>,
+    workspace_id: String,
+    task_id: String,
+    mode: WorkflowMode,
+    expected_revision: i64,
+) -> Result<TaskDetail, AppError> {
+    state
+        .storage
+        .set_task_workflow_mode(&workspace_id, &task_id, mode, expected_revision)
+}
+
+/// Links a plan revision of the same workspace (`plan_id: null` unlinks).
+#[tauri::command]
+pub fn task_link_plan(
+    state: tauri::State<'_, AppState>,
+    workspace_id: String,
+    task_id: String,
+    expected_revision: i64,
+    plan_id: Option<String>,
+) -> Result<TaskDetail, AppError> {
+    state.storage.set_task_plan(
+        &workspace_id,
+        &task_id,
+        expected_revision,
+        plan_id.as_deref(),
+    )
+}
+
+/// The task's gates evaluated now against the files on disk (preview).
+#[tauri::command]
+pub async fn task_gates(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+) -> Result<TaskGates, AppError> {
+    blocking(app, move |s| {
+        let task = s.storage.get_task(&workspace_id, &task_id)?;
+        workflow::task_gates(&s.storage, &task)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn task_stages(
+    state: tauri::State<'_, AppState>,
+    workspace_id: String,
+    task_id: String,
+) -> Result<Vec<StageRun>, AppError> {
+    state.storage.task_stages(&workspace_id, &task_id)
+}
+
+/// The task most recently run with this agent session, if any (the
+/// composer shows its workflow mode only then).
+#[tauri::command]
+pub fn task_for_session(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<TaskDetail>, AppError> {
+    match state.storage.task_for_session(&session_id)? {
+        Some((ws, id)) => state.storage.get_task(&ws, &id).map(Some),
+        None => Ok(None),
+    }
 }

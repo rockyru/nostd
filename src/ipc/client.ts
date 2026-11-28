@@ -2,6 +2,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  ApprovalRecord,
+  PlanView,
+  StageRun,
+  TaskGates,
+  WorkflowMode,
   ClarificationStatus,
   SpecDetail,
   SpecExport,
@@ -1629,4 +1634,68 @@ export async function setTaskSpec(
   specId: string | null,
 ): Promise<TaskDetail> {
   return invoke<TaskDetail>('task_set_spec', { workspaceId, taskId, expectedRevision, specId });
+}
+
+// Plans, approvals, workflow modes, gates and stages (SC-06).
+
+/** Approves a spec bound to the spec.md hash the UI loaded (Conflict if it changed). */
+export async function approveSpec(
+  workspaceId: string,
+  specId: string,
+  expectedHash: string,
+  note: string | null = null,
+): Promise<SpecDetail> {
+  return invoke<SpecDetail>('spec_approve', { workspaceId, specId, expectedHash, note });
+}
+
+export async function approvePlan(
+  workspaceId: string,
+  specId: string,
+  expectedHash: string,
+  note: string | null = null,
+): Promise<SpecDetail> {
+  return invoke<SpecDetail>('plan_approve', { workspaceId, specId, expectedHash, note });
+}
+
+export async function getPlan(workspaceId: string, specId: string): Promise<PlanView> {
+  return invoke<PlanView>('plan_get', { workspaceId, specId });
+}
+
+export async function listApprovals(
+  workspaceId: string,
+  targetKind: 'spec' | 'plan',
+  targetId: string,
+): Promise<ApprovalRecord[]> {
+  return invoke<ApprovalRecord[]>('approval_list', { workspaceId, targetKind, targetId });
+}
+
+export async function setTaskWorkflowMode(
+  workspaceId: string,
+  taskId: string,
+  mode: WorkflowMode,
+  expectedRevision: number,
+): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_set_workflow_mode', { workspaceId, taskId, mode, expectedRevision });
+}
+
+export async function linkTaskPlan(
+  workspaceId: string,
+  taskId: string,
+  expectedRevision: number,
+  planId: string | null,
+): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_link_plan', { workspaceId, taskId, expectedRevision, planId });
+}
+
+export async function getTaskGates(workspaceId: string, taskId: string): Promise<TaskGates> {
+  return invoke<TaskGates>('task_gates', { workspaceId, taskId });
+}
+
+export async function getTaskStages(workspaceId: string, taskId: string): Promise<StageRun[]> {
+  return invoke<StageRun[]>('task_stages', { workspaceId, taskId });
+}
+
+/** The task most recently run with this agent session, or null. */
+export async function taskForSession(sessionId: string): Promise<TaskDetail | null> {
+  return invoke<TaskDetail | null>('task_for_session', { sessionId });
 }

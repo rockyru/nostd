@@ -3,8 +3,20 @@ import { computed, onMounted, ref, watch } from 'vue';
 import type { TaskRun, TaskState } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useTasksStore } from '../../stores/tasks';
-import { listSpecs } from '../../ipc/client';
-import type { SpecSummary } from '../../ipc/types';
+import { formatIpcError, getPlan, getTaskGates, getTaskStages, listSpecs } from '../../ipc/client';
+import type { SpecSummary, StageRun, TaskGates, WorkflowMode } from '../../ipc/types';
+import {
+  STAGE_LABEL,
+  STAGE_STATE_LABEL,
+  WORKFLOW_MODES,
+  WORKFLOW_MODE_HINT,
+  WORKFLOW_MODE_LABEL,
+  gateIcon,
+  gateStatusText,
+  gatesSummary,
+  isWorkflowMode,
+  sortedStages,
+} from '../../utils/workflow';
 import { useWorkspaceStore } from '../../stores/workspace';
 import {
   TASK_RUN_STATE_LABEL,
@@ -132,7 +144,11 @@ watch(runRepo, () => {
 
 function recordRun(): void {
   if (!runRepo.value) return;
-  void run(() => store.startRun(runRepo.value, runSession.value || null));
+  void run(async () => {
+    await store.startRun(runRepo.value, runSession.value || null);
+    // Gates are re-read from disk on every start; show what was checked.
+    await refreshWorkflow();
+  });
 }
 
 function isLive(sessionId: string | null): boolean {
@@ -182,6 +198,66 @@ const linkedMissing = computed(
 );
 function saveSpecLink(): void {
   void run(() => store.setSpec(specChoice.value || null));
+}
+
+// Workflow mode, gates and recorded stages (SC-06). Gates are evaluated in
+// Rust against the files on disk; nothing here infers a pass.
+const modeChoice = ref<WorkflowMode>('direct');
+const gates = ref<TaskGates | null>(null);
+const gatesError = ref<string | null>(null);
+const stages = ref<StageRun[]>([]);
+const hasActiveRun = computed(() => detail.value?.runs.some((r) => isActiveRunState(r.state)) ?? false);
+const currentMode = computed<WorkflowMode>(() =>
+  isWorkflowMode(detail.value?.workflowMode) ? detail.value.workflowMode : 'direct',
+);
+
+async function refreshWorkflow(): Promise<void> {
+  const d = detail.value;
+  if (!d) return;
+  const ws = d.workspaceId;
+  try {
+    const [g, s] = await Promise.all([getTaskGates(ws, d.id), getTaskStages(ws, d.id)]);
+    if (detail.value?.id !== d.id) return;
+    gates.value = g;
+    stages.value = sortedStages(s);
+    gatesError.value = null;
+  } catch (err) {
+    gates.value = null;
+    gatesError.value = formatIpcError(err);
+  }
+}
+
+watch(
+  () => [detail.value?.id, detail.value?.revision],
+  () => {
+    modeChoice.value = currentMode.value;
+    gates.value = null;
+    stages.value = [];
+    void refreshWorkflow();
+  },
+  { immediate: true },
+);
+
+/** Links the current plan revision of the task's linked spec (plan first). */
+function linkSpecPlan(): void {
+  const d = detail.value;
+  if (!d?.specId) return;
+  void run(async () => {
+    try {
+      const p = await getPlan(d.workspaceId, d.specId!);
+      if (!p.current) {
+        store.error = 'The linked spec has no plan.md yet.';
+        return;
+      }
+      await store.linkPlan(p.current.id);
+    } catch (err) {
+      store.error = formatIpcError(err);
+    }
+  });
+}
+
+function saveMode(): void {
+  void run(() => store.setWorkflowMode(modeChoice.value));
 }
 
 function when(ms: number): string {
@@ -242,6 +318,78 @@ function when(ms: number): string {
             >
               Link
             </button>
+          </div>
+        </section>
+
+        <section class="td-section" data-testid="task-workflow">
+          <div class="td-section-head"><span>Workflow mode</span></div>
+          <div class="tasks-row">
+            <select
+              v-model="modeChoice"
+              aria-label="Workflow mode"
+              data-testid="task-mode-picker"
+              :disabled="hasActiveRun"
+            >
+              <option v-for="m in WORKFLOW_MODES" :key="m" :value="m">{{ WORKFLOW_MODE_LABEL[m] }}</option>
+            </select>
+            <button
+              type="button"
+              class="tasks-btn"
+              :disabled="busy || hasActiveRun || modeChoice === currentMode"
+              data-testid="task-mode-save"
+              @click="saveMode"
+            >
+              Set
+            </button>
+          </div>
+          <div class="td-meta">{{ WORKFLOW_MODE_HINT[currentMode] }}</div>
+          <div v-if="hasActiveRun" class="td-meta">
+            The mode can change once no run is active. A running session is never altered.
+          </div>
+          <div v-if="currentMode === 'plan_first'" class="tasks-row">
+            <span class="td-meta">{{ detail.planId ? 'A plan is linked.' : 'No plan linked.' }}</span>
+            <button
+              v-if="detail.specId"
+              type="button"
+              class="tasks-btn"
+              :disabled="busy"
+              data-testid="task-link-plan"
+              @click="linkSpecPlan"
+            >
+              Link the linked spec's plan
+            </button>
+            <button
+              v-if="detail.planId"
+              type="button"
+              class="tasks-btn"
+              :disabled="busy"
+              @click="run(() => store.linkPlan(null))"
+            >
+              Unlink
+            </button>
+          </div>
+          <div class="td-section-head"><span>Gates</span></div>
+          <div class="td-meta" data-testid="task-gates-summary">
+            {{ gatesError ?? gatesSummary(currentMode, gates?.gates ?? null) }}
+          </div>
+          <ul v-if="gates && gates.gates.length" class="td-list" data-testid="task-gates">
+            <li v-for="g in gates.gates" :key="g.key" class="td-item" :data-gate="g.key">
+              <span class="td-gate-icon" aria-hidden="true">{{ gateIcon(g) }}</span>
+              <span class="td-item-title">{{ g.label }}</span>
+              <span class="task-chip" :data-tone="g.met ? 'neutral' : 'attention'">{{ gateStatusText(g) }}</span>
+              <span class="td-meta td-gate-detail">{{ g.detail }}</span>
+            </li>
+          </ul>
+          <div class="td-section-head"><span>Recorded stages</span></div>
+          <ol v-if="stages.length" class="td-list" data-testid="task-stages">
+            <li v-for="s in stages" :key="s.id" class="td-item">
+              <span class="td-item-title">{{ STAGE_LABEL[s.stage] }}</span>
+              <span class="task-chip">{{ STAGE_STATE_LABEL[s.state] }}</span>
+              <span v-if="s.skippedReason" class="td-meta">{{ s.skippedReason }}</span>
+            </li>
+          </ol>
+          <div v-else class="tasks-hint">
+            No stages recorded{{ currentMode === 'direct' ? ' (Direct mode records none)' : ' yet' }}.
           </div>
         </section>
 
@@ -422,6 +570,7 @@ function when(ms: number): string {
 }
 .tasks-error {
   margin: 0;
+  white-space: pre-line;
   color: var(--danger);
   font-size: 11.5px;
 }
@@ -542,6 +691,20 @@ function when(ms: number): string {
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+[data-testid='task-gates'] .td-item,
+[data-testid='task-stages'] .td-item {
+  flex-wrap: wrap;
+}
+.td-gate-icon {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.td-gate-detail {
+  flex-basis: 100%;
+  padding-left: 18px;
 }
 .task-key {
   flex: none;

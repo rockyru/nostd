@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
 import { ref, shallowRef } from 'vue';
 import {
+  approvePlan,
+  approveSpec,
   archiveSpec,
   createSpec,
   formatIpcError,
@@ -150,6 +152,11 @@ export const useSpecsStore = defineStore('specs', () => {
   const restore = () => mutate((ws, d) => restoreSpec(ws, d.id, d.currentRevision));
   const setClarification = (key: string, answer: string | null, status: ClarificationStatus) =>
     mutate((ws, d) => setSpecClarification(ws, d.id, key, answer, status));
+  /** Approvals carry the hash of the file as loaded; a change on disk is a conflict. */
+  const approve = (expectedHash: string, note: string | null) =>
+    mutate((ws, d) => approveSpec(ws, d.id, expectedHash, note));
+  const approvePlanRevision = (expectedHash: string, note: string | null) =>
+    mutate((ws, d) => approvePlan(ws, d.id, expectedHash, note));
 
   return {
     specs,
@@ -171,5 +178,7 @@ export const useSpecsStore = defineStore('specs', () => {
     archive,
     restore,
     setClarification,
+    approve,
+    approvePlanRevision,
   };
 });
