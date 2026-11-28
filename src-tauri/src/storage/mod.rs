@@ -32,9 +32,10 @@ pub use review::{
 };
 mod specs;
 pub use specs::{
-    check_spec_transition, spec_manual_targets, validate_spec_title, BindingStat,
+    check_spec_transition, index_title, spec_manual_targets, validate_spec_title, BindingStat,
     ClarificationStatus, IndexedFile, SpecClarificationRecord, SpecIndexInput, SpecListFilter,
-    SpecPage, SpecRevision, SpecState, SpecSummary, SpecTaskRef,
+    SpecPage, SpecRevision, SpecSourceKind, SpecState, SpecSummary, SpecTaskRef, SpeckitBinding,
+    SpeckitIndexFile, SpeckitIndexInput,
 };
 mod templates;
 pub use templates::{StructureEntry, WorkspaceTemplate};
@@ -1838,7 +1839,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 15;
+const LATEST_SCHEMA_VERSION: u32 = 16;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2594,6 +2595,32 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v16: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 16",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 16 && has_v16.is_none() {
+        // Spec Kit imports (SC-05, ADR 0003 decision 5): a specification row
+        // records where it came from. `speckit` rows index external files in
+        // place (`rel_dir` = the original feature folder) and are read-only.
+        tx.execute_batch(
+            "ALTER TABLE specifications ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'native'
+                CHECK (source_kind IN ('native', 'speckit'));",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (16, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

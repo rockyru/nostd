@@ -2,12 +2,14 @@
 //! through `workspace::scope::resolve_scope` inside `crate::specs`. All
 //! commands touch the filesystem and run on a blocking thread.
 
+use std::collections::BTreeMap;
+
 use tauri::{AppHandle, Manager};
 
 use crate::commands::AppState;
 use crate::error::AppError;
 use crate::specs::files::SpecFileKind;
-use crate::specs::{self, SpecDetail, SpecExport};
+use crate::specs::{self, speckit, SpecDetail, SpecExport};
 use crate::storage::{ClarificationStatus, SpecListFilter, SpecPage, SpecState, TaskDetail};
 
 async fn blocking<T, F>(app: AppHandle, f: F) -> Result<T, AppError>
@@ -190,4 +192,58 @@ pub fn task_set_spec(
         expected_revision,
         spec_id.as_deref(),
     )
+}
+
+/// Read-only Spec Kit discovery of one repository (SC-05). Writes nothing.
+#[tauri::command]
+pub async fn speckit_discover(
+    app: AppHandle,
+    workspace_id: String,
+    repo_id: String,
+) -> Result<speckit::SpeckitDiscovery, AppError> {
+    blocking(app, move |s| {
+        speckit::discover(&s.storage, &workspace_id, &repo_id)
+    })
+    .await
+}
+
+/// What importing the chosen feature folders would index. Writes nothing.
+#[tauri::command]
+pub async fn speckit_import_preview(
+    app: AppHandle,
+    workspace_id: String,
+    repo_id: String,
+    feature_dirs: Vec<String>,
+    patterns: Option<Vec<speckit::IdPattern>>,
+) -> Result<speckit::ImportPreview, AppError> {
+    blocking(app, move |s| {
+        speckit::import_preview(&s.storage, &workspace_id, &repo_id, &feature_dirs, patterns)
+    })
+    .await
+}
+
+/// Indexes the chosen features in place (SQLite only; no repository writes).
+/// `expected_hashes` (relative path -> sha256) come from the preview.
+#[tauri::command]
+pub async fn speckit_import(
+    app: AppHandle,
+    workspace_id: String,
+    repo_id: String,
+    feature_dirs: Vec<String>,
+    expected_hashes: BTreeMap<String, String>,
+    patterns: Option<Vec<speckit::IdPattern>>,
+    patterns_digest: String,
+) -> Result<Vec<speckit::ImportedFeature>, AppError> {
+    blocking(app, move |s| {
+        speckit::import(
+            &s.storage,
+            &workspace_id,
+            &repo_id,
+            &feature_dirs,
+            &expected_hashes,
+            patterns,
+            &patterns_digest,
+        )
+    })
+    .await
 }

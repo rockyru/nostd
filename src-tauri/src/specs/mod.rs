@@ -11,6 +11,7 @@
 
 pub mod files;
 pub mod parser;
+pub mod speckit;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ use crate::error::AppError;
 use crate::storage::{
     check_spec_transition, spec_manual_targets, validate_spec_title, ClarificationStatus,
     IndexedFile, SpecClarificationRecord, SpecIndexInput, SpecListFilter, SpecPage, SpecRevision,
-    SpecState, SpecSummary, SpecTaskRef, StorageService,
+    SpecSourceKind, SpecState, SpecSummary, SpecTaskRef, StorageService,
 };
 use crate::workspace::portable::looks_secret;
 use crate::workspace::scope::{self, RepoScope};
@@ -60,6 +61,8 @@ pub struct SpecDetail {
     pub revisions: Vec<SpecRevision>,
     pub allowed_transitions: Vec<SpecState>,
     pub linked_tasks: Vec<SpecTaskRef>,
+    /// Set for Spec Kit imports (read-only; rechecked on every get).
+    pub speckit: Option<speckit::SpeckitSpecInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -112,6 +115,17 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Imported Spec Kit specs are read-only in nostd.
+fn ensure_native(summary: &SpecSummary) -> Result<(), AppError> {
+    if summary.source_kind == SpecSourceKind::Speckit {
+        return Err(AppError::InvalidInput(
+            "Spec Kit imports are read-only here; edit the files in the Editor and re-import"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn diag(severity: Severity, code: &'static str, message: String) -> Diagnostic {
@@ -414,6 +428,9 @@ pub fn get_spec(
     spec_id: &str,
 ) -> Result<SpecDetail, AppError> {
     let summary = storage.spec_summary(workspace_id, spec_id)?;
+    if summary.source_kind == SpecSourceKind::Speckit {
+        return speckit::get_imported(storage, workspace_id, summary);
+    }
     let mut diagnostics = Vec::new();
     let mut file_list = Vec::new();
     let mut home_name = None;
@@ -488,6 +505,7 @@ pub fn get_spec(
         clarifications: storage.spec_clarifications(spec_id)?,
         revisions: storage.spec_revisions(spec_id)?,
         linked_tasks: storage.spec_linked_tasks(spec_id)?,
+        speckit: None,
         home_repo_name: home_name,
         files: file_list,
         sections: parsed.sections,
@@ -568,6 +586,7 @@ pub fn save_spec_file(
         None => content,
     };
     let summary = storage.spec_summary(workspace_id, spec_id)?;
+    ensure_native(&summary)?;
     if summary.archived {
         return Err(AppError::InvalidInput(
             "Restore the specification before editing it".into(),
@@ -631,8 +650,16 @@ pub fn transition_spec(
     expected_revision: i64,
 ) -> Result<SpecDetail, AppError> {
     let before = storage.spec_summary(workspace_id, spec_id)?;
+    // Imports can only be archived and restored (local state, no files).
+    let restore = before.state == SpecState::Archived && to == SpecState::Draft;
+    if to != SpecState::Archived && !restore {
+        ensure_native(&before)?;
+    }
     check_spec_transition(before.state, to)?;
     let summary = storage.transition_spec(workspace_id, spec_id, expected_revision, to)?;
+    if summary.source_kind == SpecSourceKind::Speckit {
+        return get_spec(storage, workspace_id, spec_id);
+    }
     if let Ok(home) = resolve_home(storage, workspace_id, &summary.home_repo_id) {
         let lock = spec_lock(&home.root, &summary.rel_dir);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -651,6 +678,7 @@ pub fn set_clarification(
     answer: Option<&str>,
     status: ClarificationStatus,
 ) -> Result<SpecDetail, AppError> {
+    ensure_native(&storage.spec_summary(workspace_id, spec_id)?)?;
     storage.set_spec_clarification(workspace_id, spec_id, key, answer, status)?;
     get_spec(storage, workspace_id, spec_id)
 }
@@ -662,6 +690,7 @@ pub fn export_spec(
     workspace_id: &str,
     spec_id: &str,
 ) -> Result<SpecExport, AppError> {
+    ensure_native(&storage.spec_summary(workspace_id, spec_id)?)?;
     let detail = get_spec(storage, workspace_id, spec_id)?;
     let home = resolve_home(storage, workspace_id, &detail.summary.home_repo_id)?;
     let s = &detail.summary;

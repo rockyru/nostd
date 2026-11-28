@@ -1439,7 +1439,11 @@ export interface SpecSummary {
   openQuestionCount: number;
   createdMs: number;
   updatedMs: number;
+  /** `speckit` = imported Spec Kit feature folder (read-only, SC-05). */
+  sourceKind: SpecSourceKind;
 }
+
+export type SpecSourceKind = 'native' | 'speckit';
 
 export interface SpecPage {
   specs: SpecSummary[];
@@ -1513,6 +1517,94 @@ export interface SpecDetail extends SpecSummary {
   revisions: SpecRevision[];
   allowedTransitions: SpecState[];
   linkedTasks: Array<{ id: string; stableKey: string; title: string }>;
+  speckit: SpeckitSpecInfo | null;
+}
+
+export interface SpeckitSpecInfo {
+  changedOnDisk: boolean;
+  files: Array<{ relPath: string; currentHash: string | null; indexedHash: string | null }>;
+}
+
+// Spec Kit discovery and import (SC-05). Read-only; nothing is written to the repo.
+export type SpeckitVerdict = 'supported' | 'partial' | 'unsupported';
+export type SpeckitFileStatus = 'ok' | 'too_large' | 'symlink' | 'not_a_file';
+
+export interface SpeckitFile {
+  name: string;
+  relPath: string;
+  sizeBytes: number;
+  sha256: string | null;
+  status: SpeckitFileStatus;
+}
+
+export interface SpeckitFeature {
+  name: string;
+  relDir: string;
+  verdict: SpeckitVerdict;
+  files: SpeckitFile[];
+  otherFiles: string[];
+  active: boolean;
+  diagnostics: SpecDiagnostic[];
+}
+
+export interface SpeckitDiscovery {
+  repoId: string;
+  specifyDir: boolean;
+  scriptsDir: boolean;
+  templatesDir: boolean;
+  constitution: { sizeBytes: number; sha256: string | null; status: SpeckitFileStatus } | null;
+  featureJson: {
+    sizeBytes: number;
+    valid: boolean;
+    featureDirectory: string | null;
+    resolvedRelDir: string | null;
+    featureDirectoryValid: boolean;
+    unknownFields: Array<{ key: string; raw: string }>;
+  } | null;
+  integrationJson: { sizeBytes: number; valid: boolean; topLevelKeys: string[] } | null;
+  bugs: string[];
+  assessments: string[];
+  specsDir: boolean;
+  features: SpeckitFeature[];
+  skippedSymlinks: string[];
+  truncated: boolean;
+  cli: { status: 'not_installed' | 'ok' | 'failed' | 'timeout'; output: string | null };
+  verdict: SpeckitVerdict;
+  diagnostics: SpecDiagnostic[];
+}
+
+export type SpeckitIdKind = 'requirement' | 'acceptance' | 'task';
+export type SpeckitPatternOrigin = 'native' | 'convention' | 'custom';
+
+export interface SpeckitIdPattern {
+  prefix: string;
+  minDigits: number;
+  kind: SpeckitIdKind;
+  origin?: SpeckitPatternOrigin;
+}
+
+export interface SpeckitFeaturePreview {
+  relDir: string;
+  title: string;
+  importable: boolean;
+  status: 'new' | 'unchanged' | 'changed';
+  existingSpecId: string | null;
+  counts: Array<{ prefix: string; kind: SpeckitIdKind; origin: SpeckitPatternOrigin; count: number }>;
+  files: SpeckitFile[];
+  conflicts: Array<{ relPath: string; indexedHash: string; currentHash: string | null }>;
+  diagnostics: SpecDiagnostic[];
+}
+
+export interface SpeckitImportPreview {
+  features: SpeckitFeaturePreview[];
+  patterns: SpeckitIdPattern[];
+  patternsDigest: string;
+}
+
+export interface SpeckitImported {
+  relDir: string;
+  specId: string;
+  changed: boolean;
 }
 
 export interface SpecExport {

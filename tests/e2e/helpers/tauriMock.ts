@@ -328,9 +328,28 @@ export async function installTauriMock(
         id: string; workspaceId: string; homeRepoId: string; specKey: string; title: string; state: string;
         currentRevision: number; relDir: string; content: string; hash: string;
         revisions: Array<{ revision: number; file: string; sha256: string; parentRevision: number | null; createdMs: number; note: string }>;
-        createdMs: number; updatedMs: number;
+        createdMs: number; updatedMs: number; sourceKind?: string;
       };
       const mockSpecs: MockSpec[] = [];
+      // Spec Kit discovery (SC-05): one repo with two features, one without spec.md.
+      const speckitFile = (dir: string, name: string, sha: string) => ({
+        name, relPath: `${dir}/${name}`, sizeBytes: 100, sha256: sha, status: 'ok',
+      });
+      const speckitSpecMd = '# Feature Specification: User login\n\n- **FR-001**: System MUST allow login.\n- **SC-001**: 95% succeed.\n';
+      const speckitDiscovery = () => ({
+        repoId: 'repo-1', specifyDir: true, scriptsDir: true, templatesDir: true,
+        constitution: { sizeBytes: 120, sha256: 'c0'.repeat(32), status: 'ok' },
+        featureJson: { sizeBytes: 50, valid: true, featureDirectory: 'specs/001-user-login', resolvedRelDir: 'specs/001-user-login', featureDirectoryValid: true, unknownFields: [] },
+        integrationJson: null, bugs: [], assessments: [], specsDir: true,
+        features: [
+          { name: '001-user-login', relDir: 'specs/001-user-login', verdict: 'supported', active: true, otherFiles: [], diagnostics: [],
+            files: ['spec.md', 'plan.md', 'tasks.md'].map((n, i) => speckitFile('specs/001-user-login', n, String(i + 1).repeat(64))) },
+          { name: '002-plan-only', relDir: 'specs/002-plan-only', verdict: 'partial', active: false, otherFiles: [], diagnostics: [],
+            files: [speckitFile('specs/002-plan-only', 'plan.md', '9'.repeat(64))] },
+        ],
+        skippedSymlinks: [], truncated: false, cli: { status: 'not_installed', output: null }, verdict: 'supported',
+        diagnostics: [],
+      });
       const specNext: Record<string, string[]> = {
         draft: ['clarifying', 'awaiting_approval', 'archived'],
         clarifying: ['draft', 'awaiting_approval', 'archived'],
@@ -359,7 +378,7 @@ export async function installTauriMock(
         id: sp.id, workspaceId: sp.workspaceId, homeRepoId: sp.homeRepoId, specKey: sp.specKey, title: sp.title,
         state: sp.state, currentRevision: sp.currentRevision, relDir: sp.relDir, archived: sp.state === 'archived',
         missing: false, requirementCount: specParse(sp.content).requirements.length, openQuestionCount: 0,
-        createdMs: sp.createdMs, updatedMs: sp.updatedMs,
+        createdMs: sp.createdMs, updatedMs: sp.updatedMs, sourceKind: sp.sourceKind ?? 'native',
       });
       const specDetail = (sp: MockSpec) => ({
         ...specSummary(sp),
@@ -370,8 +389,15 @@ export async function installTauriMock(
         clarifications: [],
         diagnostics: [],
         revisions: [...sp.revisions].reverse(),
-        allowedTransitions: specNext[sp.state] ?? [],
+        allowedTransitions: sp.sourceKind === 'speckit' ? (sp.state === 'archived' ? ['draft'] : ['archived']) : specNext[sp.state] ?? [],
         linkedTasks: [],
+        ...(sp.sourceKind === 'speckit'
+          ? {
+              requirements: [{ key: 'FR-001', text: '- **FR-001**: System MUST allow login.', line: 0 }],
+              acceptanceCriteria: [{ key: 'SC-001', requirementKey: null, text: '- **SC-001**: 95% succeed.', mandatory: true, line: 0 }],
+              speckit: { changedOnDisk: false, files: [] },
+            }
+          : { speckit: null }),
       });
       const findSpec = (args: Record<string, unknown>) => {
         const sp = mockSpecs.find((x) => x.id === args.specId && x.workspaceId === args.workspaceId);
@@ -728,6 +754,46 @@ export async function installTauriMock(
           }
           case 'spec_get':
             return specDetail(findSpec(args));
+          case 'speckit_discover':
+            return speckitDiscovery();
+          case 'speckit_import_preview': {
+            const d = speckitDiscovery();
+            return {
+              patterns: [],
+              patternsDigest: 'd'.repeat(64),
+              features: (args.featureDirs as string[]).map((dir) => {
+                const f = d.features.find((x) => x.relDir === dir)!;
+                const existing = mockSpecs.find((x) => x.relDir === dir);
+                return {
+                  relDir: dir, title: 'Feature Specification: User login', importable: f.verdict === 'supported',
+                  status: existing ? 'unchanged' : 'new', existingSpecId: existing?.id ?? null,
+                  counts: [
+                    { prefix: 'REQ-', kind: 'requirement', origin: 'native', count: 0 },
+                    { prefix: 'FR-', kind: 'requirement', origin: 'convention', count: 1 },
+                    { prefix: 'SC-', kind: 'acceptance', origin: 'convention', count: 1 },
+                    { prefix: 'T', kind: 'task', origin: 'convention', count: 3 },
+                  ],
+                  files: f.files, conflicts: [], diagnostics: [],
+                };
+              }),
+            };
+          }
+          case 'speckit_import': {
+            const out = [];
+            for (const dir of args.featureDirs as string[]) {
+              const name = dir.split('/').pop()!;
+              const sp: MockSpec = {
+                id: `spec-${mockSpecs.length + 1}`, workspaceId: String(args.workspaceId), homeRepoId: String(args.repoId),
+                specKey: name, title: 'Feature Specification: User login', state: 'draft', currentRevision: 1, relDir: dir,
+                content: speckitSpecMd, hash: '1'.repeat(64), sourceKind: 'speckit',
+                revisions: [{ revision: 1, file: 'spec.md', sha256: '1'.repeat(64), parentRevision: null, createdMs: Date.now(), note: 'Imported from Spec Kit' }],
+                createdMs: ++taskClock, updatedMs: taskClock,
+              };
+              mockSpecs.push(sp);
+              out.push({ relDir: dir, specId: sp.id, changed: true });
+            }
+            return out;
+          }
           case 'spec_save_file': {
             const sp = findSpec(args);
             if (args.expectedHash !== sp.hash) {

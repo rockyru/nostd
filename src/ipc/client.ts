@@ -1499,6 +1499,10 @@ export async function reviewImportLegacy(
 
 // SC-08: retrieval and context packages. Ids only; scope resolved in Rust.
 import type {
+  SpeckitDiscovery,
+  SpeckitIdPattern,
+  SpeckitImportPreview,
+  SpeckitImported,
   ContextManifest,
   ContextPackagePreview,
   ContextPackageSummary,
@@ -1581,6 +1585,37 @@ export async function setSpecClarification(
   status: ClarificationStatus,
 ): Promise<SpecDetail> {
   return invoke<SpecDetail>('spec_set_clarification', { workspaceId, specId, key, answer, status });
+}
+
+export async function speckitDiscover(workspaceId: string, repoId: string): Promise<SpeckitDiscovery> {
+  return invoke<SpeckitDiscovery>('speckit_discover', { workspaceId, repoId });
+}
+
+export async function speckitImportPreview(
+  workspaceId: string,
+  repoId: string,
+  featureDirs: string[],
+  patterns: SpeckitIdPattern[] | null = null,
+): Promise<SpeckitImportPreview> {
+  return invoke<SpeckitImportPreview>('speckit_import_preview', { workspaceId, repoId, featureDirs, patterns });
+}
+
+export async function speckitImport(
+  workspaceId: string,
+  repoId: string,
+  featureDirs: string[],
+  expectedHashes: Record<string, string>,
+  patterns: SpeckitIdPattern[],
+  patternsDigest: string,
+): Promise<SpeckitImported[]> {
+  return invoke<SpeckitImported[]>('speckit_import', {
+    workspaceId,
+    repoId,
+    featureDirs,
+    expectedHashes,
+    patterns,
+    patternsDigest,
+  });
 }
 
 export async function exportSpec(workspaceId: string, specId: string): Promise<SpecExport> {
