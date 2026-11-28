@@ -638,6 +638,25 @@ fn is_inside_work_tree(root: &Path) -> Result<bool, AppError> {
     Ok(out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true")
 }
 
+/// Canonical top-level directory of the work tree containing `dir`
+/// (`git rev-parse --show-toplevel`), or `None` outside any work tree.
+pub fn work_tree_toplevel(dir: &Path) -> Result<Option<PathBuf>, AppError> {
+    let out = Command::new(git_bin())
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| AppError::GitError(format!("Failed running git: {e}")))?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let top = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if top.is_empty() {
+        return Ok(None);
+    }
+    Ok(fs::canonicalize(top).ok())
+}
+
 fn check_worktree_dirty(wt_path: &Path) -> Result<bool, AppError> {
     let out = Command::new(git_bin())
         .current_dir(wt_path)

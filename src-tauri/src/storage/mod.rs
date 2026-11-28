@@ -742,6 +742,39 @@ impl StorageService {
         .map_err(map_sqlite_err)
     }
 
+    /// Whether a workspace (group) with this id exists.
+    pub fn workspace_group_exists(&self, group_id: &str) -> Result<bool, AppError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT 1 FROM workspace_groups WHERE id = ?1",
+            params![group_id],
+            |_| Ok(()),
+        )
+        .optional()
+        .map(|r| r.is_some())
+        .map_err(map_sqlite_err)
+    }
+
+    /// Stored canonical path and name of a repository, but only if it is a
+    /// member of the given workspace (group). Stricter than
+    /// [`Self::grouped_repo_path`], which accepts membership of any workspace.
+    pub fn group_member_repo(
+        &self,
+        group_id: &str,
+        workspace_id: &str,
+    ) -> Result<Option<(String, String)>, AppError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT w.canonical_path, w.name FROM workspaces w
+             JOIN workspace_group_repos r ON r.workspace_id = w.id
+             WHERE r.group_id = ?1 AND w.id = ?2",
+            params![group_id, workspace_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(map_sqlite_err)
+    }
+
     pub fn create_workspace_group(&self, name: &str) -> Result<WorkspaceGroup, AppError> {
         let name = validate_group_name(name)?;
         let id = Uuid::new_v4().to_string();

@@ -80,6 +80,8 @@ import type {
   WorkspaceTemplate,
   TemplateLocation,
   DependencyOrder,
+  RepoScope,
+  ResolvedScope,
   Orchestration,
   ReleasePlan,
   ReleaseStepInput,
@@ -225,6 +227,11 @@ export async function updateWorkspaceGroupRepo(
 
 export async function workspaceGroupDependencyOrder(groupId: string): Promise<DependencyOrder> {
   return invoke<DependencyOrder>('workspace_group_dependency_order', { groupId });
+}
+
+/** Read-only: validates a repository scope and returns its resolved repositories. */
+export async function workspaceScopeResolve(scope: RepoScope): Promise<ResolvedScope> {
+  return invoke<ResolvedScope>('workspace_scope_resolve', { scope });
 }
 
 export async function pickFolder(title: string, defaultPath?: string): Promise<string | null> {
