@@ -285,7 +285,16 @@ fn discover_preview_and_import_write_nothing() {
             .collect();
         if !chosen.is_empty() {
             let p = import_preview(&f.svc, &f.ws, &f.repo, &chosen, None).unwrap();
-            let r = import(&f.svc, &f.ws, &f.repo, &chosen, &hashes(&p), None).unwrap();
+            let r = import(
+                &f.svc,
+                &f.ws,
+                &f.repo,
+                &chosen,
+                &hashes(&p),
+                None,
+                &p.patterns_digest,
+            )
+            .unwrap();
             for x in &r {
                 get_spec(&f.svc, &f.ws, &x.spec_id).unwrap();
             }
@@ -329,7 +338,16 @@ fn import_is_idempotent_preserves_ids_and_reimports_changes() {
     let f = fx("basic");
     let chosen = dirs(&["specs/001-user-login", "specs/002-password-reset"]);
     let p = import_preview(&f.svc, &f.ws, &f.repo, &chosen, None).unwrap();
-    let r = import(&f.svc, &f.ws, &f.repo, &chosen, &hashes(&p), None).unwrap();
+    let r = import(
+        &f.svc,
+        &f.ws,
+        &f.repo,
+        &chosen,
+        &hashes(&p),
+        None,
+        &p.patterns_digest,
+    )
+    .unwrap();
     assert!(r.iter().all(|x| x.changed));
     let page = list_specs(&f.svc, &f.ws, &SpecListFilter::default(), None, None).unwrap();
     assert_eq!(page.total, 2);
@@ -361,7 +379,16 @@ fn import_is_idempotent_preserves_ids_and_reimports_changes() {
         .features
         .iter()
         .all(|x| x.status == ImportStatus::Unchanged && x.conflicts.is_empty()));
-    let r2 = import(&f.svc, &f.ws, &f.repo, &chosen, &hashes(&p2), None).unwrap();
+    let r2 = import(
+        &f.svc,
+        &f.ws,
+        &f.repo,
+        &chosen,
+        &hashes(&p2),
+        None,
+        &p2.patterns_digest,
+    )
+    .unwrap();
     assert!(r2.iter().all(|x| !x.changed));
     assert_eq!(
         get_spec(&f.svc, &f.ws, &r[0].spec_id)
@@ -387,7 +414,16 @@ fn import_is_idempotent_preserves_ids_and_reimports_changes() {
         p3.features[0].conflicts[0].rel_path,
         "specs/001-user-login/tasks.md"
     );
-    let r3 = import(&f.svc, &f.ws, &f.repo, &chosen[..1], &hashes(&p3), None).unwrap();
+    let r3 = import(
+        &f.svc,
+        &f.ws,
+        &f.repo,
+        &chosen[..1],
+        &hashes(&p3),
+        None,
+        &p3.patterns_digest,
+    )
+    .unwrap();
     assert!(r3[0].changed);
     assert_eq!(r3[0].spec_id, r[0].spec_id);
     let fresh = get_spec(&f.svc, &f.ws, &r[0].spec_id).unwrap();
@@ -406,12 +442,30 @@ fn import_refuses_a_hash_that_differs_from_the_preview() {
     let chosen = dirs(&["specs/001-user-login"]);
     let p = import_preview(&f.svc, &f.ws, &f.repo, &chosen, None).unwrap();
     fs::write(f.root.join("specs/001-user-login/spec.md"), "# Changed\n").unwrap();
-    let err = import(&f.svc, &f.ws, &f.repo, &chosen, &hashes(&p), None).unwrap_err();
+    let err = import(
+        &f.svc,
+        &f.ws,
+        &f.repo,
+        &chosen,
+        &hashes(&p),
+        None,
+        &p.patterns_digest,
+    )
+    .unwrap_err();
     assert!(matches!(err, AppError::Conflict(_)), "{err:?}");
     let page = list_specs(&f.svc, &f.ws, &SpecListFilter::default(), None, None).unwrap();
     assert_eq!(page.total, 0);
     // Missing expected hashes also conflict.
-    let err = import(&f.svc, &f.ws, &f.repo, &chosen, &BTreeMap::new(), None).unwrap_err();
+    let err = import(
+        &f.svc,
+        &f.ws,
+        &f.repo,
+        &chosen,
+        &BTreeMap::new(),
+        None,
+        &p.patterns_digest,
+    )
+    .unwrap_err();
     assert!(matches!(err, AppError::Conflict(_)));
 }
 
@@ -420,7 +474,16 @@ fn imports_are_read_only_but_can_be_archived() {
     let f = fx("basic");
     let chosen = dirs(&["specs/001-user-login"]);
     let p = import_preview(&f.svc, &f.ws, &f.repo, &chosen, None).unwrap();
-    let r = import(&f.svc, &f.ws, &f.repo, &chosen, &hashes(&p), None).unwrap();
+    let r = import(
+        &f.svc,
+        &f.ws,
+        &f.repo,
+        &chosen,
+        &hashes(&p),
+        None,
+        &p.patterns_digest,
+    )
+    .unwrap();
     let d = get_spec(&f.svc, &f.ws, &r[0].spec_id).unwrap();
     let spec = d
         .files
@@ -582,4 +645,57 @@ fn upgrades_a_v15_database() {
     let svc = StorageService::open_path(&db).unwrap();
     let s = svc.spec_summary("g1", "s1").unwrap();
     assert_eq!(s.source_kind, SpecSourceKind::Native);
+}
+
+#[test]
+fn import_refuses_patterns_that_differ_from_the_preview() {
+    let f = fx("basic");
+    let chosen = dirs(&["specs/001-user-login"]);
+    let p = import_preview(&f.svc, &f.ws, &f.repo, &chosen, None).unwrap();
+    let other = Some(vec![IdPattern {
+        prefix: "FR-".into(),
+        min_digits: 3,
+        kind: IdKind::Requirement,
+        origin: PatternOrigin::Custom,
+    }]);
+    let err = import(
+        &f.svc,
+        &f.ws,
+        &f.repo,
+        &chosen,
+        &hashes(&p),
+        other,
+        &p.patterns_digest,
+    )
+    .unwrap_err();
+    assert!(matches!(err, AppError::Conflict(_)));
+    import(
+        &f.svc,
+        &f.ws,
+        &f.repo,
+        &chosen,
+        &hashes(&p),
+        Some(p.patterns.clone()),
+        &p.patterns_digest,
+    )
+    .unwrap();
+}
+
+#[test]
+fn absolute_and_dotdot_feature_dirs_are_rejected_before_canonicalizing() {
+    let f = fx("basic");
+    let inside = f.root.join("specs/001-user-login");
+    assert_eq!(resolve_feature_dir(&f.root, inside.to_str().unwrap()), None);
+    assert_eq!(
+        resolve_feature_dir(&f.root, "specs/../specs/001-user-login"),
+        None
+    );
+    assert_eq!(
+        resolve_feature_dir(&f.root, "../repo/specs/001-user-login"),
+        None
+    );
+    assert_eq!(
+        resolve_feature_dir(&f.root, "./specs/001-user-login").as_deref(),
+        Some("specs/001-user-login")
+    );
 }

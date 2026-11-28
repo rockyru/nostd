@@ -232,6 +232,7 @@ pub async fn speckit_import(
     feature_dirs: Vec<String>,
     expected_hashes: BTreeMap<String, String>,
     patterns: Option<Vec<speckit::IdPattern>>,
+    patterns_digest: String,
 ) -> Result<Vec<speckit::ImportedFeature>, AppError> {
     blocking(app, move |s| {
         speckit::import(
@@ -241,6 +242,7 @@ pub async fn speckit_import(
             &feature_dirs,
             &expected_hashes,
             patterns,
+            &patterns_digest,
         )
     })
     .await

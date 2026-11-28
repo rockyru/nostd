@@ -584,12 +584,19 @@ fn resolve_feature_dir(root: &Path, value: &str) -> Option<String> {
         return None;
     }
     let candidate = Path::new(value);
-    let joined = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        root.join(candidate)
-    };
-    let canonical = fs::canonicalize(&joined).ok()?;
+    // Relative paths without `..` only; checked before touching the disk.
+    if candidate.is_absolute()
+        || value.starts_with(['/', '\\'])
+        || candidate.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return None;
+    }
+    let canonical = fs::canonicalize(root.join(candidate)).ok()?;
     if !canonical.starts_with(root) || !canonical.is_dir() {
         return None;
     }
@@ -930,12 +937,18 @@ pub fn detect_cli(bin: Option<PathBuf>, timeout: Duration) -> SpeckitCli {
             output: None,
         };
     };
-    let child = Command::new(&bin)
-        .arg("--version")
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+        .stderr(Stdio::piped());
+    // Own process group, so a timeout kills anything it started too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let child = cmd.spawn();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
@@ -977,6 +990,7 @@ pub fn detect_cli(bin: Option<PathBuf>, timeout: Duration) -> SpeckitCli {
         }
     };
     if status.is_none() {
+        crate::platform::terminate_process_group(child.id(), true);
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -1065,6 +1079,14 @@ pub struct FeaturePreview {
 pub struct ImportPreview {
     pub features: Vec<FeaturePreview>,
     pub patterns: Vec<IdPattern>,
+    /// Pass back to import with the same patterns.
+    pub patterns_digest: String,
+}
+
+/// SHA-256 of the validated patterns (prefix, digits, kind, origin).
+pub fn patterns_digest(patterns: &[IdPattern]) -> String {
+    let json = serde_json::to_string(patterns).unwrap_or_default();
+    files::sha256_hex(json.as_bytes())
 }
 
 /// Validated `specs/<name>` list.
@@ -1141,6 +1163,14 @@ fn read_feature(root: &Path, rel_dir: &str, name: &str) -> Result<FeatureRead, A
             "{rel_dir} (or it is a symlink)"
         )));
     };
+    // Re-canonicalize right before reading: it must still be this folder.
+    let canonical = fs::canonicalize(&dir).map_err(|e| AppError::Io(e.to_string()))?;
+    if canonical != dir || !canonical.starts_with(root) {
+        return Err(AppError::PathEscape(format!(
+            "{rel_dir} does not resolve inside the repository"
+        )));
+    }
+    let dir = canonical;
     for f in FEATURE_FILES {
         let Some((info, read)) = scan.file(&dir, rel_dir, f)? else {
             continue;
@@ -1305,7 +1335,11 @@ pub fn import_preview(
         let read = read_feature(&home.root, &rel, &name)?;
         features.push(preview_one(storage, workspace_id, repo_id, &read, &patterns)?.0);
     }
-    Ok(ImportPreview { features, patterns })
+    Ok(ImportPreview {
+        features,
+        patterns_digest: patterns_digest(&patterns),
+        patterns,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1327,8 +1361,14 @@ pub fn import(
     feature_dirs: &[String],
     expected_hashes: &BTreeMap<String, String>,
     patterns: Option<Vec<IdPattern>>,
+    expected_patterns_digest: &str,
 ) -> Result<Vec<ImportedFeature>, AppError> {
     let patterns = validate_patterns(patterns)?;
+    if patterns_digest(&patterns) != expected_patterns_digest {
+        return Err(AppError::Conflict(
+            "The id patterns differ from the preview; preview again before importing".into(),
+        ));
+    }
     let dirs = check_dirs(feature_dirs)?;
     let home = resolve_home(storage, workspace_id, repo_id)?;
     let mut reads = Vec::new();

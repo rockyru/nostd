@@ -1605,9 +1605,17 @@ export async function speckitImport(
   repoId: string,
   featureDirs: string[],
   expectedHashes: Record<string, string>,
-  patterns: SpeckitIdPattern[] | null = null,
+  patterns: SpeckitIdPattern[],
+  patternsDigest: string,
 ): Promise<SpeckitImported[]> {
-  return invoke<SpeckitImported[]>('speckit_import', { workspaceId, repoId, featureDirs, expectedHashes, patterns });
+  return invoke<SpeckitImported[]>('speckit_import', {
+    workspaceId,
+    repoId,
+    featureDirs,
+    expectedHashes,
+    patterns,
+    patternsDigest,
+  });
 }
 
 export async function exportSpec(workspaceId: string, specId: string): Promise<SpecExport> {

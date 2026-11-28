@@ -52,13 +52,14 @@ describe('speckit dialog helpers (SC-05)', () => {
   });
 
   it('collects expected hashes only for chosen, readable files', () => {
-    const p: SpeckitImportPreview = { patterns: [], features: [pv('specs/001-a'), pv('specs/002-b')] };
+    const p: SpeckitImportPreview = { patterns: [], patternsDigest: '', features: [pv('specs/001-a'), pv('specs/002-b')] };
     expect(expectedHashes(p, ['specs/001-a'])).toEqual({ 'specs/001-a/spec.md': 'a'.repeat(64) });
   });
 
   it('skips unchanged and non-importable features as import targets', () => {
     const p: SpeckitImportPreview = {
       patterns: [],
+      patternsDigest: '',
       features: [pv('specs/001-a'), pv('specs/002-b', { status: 'unchanged' }), pv('specs/003-c', { importable: false })],
     };
     expect(importTargets(p, ['specs/001-a', 'specs/002-b', 'specs/003-c'])).toEqual(['specs/001-a']);

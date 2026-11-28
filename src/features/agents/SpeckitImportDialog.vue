@@ -82,7 +82,7 @@ function runImport(): Promise<void> {
     const p = preview.value;
     if (!p || !targets.value.length) return;
     const list = [...targets.value];
-    const r = await speckitImport(props.workspaceId, repoId.value, list, expectedHashes(p, list));
+    const r = await speckitImport(props.workspaceId, repoId.value, list, expectedHashes(p, list), p.patterns, p.patternsDigest);
     confirming.value = false;
     preview.value = null;
     const n = r.filter((x) => x.changed).length;

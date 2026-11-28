@@ -760,6 +760,7 @@ export async function installTauriMock(
             const d = speckitDiscovery();
             return {
               patterns: [],
+              patternsDigest: 'd'.repeat(64),
               features: (args.featureDirs as string[]).map((dir) => {
                 const f = d.features.find((x) => x.relDir === dir)!;
                 const existing = mockSpecs.find((x) => x.relDir === dir);

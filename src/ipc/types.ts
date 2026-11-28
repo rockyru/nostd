@@ -1598,6 +1598,7 @@ export interface SpeckitFeaturePreview {
 export interface SpeckitImportPreview {
   features: SpeckitFeaturePreview[];
   patterns: SpeckitIdPattern[];
+  patternsDigest: string;
 }
 
 export interface SpeckitImported {
