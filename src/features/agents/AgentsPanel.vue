@@ -7,44 +7,118 @@ import { useWorkspaceStore } from '../../stores/workspace';
 import RepoScopePicker from '../../components/RepoScopePicker.vue';
 import WorkspaceTaskPanel from './WorkspaceTaskPanel.vue';
 import { groupSessionsByLocation } from '../../utils/sessionGroups';
+import { agentRevealSessionFolder, formatIpcError } from '../../ipc/client';
+import SessionGroupMenu from './SessionGroupMenu.vue';
 import { isChatProvider, providerShortLabel } from './providerInstall';
 import ProviderIcon from '../../components/ProviderIcon.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 
-/** Sessions grouped by the workspace or folder they run in. */
-const sessionGroups = computed(() =>
-  groupSessionsByLocation(agents.sessions, workspace.workspaceGroups, workspace.activeGroupId),
-);
-
 const COLLAPSED_GROUPS_KEY = 'nostd.agents.collapsedSessionGroups';
+const PINNED_GROUPS_KEY = 'nostd.agents.pinnedSessionGroups';
 
-function loadCollapsedGroups(): Set<string> {
+function loadKeySet(storageKey: string): Set<string> {
   try {
-    const raw = JSON.parse(localStorage.getItem(COLLAPSED_GROUPS_KEY) ?? '[]');
+    const raw = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
     return new Set(Array.isArray(raw) ? raw.filter((k): k is string => typeof k === 'string') : []);
   } catch {
     return new Set();
   }
 }
 
-const collapsedGroups = ref<Set<string>>(loadCollapsedGroups());
+/** Toggles `key` in a persisted set and returns the new set. */
+function toggleInKeySet(current: Set<string>, key: string, storageKey: string): Set<string> {
+  const next = new Set(current);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  try {
+    localStorage.setItem(storageKey, JSON.stringify([...next]));
+  } catch {
+    // Storage full or unavailable: the toggle still works for this run.
+  }
+  return next;
+}
+
+const collapsedGroups = ref<Set<string>>(loadKeySet(COLLAPSED_GROUPS_KEY));
+const pinnedGroups = ref<Set<string>>(loadKeySet(PINNED_GROUPS_KEY));
+
+/** Sessions grouped by the workspace or folder they run in; pinned groups first. */
+const sessionGroups = computed(() => {
+  const groups = groupSessionsByLocation(
+    agents.sessions,
+    workspace.workspaceGroups,
+    workspace.activeGroupId,
+  );
+  const pinned = pinnedGroups.value;
+  return [...groups.filter((g) => pinned.has(g.key)), ...groups.filter((g) => !pinned.has(g.key))];
+});
 
 function isGroupCollapsed(key: string): boolean {
   return collapsedGroups.value.has(key);
 }
 
 function toggleGroup(key: string): void {
-  const next = new Set(collapsedGroups.value);
-  if (next.has(key)) next.delete(key);
-  else next.add(key);
-  collapsedGroups.value = next;
+  collapsedGroups.value = toggleInKeySet(collapsedGroups.value, key, COLLAPSED_GROUPS_KEY);
+}
+
+function togglePinGroup(key: string): void {
+  pinnedGroups.value = toggleInKeySet(pinnedGroups.value, key, PINNED_GROUPS_KEY);
+}
+
+type GroupItems = { session: AgentSessionSummary; location: { worktreeName: string | null } }[];
+
+/**
+ * The session whose folder stands for the group in "Reveal" and "Copy path":
+ * one running in the main checkout if any, else the first (a worktree).
+ */
+function representativeSession(items: GroupItems): AgentSessionSummary | null {
+  return (items.find((i) => !i.location.worktreeName) ?? items[0])?.session ?? null;
+}
+
+async function revealGroupFolder(items: GroupItems): Promise<void> {
+  const s = representativeSession(items);
+  if (!s) return;
   try {
-    localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify([...next]));
-  } catch {
-    // Storage full or unavailable: the toggle still works for this run.
+    await agentRevealSessionFolder(s.id);
+  } catch (err) {
+    agents.error = formatIpcError(err);
   }
+}
+
+async function copyGroupPath(items: GroupItems): Promise<void> {
+  const path = representativeSession(items)?.workdir;
+  if (!path) return;
+  try {
+    await navigator.clipboard.writeText(path);
+  } catch {
+    agents.error = 'Could not copy the path to the clipboard.';
+  }
+}
+
+/** Ends every session in a group; their chats stay in Saved conversations. */
+async function endGroupSessions(items: GroupItems): Promise<void> {
+  for (const { session } of items) {
+    await agents.closeSession(session.id);
+  }
+}
+
+/**
+ * Moves the editor to a group's workspace or folder (running sessions
+ * elsewhere keep running). Returns false if it couldn't be opened.
+ */
+async function focusGroup(key: string): Promise<boolean> {
+  if (key.startsWith('ws:')) {
+    const groupId = key.slice(3);
+    if (workspace.activeGroupId !== groupId) await workspace.switchWorkspaceGroup(groupId);
+    return workspace.activeGroupId === groupId;
+  }
+  if (key.startsWith('dir:')) {
+    const folder = key.slice(4);
+    if (workspace.workspace?.canonicalPath !== folder) await workspace.openWorkspacePath(folder);
+    return workspace.workspace?.canonicalPath === folder;
+  }
+  return false;
 }
 
 /** Running / needs-approval counts shown on a group header. */
@@ -65,17 +139,7 @@ function groupActivity(items: { session: AgentSessionSummary }[]): { running: nu
  * "Run in" picker and worktree toggle apply to that location.
  */
 async function startSessionInGroup(key: string): Promise<void> {
-  if (key.startsWith('ws:')) {
-    const groupId = key.slice(3);
-    if (workspace.activeGroupId !== groupId) await workspace.switchWorkspaceGroup(groupId);
-    if (workspace.activeGroupId !== groupId) return; // workspace failed to open
-  } else if (key.startsWith('dir:')) {
-    const folder = key.slice(4);
-    if (workspace.workspace?.canonicalPath !== folder) await workspace.openWorkspacePath(folder);
-    if (workspace.workspace?.canonicalPath !== folder) return; // folder failed to open
-  } else {
-    return;
-  }
+  if (!(await focusGroup(key))) return;
   agents.setNewSessionRepoId(null);
   agents.startNewChat();
 }
@@ -224,6 +288,24 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
               />
             </svg>
             <span class="group-label">{{ group.label }}</span>
+            <svg
+              v-if="pinnedGroups.has(group.key)"
+              class="group-pinned"
+              viewBox="0 0 16 16"
+              width="10"
+              height="10"
+              role="img"
+              aria-label="Pinned"
+            >
+              <path
+                d="M6 2.5h4l-.5 4 2 2v1H4.5v-1l2-2zM8 9.5v4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </svg>
             <span
               v-if="groupActivity(group.items).awaiting"
               class="group-badge is-awaiting"
@@ -240,6 +322,17 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
             </span>
             <span class="group-count">{{ group.items.length }}</span>
           </button>
+          <SessionGroupMenu
+            :label="group.label"
+            :pinned="pinnedGroups.has(group.key)"
+            :session-count="group.items.length"
+            :has-folder="group.kind !== 'other'"
+            @toggle-pin="togglePinGroup(group.key)"
+            @open-in-editor="focusGroup(group.key)"
+            @reveal="revealGroupFolder(group.items)"
+            @copy-path="copyGroupPath(group.items)"
+            @end-all="endGroupSessions(group.items)"
+          />
           <button
             v-if="group.kind !== 'other'"
             type="button"
@@ -605,6 +698,11 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 
 .group-chevron.collapsed {
   transform: rotate(-90deg);
+}
+
+.group-pinned {
+  flex: none;
+  color: var(--accent);
 }
 
 .group-kind {

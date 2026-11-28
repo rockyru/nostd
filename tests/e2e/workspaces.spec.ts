@@ -223,6 +223,29 @@ test.describe('multi-repository workspaces', () => {
     await group.getByTestId('session-group-new').click();
     await expect(page.getByPlaceholder('Ask anything about this project...')).toBeVisible();
 
+    // The "…" menu pins the group, reveals its folder by session id, and ends
+    // its sessions only after a second click.
+    const menuBtn = group.getByTestId('session-group-menu');
+    await menuBtn.click();
+    await group.getByRole('menuitem', { name: 'Pin to top' }).click();
+    await expect(group.getByRole('img', { name: 'Pinned' })).toBeVisible();
+    await menuBtn.click();
+    await group.getByRole('menuitem', { name: /Reveal in Finder|Show in/ }).click();
+    const revealArgs = await page.evaluate(() => {
+      const calls = (
+        window as unknown as { __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }> } }
+      ).__NOSTD_E2E__.invokedCommands.filter((c) => c.cmd === 'agent_reveal_session_folder');
+      return calls[calls.length - 1]?.args;
+    });
+    expect(typeof revealArgs?.sessionId).toBe('string');
+    await menuBtn.click();
+    const endAll = group.getByTestId('session-group-end-all');
+    await endAll.click();
+    await expect(endAll).toHaveText(/Click again to end 1/);
+    await expect(sidebar.locator('.session-row')).toHaveCount(1);
+    await endAll.click();
+    await expect(sidebar.locator('.session-row')).toHaveCount(0);
+
     expect(tracker.errors).toEqual([]);
   });
   test('plans a workspace task in dependency order and starts sessions layer by layer', async ({
