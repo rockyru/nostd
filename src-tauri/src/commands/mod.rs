@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agents::diagnostics::{
     build_diagnostic_prompt, parse_proposed_fixes, sanitize_diagnostic_attachment,
@@ -556,6 +556,33 @@ pub fn workspace_scope_resolve(
     Ok(scope::ResolvedScopeDto::from(&resolved))
 }
 
+// Task commands (SC-02) and repository scope.
+//
+// Only the commands that lead to work inside repository folders re-resolve
+// the task's persisted scope through `scope::resolve_scope` (membership of
+// the workspace + folder still at its registered location):
+// `task_create`, `task_transition` to `running` and `task_run_start`. They run
+// on a blocking thread because resolution touches the filesystem (and run
+// start reads the base commit with git).
+//
+// `task_list`, `task_get`, `task_update`, `task_set_dependencies`,
+// `task_archive`, `task_run_finish` and other transitions only read or write
+// rows in nostd.db and touch no folders, so they check that the workspace
+// exists and the task belongs to it (`require_workspace` + workspace-scoped
+// queries). A task whose folder moved can therefore still be viewed, edited
+// and archived, but not run.
+
+/// Runs `f` against the app state on a blocking thread.
+async fn on_blocking_thread<T, F>(app: AppHandle, f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce(&AppState) -> Result<T, AppError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || f(&app.state::<AppState>()))
+        .await
+        .map_err(|e| AppError::StorageError(format!("Task worker failed: {e}")))?
+}
+
 /// Checks a workspace id and that the workspace exists (task commands that
 /// touch no repository folder).
 fn require_workspace(state: &AppState, workspace_id: &str) -> Result<(), AppError> {
@@ -615,14 +642,14 @@ pub fn task_get(
 
 /// Creates a task in `backlog` for a scope resolved in Rust.
 #[tauri::command]
-pub fn task_create(
-    state: State<'_, AppState>,
-    input: TaskCreateInput,
-) -> Result<TaskDetail, AppError> {
-    let resolved = scope::resolve_scope(&state.storage, &input.scope)?;
-    state
-        .storage
-        .create_task(&resolved, &input.title, &input.description)
+pub async fn task_create(app: AppHandle, input: TaskCreateInput) -> Result<TaskDetail, AppError> {
+    on_blocking_thread(app, move |state| {
+        let resolved = scope::resolve_scope(&state.storage, &input.scope)?;
+        state
+            .storage
+            .create_task(&resolved, &input.title, &input.description)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -647,26 +674,29 @@ pub fn task_update(
 /// Moves a task along the Rust transition table; moving to `running`
 /// re-resolves its repository scope first.
 #[tauri::command]
-pub fn task_transition(
-    state: State<'_, AppState>,
+pub async fn task_transition(
+    app: AppHandle,
     workspace_id: String,
     task_id: String,
     expected_revision: i64,
     to: TaskState,
     reason: Option<String>,
 ) -> Result<TaskDetail, AppError> {
-    require_workspace(&state, &workspace_id)?;
-    if to == TaskState::Running {
-        let task = state.storage.get_task(&workspace_id, &task_id)?;
-        resolve_task_scope(&state, &task)?;
-    }
-    state.storage.transition_task(
-        &workspace_id,
-        &task_id,
-        expected_revision,
-        to,
-        reason.as_deref(),
-    )
+    on_blocking_thread(app, move |state| {
+        require_workspace(state, &workspace_id)?;
+        if to == TaskState::Running {
+            let task = state.storage.get_task(&workspace_id, &task_id)?;
+            resolve_task_scope(state, &task)?;
+        }
+        state.storage.transition_task(
+            &workspace_id,
+            &task_id,
+            expected_revision,
+            to,
+            reason.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -705,28 +735,28 @@ pub fn task_archive(
 /// repository's current HEAD (when it is a Git repository).
 #[tauri::command]
 pub async fn task_run_start(
-    state: State<'_, AppState>,
+    app: AppHandle,
     input: TaskRunStartInput,
 ) -> Result<TaskDetail, AppError> {
-    require_workspace(&state, &input.workspace_id)?;
-    let task = state
-        .storage
-        .get_task(&input.workspace_id, &input.task_id)?;
-    let resolved = resolve_task_scope(&state, &task)?;
-    let repo = resolved
-        .repos
-        .iter()
-        .find(|r| r.id == input.repo_id)
-        .ok_or_else(|| {
-            AppError::InvalidInput("The repository is not in the task's scope".into())
-        })?;
-    let root = repo.canonical_root.clone();
-    let base = tauri::async_runtime::spawn_blocking(move || {
-        crate::git::git_status(&root).ok().and_then(|s| s.head_sha)
+    on_blocking_thread(app, move |state| {
+        require_workspace(state, &input.workspace_id)?;
+        let task = state
+            .storage
+            .get_task(&input.workspace_id, &input.task_id)?;
+        let resolved = resolve_task_scope(state, &task)?;
+        let repo = resolved
+            .repos
+            .iter()
+            .find(|r| r.id == input.repo_id)
+            .ok_or_else(|| {
+                AppError::InvalidInput("The repository is not in the task's scope".into())
+            })?;
+        let base = crate::git::git_status(&repo.canonical_root)
+            .ok()
+            .and_then(|s| s.head_sha);
+        state.storage.start_task_run(&input, base.as_deref())
     })
     .await
-    .map_err(|e| AppError::GitError(e.to_string()))?;
-    state.storage.start_task_run(&input, base.as_deref())
 }
 
 #[tauri::command]

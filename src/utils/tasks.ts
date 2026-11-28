@@ -1,4 +1,5 @@
-import type { TaskRunState, TaskState, TaskSummary } from '../ipc/types';
+import type { TaskRunState, TaskState, TaskSummary, WorkspaceGroupRepo } from '../ipc/types';
+import { repoForPath } from './repoScope';
 
 /** Text label for every task state (state chips never rely on colour alone). */
 export const TASK_STATE_LABEL: Record<TaskState, string> = {
@@ -85,11 +86,34 @@ export function taskRepoNames(
   return repoIds.map((id) => repos.find((r) => r.workspaceId === id)?.name ?? 'removed repository');
 }
 
-/** Inserts or replaces a summary, keeping the list ordered by last update (newest first). */
+/** List order, as in Rust: last update newest first, then id. */
+export function compareSummaries(a: TaskSummary, b: TaskSummary): number {
+  if (a.updatedMs !== b.updatedMs) return b.updatedMs - a.updatedMs;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Inserts or replaces a summary, keeping the list order. */
 export function upsertSummary(list: TaskSummary[], t: TaskSummary): TaskSummary[] {
   const rest = list.filter((x) => x.id !== t.id);
-  const i = rest.findIndex((x) => x.updatedMs <= t.updatedMs);
+  const i = rest.findIndex((x) => compareSummaries(t, x) < 0);
   return i === -1 ? [...rest, t] : [...rest.slice(0, i), t, ...rest.slice(i)];
+}
+
+/**
+ * States a run can be started from (Rust re-checks): the run moves the task
+ * to `running`. Backlog, completed, archived and stale tasks cannot run.
+ */
+export function canStartRun(state: TaskState): boolean {
+  return !['backlog', 'completed', 'canceled', 'stale'].includes(state);
+}
+
+/** Sessions whose working folder is the repository or one of its worktrees. */
+export function sessionsInRepo<T extends { workdir?: string | null }>(
+  sessions: readonly T[],
+  repos: readonly WorkspaceGroupRepo[],
+  repoId: string,
+): T[] {
+  return sessions.filter((s) => repoForPath(repos, s.workdir)?.workspaceId === repoId);
 }
 
 /** Strips a detail down to the list fields so large text stays out of the list. */

@@ -7,7 +7,9 @@ import { useWorkspaceStore } from '../stores/workspace';
 import {
   TASK_RUN_STATE_LABEL,
   TASK_STATE_LABEL,
+  canStartRun,
   isActiveRunState,
+  sessionsInRepo,
   taskRepoNames,
   taskStateTone,
   toSummary,
@@ -88,6 +90,32 @@ describe('task helpers', () => {
     expect(isActiveRunState('awaiting_approval')).toBe(true);
     expect(isActiveRunState('interrupted')).toBe(false);
     expect(isActiveRunState('completed')).toBe(false);
+  });
+
+  it('orders ties by id and knows which states can start a run', () => {
+    const a = summary({ id: 'b', updatedMs: 5 });
+    const list = upsertSummary([a], summary({ id: 'a', updatedMs: 5 }));
+    expect(list.map((t) => t.id)).toEqual(['a', 'b']);
+    expect(canStartRun('ready')).toBe(true);
+    expect(canStartRun('blocked')).toBe(true);
+    expect(canStartRun('backlog')).toBe(false);
+    expect(canStartRun('canceled')).toBe(false);
+  });
+
+  it('keeps only sessions working in the selected repository or its worktrees', () => {
+    const repos = [
+      { workspaceId: 'api', name: 'api', canonicalPath: '/src/api', role: null, defaultBranch: null, dependsOn: [] },
+      { workspaceId: 'web', name: 'web', canonicalPath: '/src/web', role: null, defaultBranch: null, dependsOn: [] },
+    ];
+    const sessions = [
+      { id: '1', workdir: '/src/api' },
+      { id: '2', workdir: '/src/api-wt-nostd-agent-1' },
+      { id: '3', workdir: '/src/web' },
+      { id: '4', workdir: '/elsewhere' },
+      { id: '5' },
+    ];
+    expect(sessionsInRepo(sessions, repos, 'api').map((s) => s.id)).toEqual(['1', '2']);
+    expect(sessionsInRepo(sessions, repos, 'web').map((s) => s.id)).toEqual(['3']);
   });
 
   it('names repositories and marks removed ones', () => {

@@ -250,6 +250,7 @@ export async function installTauriMock(
         primaryRepoId: string | null;
         repoIds: string[];
         deps: string[];
+        runs: Array<Record<string, unknown> & { id: string; state: string }>;
         revision: number;
         createdMs: number;
         updatedMs: number;
@@ -282,8 +283,12 @@ export async function installTauriMock(
           dependencies: deps.map(taskRef),
           dependents: mockTasks.filter((x) => x.deps.includes(t.id)).map(taskRef),
           blockedBy: deps.filter((d) => d.state !== 'completed').map((d) => d.stableKey),
-          allowedTransitions: taskNext[t.state] ?? [],
-          runs: [],
+          allowedTransitions: (taskNext[t.state] ?? []).filter((to) => {
+            const active = t.runs.some((r) => r.state === 'running');
+            if (to === 'running' && !active) return false;
+            return !active || ['running', 'awaiting_input', 'awaiting_approval', 'validating', 'reviewing'].includes(to);
+          }),
+          runs: [...t.runs].reverse(),
         };
       };
       const findTask = (args: Record<string, unknown>) => {
@@ -558,6 +563,7 @@ export async function installTauriMock(
               primaryRepoId: input.scope.primaryRepoId ?? input.scope.repoIds[0] ?? null,
               repoIds: [...input.scope.repoIds],
               deps: [],
+              runs: [],
               revision: 1,
               createdMs: ++taskClock,
               updatedMs: taskClock,
@@ -574,6 +580,43 @@ export async function installTauriMock(
             }
             t.state = to;
             t.stateReason = cmd === 'task_archive' ? 'Archived' : null;
+            touchTask(t);
+            return taskDetail(t);
+          }
+          case 'task_run_start': {
+            const input = args.input as { repoId: string; sessionId?: string | null };
+            const t = findTask(args.input as Record<string, unknown>);
+            if (t.state !== 'running' && !(taskNext[t.state] ?? []).includes('running')) {
+              throw { code: 'INVALID_INPUT', message: `Invalid input: A task cannot move from ${t.state} to running` };
+            }
+            t.runs.push({
+              id: `run-${t.runs.length + 1}`,
+              taskId: t.id,
+              sessionId: input.sessionId ?? null,
+              provider: null,
+              profileId: null,
+              repoId: input.repoId,
+              state: 'running',
+              checkpointBase: null,
+              checkpointHead: null,
+              startedMs: Date.now(),
+              endedMs: null,
+              error: null,
+            });
+            t.state = 'running';
+            t.stateReason = null;
+            touchTask(t);
+            return taskDetail(t);
+          }
+          case 'task_run_finish': {
+            const input = args.input as { runId: string; state: string };
+            const t = findTask(args.input as Record<string, unknown>);
+            const r = t.runs.find((x) => x.id === input.runId)!;
+            r.state = input.state;
+            r.endedMs = Date.now();
+            if (t.state === 'running' && !t.runs.some((x) => x.state === 'running')) {
+              t.state = input.state === 'completed' ? 'awaiting_approval' : input.state === 'failed' ? 'failed' : 'blocked';
+            }
             touchTask(t);
             return taskDetail(t);
           }

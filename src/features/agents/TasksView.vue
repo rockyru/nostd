@@ -7,7 +7,9 @@ import { useWorkspaceStore } from '../../stores/workspace';
 import {
   TASK_RUN_STATE_LABEL,
   TASK_STATE_LABEL,
+  canStartRun,
   isActiveRunState,
+  sessionsInRepo,
   taskRepoNames,
   taskStateTone,
   transitionActionLabel,
@@ -110,7 +112,8 @@ async function saveDeps(): Promise<void> {
 // Runs.
 const runRepo = ref('');
 const runSession = ref('');
-const liveSessions = computed(() => agents.sessions);
+/** Live sessions working in the selected repository (root or its worktrees). */
+const repoSessions = computed(() => sessionsInRepo(agents.sessions, repos.value, runRepo.value));
 
 watch(
   () => detail.value?.id,
@@ -119,7 +122,11 @@ watch(
     runRepo.value = detail.value?.primaryRepoId ?? detail.value?.repoIds[0] ?? '';
     runSession.value = '';
   },
+  { immediate: true },
 );
+watch(runRepo, () => {
+  if (!repoSessions.value.some((s) => s.id === runSession.value)) runSession.value = '';
+});
 
 function recordRun(): void {
   if (!runRepo.value) return;
@@ -254,22 +261,23 @@ function when(ms: number): string {
             </li>
           </ul>
           <div v-else class="tasks-hint">No runs yet.</div>
-          <div class="td-record">
+          <div v-if="canStartRun(detail.state)" class="td-record">
             <select v-model="runRepo" aria-label="Run repository">
               <option v-for="id in detail.repoIds" :key="id" :value="id">{{ repoName(id) }}</option>
             </select>
             <select v-model="runSession" aria-label="Linked session">
               <option value="">No session</option>
-              <option v-for="s in liveSessions" :key="s.id" :value="s.id">{{ sessionLabel(s.id) }}</option>
+              <option v-for="s in repoSessions" :key="s.id" :value="s.id">{{ sessionLabel(s.id) }}</option>
             </select>
             <button
               type="button"
               class="tasks-btn"
-              :disabled="busy || !runRepo || startBlocked('running')"
-              data-testid="task-record-run"
+              :disabled="busy || !runRepo || detail.blockedBy.length > 0"
+              :title="detail.blockedBy.length ? `Blocked by ${detail.blockedBy.join(', ')}` : undefined"
+              data-testid="task-start-run"
               @click="recordRun"
             >
-              Record run
+              Start run
             </button>
           </div>
         </section>

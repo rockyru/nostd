@@ -39,11 +39,20 @@ test.describe('persistent tasks (SC-02)', () => {
     await expect(detail.getByTestId('task-transition-running')).toHaveCount(0);
     await detail.getByTestId('task-transition-ready').click();
     await expect(detail.getByTestId('task-detail-state')).toHaveText('Ready');
-    await detail.getByTestId('task-transition-running').click();
+    // Running is reached only by starting a run, never by a plain transition.
+    await expect(detail.getByTestId('task-transition-running')).toHaveCount(0);
+    await detail.getByTestId('task-start-run').click();
     await expect(detail.getByTestId('task-detail-state')).toHaveText('Running');
+    await expect(detail.getByTestId('task-runs')).toContainText('demo-repo');
+    // While the run is active only working states are offered.
+    await expect(detail.getByTestId('task-transition-canceled')).toHaveCount(0);
+    await detail.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(detail.getByTestId('task-detail-state')).toHaveText('Needs approval');
+    await detail.getByTestId('task-transition-completed').click();
+    await expect(detail.getByTestId('task-detail-state')).toHaveText('Completed');
 
     await detail.getByRole('button', { name: 'All tasks' }).click();
-    await expect(view.getByTestId('task-row').getByTestId('task-state')).toHaveText('Running');
+    await expect(view.getByTestId('task-row').getByTestId('task-state')).toHaveText('Completed');
 
     // Back on Sessions, nothing changed.
     await page.getByTestId('agents-tab-sessions').click();

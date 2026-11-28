@@ -384,8 +384,14 @@ impl StorageService {
         let svc = Self {
             conn: Mutex::new(conn),
         };
-        // Nothing can still be running in a fresh process (SC-02).
-        svc.reconcile_interrupted_task_runs()?;
+        // Nothing can still be running in a fresh process (SC-02). A failure
+        // must not keep the app from opening: log it and leave the rows; the
+        // next start retries. Assumes one app instance per database (there is
+        // no single-instance guard; a second instance would interrupt the
+        // first one's runs).
+        if let Err(e) = svc.reconcile_interrupted_task_runs() {
+            eprintln!("nostd: task run reconciliation failed: {e}");
+        }
         Ok(svc)
     }
 
