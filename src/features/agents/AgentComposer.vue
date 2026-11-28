@@ -460,17 +460,8 @@ defineExpose({ setDraftAndFocus });
   flex-direction: column;
   gap: 8px;
   padding: 10px;
-  border: 1px solid var(--border-subtle);
   border-radius: 8px;
   background: var(--bg-surface);
-}
-
-.composer-box:focus-within {
-  border-color: var(--accent-border);
-}
-
-.composer-box.drop-active {
-  border-color: var(--accent);
 }
 
 .composer-textarea {
