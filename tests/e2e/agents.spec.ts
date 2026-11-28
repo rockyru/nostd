@@ -255,7 +255,7 @@ test.describe('agents workspace and provider picker', () => {
     await installTauriMock(page, { openWorkspace: true });
     await page.goto('/');
     await page.getByRole('tab', { name: 'Agents' }).click();
-    await page.getByRole('button', { name: '+ New agent session' }).click();
+    await page.getByTestId('new-session-btn').click();
     await page.getByPlaceholder('Ask anything about this project...').fill('hello');
     await page.getByRole('button', { name: '↑' }).click();
 

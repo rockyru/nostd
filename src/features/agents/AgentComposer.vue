@@ -89,6 +89,7 @@ const {
   onDragOver: onComposerDragOver,
   onDragLeave: onComposerDragLeave,
   onDrop: onComposerDrop,
+  onPaste: onComposerPaste,
   remove: removeAttachmentChip,
   clear: clearAttachments,
   buildPrompt,
@@ -641,6 +642,7 @@ defineExpose({ setDraftAndFocus });
         "
         :disabled="!canSendPrompt"
         @input="onPromptInput"
+        @paste="onComposerPaste"
         @keydown.down="onSlashArrow(1, $event)"
         @keydown.up="onSlashArrow(-1, $event)"
         @keydown.tab="onSlashTab($event)"

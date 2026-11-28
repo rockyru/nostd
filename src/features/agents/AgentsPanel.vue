@@ -359,14 +359,20 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
           v-for="{ session: s, location } in group.items"
           :key="s.id"
           class="session-row"
-          :class="{ active: s.id === agents.activeSessionId && agents.showDashboard }"
+          :class="{
+            active: s.id === agents.activeSessionId && agents.showDashboard,
+            [`is-${sessionStatus(s).kind}`]: true,
+          }"
           role="button"
           tabindex="0"
           @click="agents.openSession(s.id)"
           @keydown.enter.prevent="agents.openSession(s.id)"
         >
+          <span class="session-icon-tile" aria-hidden="true">
+            <ProviderIcon :provider="s.provider" :size="17" />
+          </span>
+          <div class="session-body">
           <div class="session-row-top">
-            <ProviderIcon :provider="s.provider" :size="14" class="session-provider-icon" />
             <span class="session-title" :title="displaySessionTitle(s.id, s.provider, sessionIndex(s.id))">
               {{ displaySessionTitle(s.id, s.provider, sessionIndex(s.id)) }}
             </span>
@@ -378,6 +384,36 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
             >
               {{ location.repoName }}
             </span>
+          </div>
+          <div class="session-meta">
+            {{ providerLabel(s.provider) }}
+            <span class="session-meta-sep" aria-hidden="true">·</span>
+            <span class="session-state" :class="`is-${sessionStatus(s).kind}`">{{
+              sessionStatus(s).label
+            }}</span>
+          </div>
+          <div
+            v-if="location.worktreeName"
+            class="session-branch"
+            :title="s.workdir"
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <circle cx="4.5" cy="3.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3" />
+              <circle cx="4.5" cy="12.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3" />
+              <circle cx="11.5" cy="5.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3" />
+              <path
+                d="M4.5 5.1v5.8M11.5 7.1c0 2.4-2.2 3-5.6 3.9"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                stroke-linecap="round"
+              />
+            </svg>
+            <span>worktree</span>
+            <span class="session-meta-sep" aria-hidden="true">/</span>
+            <span class="session-branch-name">{{ location.worktreeName }}</span>
+          </div>
+          </div>
             <span class="session-row-end">
               <span
                 class="agent-status-dot"
@@ -416,20 +452,6 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
                 ×
               </button>
             </span>
-          </div>
-          <div class="session-meta">
-            {{ providerLabel(s.provider) }} ·
-            <span class="session-state" :class="`is-${sessionStatus(s).kind}`">{{
-              sessionStatus(s).label
-            }}</span>
-          </div>
-          <div
-            v-if="location.worktreeName"
-            class="session-branch"
-            :title="s.workdir"
-          >
-            worktree / {{ location.worktreeName }}
-          </div>
         </div>
         </template>
         </section>
@@ -496,10 +518,20 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
       <button
         type="button"
         class="new-session-btn"
+        data-testid="new-session-btn"
         :disabled="!workspace.workspace"
         @click="startNewAgentSession"
       >
-        + New agent session
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path
+            d="M8 3v10M3 8h10"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+          />
+        </svg>
+        New agent session
       </button>
 
       <label
@@ -513,9 +545,25 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
         />
         <span>Start new sessions in their own Git worktree</span>
       </label>
-      <p v-else class="new-session-git-note" data-testid="non-git-note">
-        Not a Git repository: sessions run directly in this folder (no worktree, review or commit).
-      </p>
+      <div v-else class="info-card" data-testid="non-git-note">
+        <svg class="info-card-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" stroke-width="1.3" />
+          <path
+            d="M8 7.2v4M8 4.9v.1"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+          />
+        </svg>
+        <div>
+          <div class="info-card-title">Not a Git repository?</div>
+          <p class="info-card-text">
+            Sessions run directly in this folder when it isn't a Git repo (no worktree, review,
+            or commit).
+          </p>
+        </div>
+      </div>
       <p v-if="agents.notice" class="new-session-git-note" role="status">{{ agents.notice }}</p>
       <RepoScopePicker class="new-session-repo-scope" />
       <WorkspaceTaskPanel />
@@ -580,27 +628,27 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 }
 
 .panel-header {
-  height: 36px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px 0 14px;
+  padding: 0 10px 0 14px;
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .header-icon-btn {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-surface);
   color: var(--text-secondary);
   cursor: pointer;
 }
@@ -744,24 +792,61 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 }
 
 .session-row {
-  padding: 10px 11px;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  background: transparent;
+  padding: 10px 10px 10px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 55%, transparent);
   cursor: pointer;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  align-items: flex-start;
+  gap: 10px;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.session-row + .session-row {
+  margin-top: 6px;
 }
 
 .session-row:hover {
   background: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+.session-row:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 1px;
 }
 
 .session-row.active {
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg-surface));
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--border-subtle));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.session-row.is-running:not(.active) {
+  border-color: color-mix(in srgb, var(--status-running) 35%, var(--border-subtle));
+}
+
+.session-icon-tile {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.session-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .session-row-top {
@@ -771,15 +856,11 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   min-width: 0;
 }
 
-.session-provider-icon {
-  flex: none;
-}
-
 .session-title {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 13.5px;
+  font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -812,9 +893,21 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 
 .session-row-end {
   flex: none;
+  align-self: center;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 18px;
+  justify-content: flex-end;
+}
+
+.session-row .agent-status-dot {
+  width: 9px;
+  height: 9px;
+}
+
+.session-row .agent-status-dot.is-running {
+  box-shadow: 0 0 8px 1px color-mix(in srgb, var(--status-running) 55%, transparent);
 }
 
 .session-state.is-running {
@@ -892,7 +985,6 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 
 .session-meta,
 .session-branch {
-  padding-left: 24px;
   font-size: 11.5px;
   color: var(--text-secondary);
   overflow: hidden;
@@ -900,10 +992,61 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   white-space: nowrap;
 }
 
+.session-meta-sep {
+  margin: 0 3px;
+  color: var(--text-muted);
+}
+
+.session-state {
+  font-weight: 500;
+}
+
 .session-branch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.session-branch svg {
+  flex: none;
+}
+
+.session-branch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.info-card {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.info-card-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--text-secondary);
+}
+
+.info-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.info-card-text {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
 }
 
 .empty-hint {
@@ -994,20 +1137,24 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 
 .new-session-btn {
   width: 100%;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-surface));
   color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
 .new-session-btn:hover:not(:disabled) {
-  background: var(--bg-surface);
-  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--accent) 15%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border-subtle));
 }
 
 .new-session-btn:disabled {
