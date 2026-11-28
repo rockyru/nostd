@@ -902,6 +902,19 @@ export async function agentCloseSession(sessionId: string): Promise<void> {
   return invoke<void>('agent_close_session', { sessionId });
 }
 
+/** Moves an open Claude Code chat to another account profile (null = default). */
+export async function agentContinueOnProfile(
+  sessionId: string,
+  fromProfileId: string | null,
+  toProfileId: string | null,
+): Promise<AgentSessionSummary> {
+  return invoke<AgentSessionSummary>('agent_continue_on_profile', {
+    sessionId,
+    fromProfileId,
+    toProfileId,
+  });
+}
+
 /** Shows a live session's working folder in Finder / Explorer / the file manager. */
 export async function agentRevealSessionFolder(sessionId: string): Promise<void> {
   return invoke<void>('agent_reveal_session_folder', { sessionId });

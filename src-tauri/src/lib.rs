@@ -173,6 +173,7 @@ pub fn run() {
             commands::agent_set_approval_mode,
             commands::agent_get_session,
             commands::agent_close_session,
+            commands::agent_continue_on_profile,
             commands::agent_reveal_session_folder,
             commands::agent_set_model,
             commands::agent_save_conversation,

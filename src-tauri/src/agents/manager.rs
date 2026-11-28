@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -367,6 +367,78 @@ impl AgentManager {
             cwd,
             profile_id,
             Some(spec),
+            on_permission,
+            on_state,
+        )
+    }
+
+    /// Continues an open Claude Code chat on another account: copies Claude's
+    /// saved conversation into that account's config directory, then reopens
+    /// the session there with `--resume`, keeping its id and transcript.
+    pub fn continue_on_profile<FPerm, FState>(
+        &self,
+        session_id: &str,
+        from_profile: Option<&str>,
+        to_profile: Option<&str>,
+        on_permission: FPerm,
+        on_state: FState,
+    ) -> Result<AgentSessionSummary, AppError>
+    where
+        FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
+        FState: Fn(AgentSessionSummary) + Send + Sync + 'static,
+    {
+        let session = self.get_arc(session_id)?;
+        if session.provider != Provider::ClaudeTerminal {
+            return Err(AppError::AgentError(
+                "Only Claude Code chats can move to another account.".into(),
+            ));
+        }
+        let (remote_id, events, started) = {
+            let inner = session
+                .inner
+                .lock()
+                .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+            if matches!(
+                inner.state,
+                SessionState::Running | SessionState::AwaitingApproval | SessionState::Canceling
+            ) {
+                return Err(AppError::AgentError(
+                    "Wait for the agent to finish, or stop it, before switching accounts.".into(),
+                ));
+            }
+            let Some(SessionBackend::ClaudeCli(client)) = inner.backend.as_ref() else {
+                return Err(AppError::AgentError("This chat is not running.".into()));
+            };
+            (
+                client.claude_session_id().to_string(),
+                client.events(),
+                client.has_started_turn(),
+            )
+        };
+        if started
+            && !super::profiles::copy_claude_conversation(from_profile, to_profile, &remote_id)?
+        {
+            return Err(AppError::AgentError(
+                "Couldn't find this chat's saved history in the current account, so it can't \
+                 move. Start a new chat on the other account instead."
+                    .into(),
+            ));
+        }
+        // Make sure the target account exists before ending the current process.
+        super::profiles::profile_env(Provider::ClaudeTerminal, to_profile)?;
+        let workdir = PathBuf::from(&session.workdir);
+        self.close_session(session_id)?;
+        // A chat with no saved turn yet resumes nothing; the CLI client falls
+        // back to `--session-id` when Claude reports the conversation missing.
+        self.open_session(
+            Provider::ClaudeTerminal,
+            &workdir,
+            to_profile,
+            Some(RestoreSpec {
+                session_id: session_id.to_string(),
+                remote_session_id: remote_id,
+                events,
+            }),
             on_permission,
             on_state,
         )
@@ -1263,7 +1335,6 @@ impl AgentManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn resolve_node() -> PathBuf {
         crate::platform::resolve_node_binary()

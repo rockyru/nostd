@@ -250,4 +250,32 @@ test.describe('agents workspace and provider picker', () => {
 
     tracker.assertClean();
   });
+  test('continues an open Claude chat on another account', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    await page.getByRole('button', { name: '+ New agent session' }).click();
+    await page.getByPlaceholder('Ask anything about this project...').fill('hello');
+    await page.getByRole('button', { name: '↑' }).click();
+
+    const subs = page.getByRole('button', { name: /^Subs:/ });
+    await expect(subs).toContainText('Default');
+    await subs.click();
+    await expect(page.locator('.account-menu-hint')).toContainText('continue this chat');
+    await page.locator('.account-select-btn', { hasText: 'Work' }).click();
+
+    await expect(subs).toContainText('Work');
+    await expect(page.locator('.new-session-git-note')).toContainText('This chat now continues on Work');
+    const moveArgs = await page.evaluate(() => {
+      const calls = (
+        window as unknown as { __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }> } }
+      ).__NOSTD_E2E__.invokedCommands.filter((c) => c.cmd === 'agent_continue_on_profile');
+      return calls[calls.length - 1]?.args;
+    });
+    expect(moveArgs).toMatchObject({ fromProfileId: null, toProfileId: 'work-1' });
+    // The session stays open (not ended).
+    await expect(page.locator('.session-row')).toHaveCount(1);
+    expect(tracker.errors).toEqual([]);
+  });
 });

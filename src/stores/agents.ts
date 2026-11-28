@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef } from 'vue';
+import { computed, reactive, ref, shallowRef } from 'vue';
 import { defineStore } from 'pinia';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { DEFAULT_STREAM_BATCH_MS, StreamBatcher } from '../utils/streamBatcher';
@@ -8,6 +8,7 @@ import { useWorkspaceStore } from './workspace';
 import {
   agentBuildDiagnosticPrompt,
   agentCloseSession,
+  agentContinueOnProfile,
   agentCreateProfile,
   agentDeleteConversation,
   agentDeleteProfile,
@@ -221,7 +222,7 @@ export const useAgentsStore = defineStore('agents', () => {
   /** Custom user-assigned titles per session id. */
   const sessionTitles = ref<Record<string, string>>(loadStoredSessionTitles());
   /** Subscription profile each live session was started with (null = default). */
-  const sessionProfiles = new Map<string, string | null>();
+  const sessionProfiles = reactive(new Map<string, string | null>());
   /** Sessions shown as tabs above the conversation (sidebar lists all sessions). */
   const pinnedSessionIds = ref<string[]>(loadStoredPinnedSessions());
   /** Sessions whose turn finished while the user wasn't viewing them. */
@@ -345,7 +346,55 @@ export const useAgentsStore = defineStore('agents', () => {
    * Picks the account new sessions of this provider start with. Open sessions
    * keep running on the account they started with.
    */
-  async function selectProfile(provider: AgentProviderId, profileId: string): Promise<void> {
+  /** Account profile an open session runs on ('default' for the default account). */
+  function sessionProfileId(sessionId: string): string {
+    return sessionProfiles.get(sessionId) ?? 'default';
+  }
+
+  /**
+   * Continues an open chat on another account, keeping its history. The
+   * account also becomes the one new chats of this provider start with.
+   */
+  async function continueOnProfile(sessionId: string, profileId: string): Promise<boolean> {
+    const session = sessions.value.find((s) => s.id === sessionId);
+    if (!session) return false;
+    const from = sessionProfiles.get(sessionId) ?? null;
+    const to = profileId !== 'default' ? profileId : null;
+    if (from === to) return true;
+    try {
+      clearError();
+      starting.value = true;
+      let summary = await agentContinueOnProfile(sessionId, from, to);
+      if (session.approvalMode === 'auto') {
+        try {
+          summary = await agentSetApprovalMode(summary.id, 'auto');
+        } catch {
+          // Non-fatal if session backend rejects mode update
+        }
+      }
+      sessionProfiles.set(sessionId, to);
+      upsertSessionSummary(summary);
+      await selectProfile(session.provider, profileId, false);
+      const label =
+        profilesByProvider.value[session.provider]?.find((p) => p.id === profileId)?.label ??
+        'Default';
+      notice.value = `This chat now continues on ${label}.`;
+      void persistSession(sessionId);
+      if (activeSessionId.value === sessionId) await refreshActiveSession(true);
+      return true;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return false;
+    } finally {
+      starting.value = false;
+    }
+  }
+
+  async function selectProfile(
+    provider: AgentProviderId,
+    profileId: string,
+    announce = true,
+  ): Promise<void> {
     if (getActiveProfileId(provider) === profileId) return;
     activeProfileByProvider.value = {
       ...activeProfileByProvider.value,
@@ -354,7 +403,7 @@ export const useAgentsStore = defineStore('agents', () => {
     saveStoredActiveProfiles(activeProfileByProvider.value);
     const label =
       profilesByProvider.value[provider]?.find((p) => p.id === profileId)?.label ?? 'Default';
-    if (sessions.value.some((s) => s.provider === provider)) {
+    if (announce && sessions.value.some((s) => s.provider === provider)) {
       notice.value = `New chats use ${label}. Open chats keep the account they started with.`;
     }
   }
@@ -1265,6 +1314,8 @@ export const useAgentsStore = defineStore('agents', () => {
     getActiveProfileId,
     loadProfiles,
     selectProfile,
+    sessionProfileId,
+    continueOnProfile,
     createProfile,
     deleteProfile,
     signInProfile,

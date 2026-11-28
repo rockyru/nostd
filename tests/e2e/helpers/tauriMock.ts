@@ -747,7 +747,14 @@ export async function installTauriMock(
           case 'agent_list_providers':
             return providers;
           case 'agent_list_profiles':
-            return [{ id: 'default', provider: args.provider, label: 'Default', configDir: null, isDefault: true }];
+            return [
+              { id: 'default', provider: args.provider, label: 'Default', configDir: null, isDefault: true },
+              ...(args.provider === 'claude-terminal'
+                ? [{ id: 'work-1', provider: args.provider, label: 'Work', configDir: '/tmp/work-1', isDefault: false }]
+                : []),
+            ];
+          case 'agent_continue_on_profile':
+            return sessions.get(String(args.sessionId ?? ''))?.summary ?? null;
           case 'agent_list_conversations':
             return [];
           case 'agent_start_acp_session': {
