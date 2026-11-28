@@ -41,7 +41,9 @@ pub struct ClaudeCliClient {
     events: Arc<Mutex<Vec<AgentEvent>>>,
     next_seq: Arc<AtomicU64>,
     stderr_buffer: Arc<Mutex<BoundedStderrBuffer>>,
-    live: Mutex<Option<LiveProcess>>,
+    live: Arc<Mutex<Option<LiveProcess>>>,
+    /// How long a fully idle process is kept before it is ended.
+    idle_limit: Duration,
     shared: Arc<Shared>,
     /// Serializes `prompt` calls; the process handles one message at a time.
     turn_gate: Mutex<()>,
@@ -88,6 +90,8 @@ struct TurnState {
     exited: bool,
     /// The stderr reader reached the end, so all of stderr was seen.
     stderr_closed: bool,
+    /// Background tasks (agents, shells) Claude reports as running.
+    background_tasks: usize,
     saw_output: bool,
     last_activity: Instant,
     min_coalesce_seq: u64,
@@ -108,6 +112,7 @@ impl Shared {
                 conflict: None,
                 exited: true,
                 stderr_closed: true,
+                background_tasks: 0,
                 saw_output: false,
                 last_activity: Instant::now(),
                 min_coalesce_seq: 0,
@@ -132,6 +137,11 @@ impl Shared {
 /// How long Stop waits for Claude to acknowledge an interrupt before the
 /// process is ended instead.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(3);
+
+/// A chat's process is ended after this long with nothing happening: no reply
+/// in progress, no message waiting, no background tasks, no output. The next
+/// message starts it again with `--resume`, so the chat just continues.
+const CLAUDE_PROCESS_IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 impl ClaudeCliClient {
     pub fn new(program: &Path, cwd: &Path) -> Result<Self, AppError> {
@@ -160,7 +170,8 @@ impl ClaudeCliClient {
             stderr_buffer: Arc::new(Mutex::new(BoundedStderrBuffer::new(
                 DEFAULT_STDERR_CAP_BYTES,
             ))),
-            live: Mutex::new(None),
+            live: Arc::new(Mutex::new(None)),
+            idle_limit: CLAUDE_PROCESS_IDLE_LIMIT,
             shared: Arc::new(Shared::new()),
             turn_gate: Mutex::new(()),
             closed: Arc::new(AtomicBool::new(false)),
@@ -189,6 +200,12 @@ impl ClaudeCliClient {
         client.next_seq = Arc::new(AtomicU64::new(next));
         client.events = Arc::new(Mutex::new(prior_events));
         Ok(client)
+    }
+
+    #[cfg(test)]
+    fn with_idle_limit(mut self, limit: Duration) -> Self {
+        self.idle_limit = limit;
+        self
     }
 
     /// Registers the callback for turns Claude starts by itself.
@@ -566,11 +583,13 @@ impl ClaudeCliClient {
             st.conflict = None;
             st.exited = false;
             st.stderr_closed = false;
+            st.background_tasks = 0;
             st.saw_output = false;
             st.last_activity = Instant::now();
             st.generation
         };
         self.spawn_readers(generation, stdout, stderr);
+        self.spawn_idle_watchdog(generation);
         *live = Some(LiveProcess {
             child,
             pid,
@@ -665,6 +684,41 @@ impl ClaudeCliClient {
             .map_err(|e| AppError::AgentError(format!("Failed to write to Claude CLI: {e}")))
     }
 
+    /// Ends this process once it has been fully idle for `idle_limit`, to
+    /// free its memory. Never while a reply, a message or a background task
+    /// is in progress.
+    fn spawn_idle_watchdog(&self, generation: u64) {
+        let shared = Arc::clone(&self.shared);
+        let live = Arc::clone(&self.live);
+        let limit = self.idle_limit;
+        let tick = (limit / 4).clamp(Duration::from_millis(20), Duration::from_secs(30));
+        thread::spawn(move || loop {
+            let Ok(st) = shared.state.lock() else {
+                return;
+            };
+            let Ok((st, _)) = shared.changed.wait_timeout(st, tick) else {
+                return;
+            };
+            if st.generation != generation || st.exited {
+                return;
+            }
+            let idle = !st.turn_active
+                && !st.awaiting
+                && st.background_tasks == 0
+                && st.last_activity.elapsed() >= limit;
+            drop(st);
+            if !idle {
+                continue;
+            }
+            let taken = live.lock().ok().and_then(|mut g| g.take());
+            if let Some(proc_entry) = taken {
+                // Closing stdin lets Claude exit cleanly; `reap` ends it if not.
+                reap(proc_entry);
+            }
+            return;
+        });
+    }
+
     fn spawn_readers(&self, generation: u64, stdout: ChildStdout, stderr: ChildStderr) {
         let shared_err = Arc::clone(&self.shared);
         let stderr_buf = Arc::clone(&self.stderr_buffer);
@@ -719,6 +773,9 @@ impl ClaudeCliClient {
                     st.saw_output = true;
                     if let Some(found) = SessionIdConflict::detect(trimmed) {
                         st.conflict.get_or_insert(found);
+                    }
+                    if let Some(tasks) = background_task_count(parsed.as_ref()) {
+                        st.background_tasks = tasks;
                     }
                     if parsed.is_none() || kind == "control_response" || kind == "control_request" {
                         None
@@ -836,6 +893,22 @@ impl Drop for ClaudeCliClient {
     fn drop(&mut self) {
         self.terminate_process();
     }
+}
+
+/// Number of running background tasks when `val` is Claude's
+/// `background_tasks_changed` event (it always carries the full list).
+fn background_task_count(val: Option<&Value>) -> Option<usize> {
+    let val = val?;
+    if val.get("type").and_then(|v| v.as_str()) != Some("system")
+        || val.get("subtype").and_then(|v| v.as_str()) != Some("background_tasks_changed")
+    {
+        return None;
+    }
+    Some(
+        val.get("tasks")
+            .and_then(|t| t.as_array())
+            .map_or(0, Vec::len),
+    )
 }
 
 /// Lines that begin a turn. Anything else Claude prints between turns
@@ -1538,6 +1611,90 @@ mod tests {
             .expect("turn after stop");
         assert_eq!(after["result"].as_str().map(str::trim), Some("three"));
         client.shutdown();
+    }
+
+    #[cfg(unix)]
+    fn tasks_client(limit: Duration) -> ClaudeCliClient {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .join("fixtures/fake-agents/fake_claude_tasks.sh");
+        let cwd = script.parent().unwrap().to_path_buf();
+        ClaudeCliClient::new(&script, &cwd)
+            .expect("client")
+            .with_idle_limit(limit)
+    }
+
+    #[cfg(unix)]
+    fn wait_until(deadline: Duration, cond: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + deadline;
+        while Instant::now() < end {
+            if cond() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        cond()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_process_is_ended_and_the_next_message_resumes() {
+        let client = tasks_client(Duration::from_millis(300));
+        let first = send(&client).expect("first reply");
+        assert_eq!(first["result"], "ok");
+        assert!(client.is_process_alive());
+        assert!(
+            wait_until(Duration::from_secs(3), || !client.is_process_alive()),
+            "ended after being idle"
+        );
+        let again = send(&client).expect("next message starts it again");
+        assert_eq!(again["result"], "ok");
+        assert!(client.is_process_alive());
+        client.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_background_task_keeps_the_process() {
+        let client = tasks_client(Duration::from_millis(300));
+        let res = client
+            .prompt(
+                "start-bg",
+                &[],
+                None,
+                None,
+                ApprovalMode::Ask,
+                Duration::from_secs(20),
+            )
+            .expect("reply");
+        assert_eq!(res["result"], "started");
+        // Well past the idle limit, but a background task is still running.
+        thread::sleep(Duration::from_millis(800));
+        assert!(
+            client.is_process_alive(),
+            "kept while a background task runs"
+        );
+        // The task ends at ~1 s; the process is ended once idle after that.
+        assert!(
+            wait_until(Duration::from_secs(4), || !client.is_process_alive()),
+            "ended once the task finished and it sat idle"
+        );
+        client.shutdown();
+    }
+
+    #[test]
+    fn counts_background_tasks_from_claude_events() {
+        let changed = json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": [{ "task_id": "a" }, { "task_id": "b" }]
+        });
+        assert_eq!(background_task_count(Some(&changed)), Some(2));
+        let empty = json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [] });
+        assert_eq!(background_task_count(Some(&empty)), Some(0));
+        let other = json!({ "type": "system", "subtype": "init" });
+        assert_eq!(background_task_count(Some(&other)), None);
     }
 
     #[cfg(unix)]
