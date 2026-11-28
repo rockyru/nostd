@@ -546,7 +546,11 @@ impl ClaudeCliClient {
             }
             let now_ms = turn_start.elapsed().as_millis() as u64;
             let last_ms = last_activity_ms.load(Ordering::SeqCst);
-            if Duration::from_millis(now_ms.saturating_sub(last_ms)) >= timeout {
+            // Once Claude has replied, a process that is still alive is
+            // running background agents or shells it started; they can be
+            // silent for a long time, so only Stop or closing the chat ends them.
+            let replied = stdout_result.lock().map(|g| g.is_some()).unwrap_or(false);
+            if !replied && Duration::from_millis(now_ms.saturating_sub(last_ms)) >= timeout {
                 self.terminate_active_child();
                 let _ = stdout_handle.join();
                 let _ = stderr_handle.join();
@@ -1017,6 +1021,29 @@ mod tests {
             "output arrived, so the next turn resumes"
         );
         assert!(client.events().iter().any(|e| e.method == "session/update"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn silent_background_work_after_the_reply_is_not_timed_out() {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .join("fixtures/fake-agents/fake_claude_background.sh");
+        let cwd = script.parent().unwrap().to_path_buf();
+        let client = ClaudeCliClient::new(&script, &cwd).expect("client");
+        // Idle limit far shorter than the silent background phase.
+        let res = client
+            .prompt(
+                "hi",
+                &[],
+                None,
+                None,
+                ApprovalMode::Ask,
+                Duration::from_millis(400),
+            )
+            .expect("not killed for inactivity after replying");
+        assert_eq!(res["result"], "started a background agent");
     }
 
     #[cfg(unix)]
