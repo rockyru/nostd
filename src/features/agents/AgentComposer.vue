@@ -270,7 +270,19 @@ function setDraftAndFocus(text: string): void {
   });
 }
 
-defineExpose({ setDraftAndFocus });
+/**
+ * Adds (or replaces, by name) a text attachment, e.g. a rendered nostd
+ * context package. It is only sent with the next prompt the user sends.
+ */
+function addTextAttachment(name: string, content: string): void {
+  const id = `${name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  chatAttachments.value = [
+    ...chatAttachments.value.filter((a) => a.name !== name),
+    { id, kind: 'text', name, content },
+  ];
+}
+
+defineExpose({ setDraftAndFocus, addTextAttachment });
 </script>
 
 <template>

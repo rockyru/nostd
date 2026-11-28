@@ -21,7 +21,9 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use crate::context::chunk::Chunk;
 use crate::error::AppError;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+/// Package metadata rows kept per workspace (oldest are pruned).
+pub const PACKAGE_RETENTION: usize = 200;
 
 /// Index state of one root.
 pub mod status {
@@ -84,6 +86,31 @@ pub struct SearchRow {
     pub end_line: i64,
     pub body: String,
     pub score: f64,
+}
+
+/// One indexed chunk of a file (SC-08 retrieval).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexedChunk {
+    pub repo_id: String,
+    pub relative_path: String,
+    pub start_line: i64,
+    pub end_line: i64,
+    pub content_hash: String,
+    pub body: String,
+    /// bm25 for lexical hits, 0 otherwise.
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageRow {
+    pub id: String,
+    pub workspace_id: String,
+    pub task_id: Option<String>,
+    pub purpose: String,
+    pub strategy: String,
+    pub digest: String,
+    pub manifest_json: String,
+    pub created_at: i64,
 }
 
 pub struct ContextDb {
@@ -578,6 +605,209 @@ impl ContextDb {
             .map_err(db_err)?;
         Ok(rows)
     }
+
+    /// BM25 search like [`Self::search`], with chunk hashes (SC-08).
+    pub fn search_chunks(
+        &self,
+        workspace_id: &str,
+        root_ids: &[i64],
+        fts_query: &str,
+        limit: usize,
+    ) -> Result<Vec<IndexedChunk>, AppError> {
+        if root_ids.is_empty() || fts_query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..root_ids.len())
+            .map(|i| format!("?{}", i + 4))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT r.repo_id, f.relative_path, c.start_line, c.end_line, c.content_hash, c.body,
+                    bm25(context_chunks_fts, 1.0, 2.0) AS score
+             FROM context_chunks_fts
+             JOIN context_chunks c ON c.id = context_chunks_fts.rowid
+             JOIN context_files f ON f.id = c.file_id
+             JOIN context_roots r ON r.id = f.root_id
+             WHERE context_chunks_fts MATCH ?1 AND r.workspace_id = ?2 AND r.enabled = 1
+               AND r.id IN ({placeholders})
+             ORDER BY score ASC, r.repo_id ASC, f.relative_path ASC, c.start_line ASC
+             LIMIT ?3"
+        );
+        let mut values: Vec<rusqlite::types::Value> = vec![
+            fts_query.to_string().into(),
+            workspace_id.to_string().into(),
+            (limit as i64).into(),
+        ];
+        values.extend(root_ids.iter().map(|id| (*id).into()));
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(values), chunk_from_row)
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
+    /// Chunks of one indexed file in line order (bounded).
+    pub fn chunks_for_file(
+        &self,
+        root_id: i64,
+        rel: &str,
+        limit: usize,
+    ) -> Result<Vec<IndexedChunk>, AppError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.repo_id, f.relative_path, c.start_line, c.end_line, c.content_hash,
+                        c.body, 0.0
+                 FROM context_chunks c
+                 JOIN context_files f ON f.id = c.file_id
+                 JOIN context_roots r ON r.id = f.root_id
+                 WHERE f.root_id = ?1 AND f.relative_path = ?2
+                 ORDER BY c.start_line ASC LIMIT ?3",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![root_id, rel, limit as i64], chunk_from_row)
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
+    /// Indexed paths containing `needle` (case-insensitive, literal), in
+    /// path order, bounded.
+    pub fn paths_matching(
+        &self,
+        root_id: i64,
+        needle: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, AppError> {
+        let escaped = needle
+            .to_lowercase()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT relative_path FROM context_files
+                 WHERE root_id = ?1 AND lower(relative_path) LIKE ?2 ESCAPE '\\'
+                 ORDER BY length(relative_path) ASC, relative_path ASC LIMIT ?3",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(
+                params![root_id, format!("%{escaped}%"), limit as i64],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
+    /// Stores a package's metadata and prunes the workspace's oldest rows
+    /// beyond [`PACKAGE_RETENTION`].
+    pub fn insert_package(&self, row: &PackageRow) -> Result<(), AppError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO context_packages
+             (id, workspace_id, task_id, purpose, strategy, digest, manifest_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                row.id,
+                row.workspace_id,
+                row.task_id,
+                row.purpose,
+                row.strategy,
+                row.digest,
+                row.manifest_json,
+                row.created_at
+            ],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM context_packages WHERE workspace_id = ?1 AND rowid NOT IN (
+                SELECT rowid FROM context_packages WHERE workspace_id = ?1
+                ORDER BY created_at DESC, rowid DESC LIMIT ?2)",
+            params![row.workspace_id, PACKAGE_RETENTION as i64],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
+
+    pub fn package(&self, id: &str) -> Result<Option<PackageRow>, AppError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            &format!("SELECT {PACKAGE_COLS} FROM context_packages WHERE id = ?1"),
+            params![id],
+            package_from_row,
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    /// Newest first, bounded.
+    pub fn packages_for_workspace(
+        &self,
+        workspace_id: &str,
+        limit: usize,
+    ) -> Result<Vec<PackageRow>, AppError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {PACKAGE_COLS} FROM context_packages WHERE workspace_id = ?1
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?2"
+            ))
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![workspace_id, limit as i64], package_from_row)
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
+    pub fn delete_packages_for_workspace(&self, workspace_id: &str) -> Result<(), AppError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM context_packages WHERE workspace_id = ?1",
+            params![workspace_id],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+}
+
+const PACKAGE_COLS: &str =
+    "id, workspace_id, task_id, purpose, strategy, digest, manifest_json, created_at";
+
+fn package_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PackageRow> {
+    Ok(PackageRow {
+        id: r.get(0)?,
+        workspace_id: r.get(1)?,
+        task_id: r.get(2)?,
+        purpose: r.get(3)?,
+        strategy: r.get(4)?,
+        digest: r.get(5)?,
+        manifest_json: r.get(6)?,
+        created_at: r.get(7)?,
+    })
+}
+
+fn chunk_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedChunk> {
+    Ok(IndexedChunk {
+        repo_id: r.get(0)?,
+        relative_path: r.get(1)?,
+        start_line: r.get(2)?,
+        end_line: r.get(3)?,
+        content_hash: r.get(4)?,
+        body: r.get(5)?,
+        score: r.get(6)?,
+    })
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), AppError> {
@@ -641,6 +871,26 @@ fn migrate(conn: &mut Connection) -> Result<(), AppError> {
                 DELETE FROM context_chunks_fts WHERE rowid = old.id;
              END;
              INSERT INTO schema_version (version) VALUES (1);",
+        )
+        .map_err(db_err)?;
+    }
+    if current < 2 {
+        // SC-08: package metadata only (never source bodies), bounded per
+        // workspace by `PACKAGE_RETENTION`.
+        tx.execute_batch(
+            "CREATE TABLE context_packages (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                task_id TEXT,
+                purpose TEXT NOT NULL,
+                strategy TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                manifest_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+             );
+             CREATE INDEX idx_context_packages_ws
+                ON context_packages(workspace_id, created_at DESC);
+             INSERT INTO schema_version (version) VALUES (2);",
         )
         .map_err(db_err)?;
     }

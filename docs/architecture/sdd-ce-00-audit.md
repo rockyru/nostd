@@ -97,10 +97,10 @@ Each row is one requirement from the specs, mapped to its current state, what is
 | SQLite FTS5 chunks | Exists (SC-07) | bundled SQLite FTS5 (runtime-tested), contentless table over `context_chunks` | SC-07 |
 | Symbols / graph (Tree-sitter, LSP references) — CE-03 symbol queries and the graph half of CE-04, P0 in CE | Missing | LSP client | **Deferred** by ADR 0003 §6 (deviation from CE priorities, needs owner approval); revisit after SC-07 evaluation |
 | Evaluation fixtures from the first index slice (CE §15) | Exists (SC-07) | `src-tauri/tests/fixtures/context/` (synthetic repo + labelled queries) | SC-07 |
-| Deterministic retrieval with reason codes (lexical, path, changed file, diagnostics) | Missing | ripgrep search for exact terms | SC-08 |
-| Budget, guard (secret filtering), digest | Partial | attachment + log sanitizers | SC-08 |
-| Strategy-driven budgets | Partial | existing strategy enum (no second enum) | SC-08 |
-| Inspector Context section with evidence | Partial | Context tab shell | SC-08 |
+| Deterministic retrieval with reason codes (lexical, path, changed file, diagnostics) | Exists (SC-08) | FTS5 index, `git_status`/`git_review_diff`, LSP diagnostics already held by running sessions; RRF k=60 | SC-08 |
+| Budget, guard (secret filtering), digest | Exists (SC-08) | attachment + log sanitizers (`contains_likely_secret`), deny list re-applied, re-read + hash check | SC-08 |
+| Strategy-driven budgets | Exists (SC-08) | existing strategy enum (no second enum); tunable defaults | SC-08 |
+| Inspector Context section with evidence | Exists (SC-08) | Context tab "nostd context package" section, composer text attachment | SC-08 |
 | Stage-specific packages from requirement ids | Missing | — | SC-09 |
 | Cross-repo retrieval within explicit scope | Missing | SC-01 scope | SC-12 |
 
@@ -180,3 +180,7 @@ Order follows the owner's priorities, adjusted for dependencies: shared workspac
 - Large text (spec bodies, package content) stays out of Pinia stores; lists carry ids and summaries, detail views load on demand.
 - Every migration is additive (v13+), in the existing single transaction, with an upgrade test from a v12 database.
 - Existing workflows that must not regress: direct sessions, W8 workspace tasks, review/approve/commit/publish, composer controls, workspace import/export.
+
+## 6. Implemented defaults (kept out of the proposal documents)
+
+SC-08 implementation defaults (tunable, not measured): Economy 6k budget, 15 lexical candidates, 2 files per path term, 8 changed files; Balanced 12k, 40 / 5 / 20; Performance 12k, 30 lexical, 10 changed files located without running `git diff` (unless the diff is requested), 3 s time bound; Precision 24k, 80 / 8 / 40, tests/docs/contracts allocation 2.5k (code 5k) at the 12k reference; Manual uses explicit paths only (plus mandatory root `AGENTS.md` / `CLAUDE.md`). Allocations at 12k: instructions 2k, code 6k, tests/contracts 1.5k, diff/diagnostics 1k, manifest reserve 0.5k, scaled linearly with the budget; the unused 1k memory share and any unused category space go to the next best candidates under the hard cap. Token estimates are `chars/4-estimate`.

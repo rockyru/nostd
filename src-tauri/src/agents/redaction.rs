@@ -285,6 +285,158 @@ fn is_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.'
 }
 
+/// Source-code flavour of [`redact_secrets`] for context packaging (SC-08):
+/// `true` when `input` likely holds a credential. Uses the same detectors,
+/// but only their high-confidence forms, so ordinary code such as
+/// `fn check(password: &str)` or `` `Bearer ${token}` `` is not flagged:
+/// PEM blocks, known token prefixes and JWTs, URL userinfo passwords,
+/// literal bearer tokens, and quoted literals assigned to secret-looking
+/// names (`API_TOKEN = "..."`). Best effort, not a guarantee (CE §13).
+pub fn contains_likely_secret(input: &str) -> bool {
+    redact_pem_blocks(input) != input
+        || redact_prefixed_tokens(input) != input
+        || redact_url_userinfo(input) != input
+        || has_literal_bearer(input)
+        || has_quoted_secret_assignment(input)
+        || has_unquoted_config_secret(input)
+}
+
+/// Config-style lines (`.env`, YAML, INI, properties) that assign an
+/// unquoted value to a secret-looking name (`NAME_PASSWORD=<value>`,
+/// `export API_TOKEN=<value>`, `password: <value>`). The value must be the
+/// rest of the line (an optional ` #` comment aside), at least 8 chars,
+/// free of code punctuation, and contain a digit or symbol, so type
+/// annotations (`password: string`) and references (`token: env.TOKEN`)
+/// stay unflagged.
+fn has_unquoted_config_secret(input: &str) -> bool {
+    input.lines().any(|line| {
+        // Diff markers (`+`/`-`) and YAML list items (`- KEY=value`,
+        // docker-compose `environment:`) prefix the assignment.
+        let mut line = line.trim_start();
+        for _ in 0..2 {
+            line = line.strip_prefix(['+', '-']).unwrap_or(line).trim_start();
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        let name_end = line
+            .bytes()
+            .position(|b| !(is_name_char(b) || b == b'.'))
+            .unwrap_or(line.len());
+        if name_end == 0 || !is_secret_name(&line[..name_end].to_ascii_lowercase()) {
+            return false;
+        }
+        let rest = line[name_end..].trim_start_matches(' ');
+        let Some(rest) = rest.strip_prefix('=').or_else(|| rest.strip_prefix(':')) else {
+            return false;
+        };
+        let rest = rest.trim();
+        let value = rest.split(" #").next().unwrap_or(rest).trim_end();
+        value.len() >= 8
+            && !value.starts_with(['"', '\''])
+            && !value
+                .chars()
+                .any(|c| c.is_whitespace() || "(){}[]<>$`,;".contains(c))
+            && !is_harmless_value(value)
+            && !is_placeholder_value(value)
+            && !is_dotted_reference(value)
+    })
+}
+
+/// `changeme`, `example`, `xxxxxxxx`, `your-api-key`, `<token>` and the like.
+fn is_placeholder_value(value: &str) -> bool {
+    let v = value.to_ascii_lowercase();
+    v.contains("changeme")
+        || v.contains("change_me")
+        || v.contains("example")
+        || v.contains("xxx")
+        || v.contains("placeholder")
+        || v.starts_with("your-")
+        || v.starts_with("your_")
+        || v.starts_with('<')
+        || v.starts_with("${")
+}
+
+/// `process.env.API_TOKEN`, `config.secret`: a reference, not a value.
+fn is_dotted_reference(value: &str) -> bool {
+    value.contains('.')
+        && value.split('.').all(|part| {
+            part.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+fn has_literal_bearer(input: &str) -> bool {
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut idx = 0;
+    while let Some(rel) = lower[idx..].find("bearer ") {
+        let start = idx + rel + "bearer ".len();
+        let mut end = start;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_alphanumeric() || b"-._~+/=".contains(&bytes[end]))
+        {
+            end += 1;
+        }
+        let next = bytes.get(end).copied();
+        let delimited = next.is_none_or(|b| b.is_ascii_whitespace() || b"\"'`,;)".contains(&b));
+        if end - start >= 20 && delimited {
+            return true;
+        }
+        idx = start;
+    }
+    false
+}
+
+fn has_quoted_secret_assignment(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let boundary_ok = i == 0 || !is_name_char(bytes[i - 1]);
+        if !(boundary_ok && is_name_char(bytes[i])) {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < bytes.len() && is_name_char(bytes[i]) {
+            i += 1;
+        }
+        if !is_secret_name(&input[name_start..i].to_ascii_lowercase()) {
+            continue;
+        }
+        let mut sep = i;
+        while sep < bytes.len() && bytes[sep] == b' ' {
+            sep += 1;
+        }
+        if sep >= bytes.len() || !(bytes[sep] == b'=' || bytes[sep] == b':') {
+            continue;
+        }
+        sep += 1;
+        while sep < bytes.len() && bytes[sep] == b' ' {
+            sep += 1;
+        }
+        if sep < bytes.len() && (bytes[sep] == b'"' || bytes[sep] == b'\'') {
+            let quote = bytes[sep];
+            let start = sep + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end] != quote && bytes[end] != b'\n' {
+                end += 1;
+            }
+            let value = &input[start..end];
+            if end < bytes.len()
+                && bytes[end] == quote
+                && value.len() >= 8
+                && !value.chars().any(char::is_whitespace)
+                && !value.contains("${")
+                && !is_harmless_value(value)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,5 +521,77 @@ mod tests {
         assert!(r.contains("max_tokens: 4096"));
         assert!(r.contains("input_tokens=12"));
         assert!(r.contains("error: expected `;` at src/main.rs:10"));
+    }
+
+    #[test]
+    fn likely_secret_detection_ignores_ordinary_code() {
+        for code in [
+            "export function validatePassword(password: string): boolean {",
+            "headers: { Authorization: `Bearer ${token}` }",
+            "const message = 'password: must be at least 8 characters';",
+            "let token = getToken();",
+            "password = \"required\"",
+            "  password: string;",
+            "DB_PASSWORD=changeme",
+            "API_TOKEN=your-api-token",
+            "token = <your token>",
+            "SECRET_KEY=xxxxxxxxxxxx",
+            "token: process.env.API_TOKEN",
+            "secret = getSecret(name)",
+            "max_tokens: 4096",
+            "DB_PASSWORD=${DB_PASSWORD}",
+        ] {
+            assert!(!contains_likely_secret(code), "{code}");
+        }
+        // Built at runtime so no credential-shaped literal sits in source.
+        let j = |parts: &[&str]| parts.concat();
+        for secret in [
+            format!(
+                "const API_{} = \"{}\";",
+                "TOKEN",
+                j(&["q8Zr", "1vLx", "0pT4", "kW2n"])
+            ),
+            format!(
+                "gh = '{}'",
+                j(&["gh", "p_", "abcdefghijklmnop", "qrstuvwxyz0123456789"])
+            ),
+            format!("postgres://app:{}@db.local/app", j(&["hun", "ter", "22"])),
+            j(&[
+                "-----BEGIN ",
+                "PRIVATE KEY-----\nabc\n-----END ",
+                "PRIVATE KEY-----",
+            ]),
+            format!(
+                "curl -H 'Authorization: {} {}'",
+                j(&["Bear", "er"]),
+                j(&["abcdefghijklm", "nopqrstuvwxyz012345"])
+            ),
+            format!("DB_{}={}", "PASSWORD", j(&["hun", "ter2", "abc"])),
+            format!(
+                "export API_{}={}",
+                "TOKEN",
+                j(&["q8Zr", "1vLx", "0pT4", "kW2n"])
+            ),
+            format!(
+                "database:\n  {}: {}  # prod",
+                "password",
+                j(&["s3c", "r3t!", "pw"])
+            ),
+            format!("app.datasource.{}={}", "password", j(&["Xk9", "#mP", "2q"])),
+            format!(
+                "services:\n  db:\n    environment:\n      - POSTGRES_{}={}",
+                "PASSWORD",
+                j(&["super", "secret", "pw"])
+            ),
+            format!("{} = {}", "token", j(&["abcdef", "ghijkl"])),
+            format!("db_{}: {}", "password", j(&["plain", "letters"])),
+            format!(
+                "@@ -1,2 +1,2 @@\n-DB_{p}={}\n+DB_{p}=${{DB_{p}}}",
+                j(&["old", "secret", "99"]),
+                p = "PASSWORD"
+            ),
+        ] {
+            assert!(contains_likely_secret(&secret), "{secret}");
+        }
     }
 }

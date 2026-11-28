@@ -264,6 +264,11 @@ pub fn run() {
             commands::review_finding_set_status,
             commands::review_approval_record,
             commands::review_import_legacy,
+            // SC-08: retrieval and packages.
+            commands::context::context_retrieve,
+            commands::context::context_package_preview,
+            commands::context::context_package_render,
+            commands::context::context_package_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
