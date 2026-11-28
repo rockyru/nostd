@@ -296,8 +296,36 @@ pub fn current_location_tree(
     repo_id: &str,
     location: Option<&str>,
 ) -> Option<String> {
-    let Some(path) = location else {
-        return current_tree(storage, workspace_id, repo_id);
+    current_location_tree_scoped(
+        storage,
+        workspace_id,
+        repo_id,
+        location,
+        crate::git::ReviewDiffScope::WorkingTree,
+    )
+}
+
+/// [`current_location_tree`] for a review scope (staged or working tree).
+/// An empty location means the repository root.
+pub fn current_location_tree_scoped(
+    storage: &StorageService,
+    workspace_id: &str,
+    repo_id: &str,
+    location: Option<&str>,
+    review_scope: crate::git::ReviewDiffScope,
+) -> Option<String> {
+    let Some(path) = location.map(str::trim).filter(|p| !p.is_empty()) else {
+        let resolved = scope::resolve_scope(
+            storage,
+            &RepoScope {
+                workspace_id: workspace_id.into(),
+                repo_ids: vec![repo_id.into()],
+                ..Default::default()
+            },
+        )
+        .ok()?;
+        let root = &resolved.repos.first()?.canonical_root;
+        return crate::git::review_tree_id(root, review_scope).ok();
     };
     let resolved = scope::resolve_scope(
         storage,
@@ -316,7 +344,7 @@ pub fn current_location_tree(
     if repo.id != repo_id {
         return None;
     }
-    crate::git::review_tree_id(&found, crate::git::ReviewDiffScope::WorkingTree).ok()
+    crate::git::review_tree_id(&found, review_scope).ok()
 }
 
 /// The current spec.md parse and hash of a spec of this workspace.

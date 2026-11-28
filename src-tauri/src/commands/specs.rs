@@ -613,3 +613,32 @@ pub async fn evidence_waive(
     })
     .await
 }
+
+// ---------------------------------------------------------------------------
+// SC-11: drift propagation.
+
+use crate::specs::drift::{self, DriftItem, DriftTarget};
+
+/// Stale dependencies of a spec or a task (exactly one id), computed from
+/// hashes now. Read-only apart from SC-06's usual re-index of native specs.
+#[tauri::command]
+pub async fn drift_get(
+    app: AppHandle,
+    workspace_id: String,
+    spec_id: Option<String>,
+    task_id: Option<String>,
+) -> Result<Vec<DriftItem>, AppError> {
+    let target = match (spec_id, task_id) {
+        (Some(s), None) => DriftTarget::Spec(s),
+        (None, Some(t)) => DriftTarget::Task(t),
+        _ => {
+            return Err(AppError::InvalidInput(
+                "Ask for the drift of one spec or one task".into(),
+            ))
+        }
+    };
+    blocking(app, move |s| {
+        drift::drift_get(&s.storage, &workspace_id, &target)
+    })
+    .await
+}

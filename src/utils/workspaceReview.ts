@@ -116,3 +116,20 @@ export function integrationReviewPrompt(task: string, review: WorkspaceReview): 
   }
   return out.join('\n');
 }
+
+/**
+ * Output contract appended to a task-linked integration review (SC-12) so
+ * its findings can be parsed and recorded against the task.
+ */
+export const INTEGRATION_REVIEW_FORMAT = [
+  '',
+  '## Output format',
+  'Explain briefly, then end your reply with exactly one fenced block tagged `nostd-review` containing JSON:',
+  '```nostd-review',
+  '{"verdict": "approve" | "changes_requested", "summary": "one or two sentences",',
+  ' "checked": ["requirements", "quality"],',
+  ' "findings": [{"severity": "critical|high|medium|low|info", "category": "requirements|quality|security|performance|maintainability|tests",',
+  '   "title": "short title", "file": "repository-name/path", "detail": "what is inconsistent and why", "suggestion": "how to fix it"}]}',
+  '```',
+  'List a category in `checked` only if you actually reviewed the changes for it.',
+].join('\n');

@@ -22,13 +22,13 @@ pub use release::{
 };
 mod tasks;
 pub use tasks::{
-    RunState, TaskCreateInput, TaskDetail, TaskPage, TaskRun, TaskRunFinishInput,
+    RunState, TaskCreateInput, TaskDetail, TaskPage, TaskRepo, TaskRun, TaskRunFinishInput,
     TaskRunStartInput, TaskState, TaskSummary,
 };
 mod review;
 pub use review::{
     ApprovalClaim, ApprovalDecision, FindingStatus, LegacyImportCounts, ReviewApprovalRow,
-    ReviewFindingRow, ReviewRunRecord,
+    ReviewFindingRow, ReviewRunRecord, ReviewTaskLink, TaskFingerprint,
 };
 mod specs;
 pub use specs::{
@@ -1859,7 +1859,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 19;
+const LATEST_SCHEMA_VERSION: u32 = 21;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2808,6 +2808,66 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (19, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v20: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 20",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 20 && has_v20.is_none() {
+        // Extended review approval fingerprint (SC-11): a task-linked
+        // approval also binds the spec.md and plan.md hashes and the branch
+        // the commit goes to; the commit re-checks every part. Rows of
+        // non-task reviews keep `task_bound = 0` and behave as before.
+        tx.execute_batch(
+            "ALTER TABLE review_approvals ADD COLUMN spec_revision_hash TEXT;
+            ALTER TABLE review_approvals ADD COLUMN plan_revision_hash TEXT;
+            ALTER TABLE review_approvals ADD COLUMN target_branch TEXT;
+            ALTER TABLE review_approvals ADD COLUMN task_bound INTEGER NOT NULL DEFAULT 0;",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (20, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v21: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 21",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 21 && has_v21.is_none() {
+        // Spec-driven multi-repository execution (SC-12): a W8 repository
+        // row links the task run its session records; a task repository can
+        // be marked out of scope with a reason; an integration review of a
+        // workspace task records its findings against the task.
+        tx.execute_batch(
+            "ALTER TABLE workspace_orchestration_repos
+                ADD COLUMN task_run_id TEXT REFERENCES task_runs(id) ON DELETE SET NULL;
+            ALTER TABLE task_repos ADD COLUMN out_of_scope_reason TEXT;
+            ALTER TABLE review_runs
+                ADD COLUMN task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL;
+            CREATE INDEX IF NOT EXISTS idx_review_runs_task ON review_runs(task_id);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (21, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

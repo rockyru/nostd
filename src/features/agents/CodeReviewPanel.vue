@@ -61,6 +61,7 @@ const emit = defineEmits<{
   openSession: [sessionId: string];
   openFile: [file: string, line: number | null];
   dismiss: [findingIds: string[], reason: string];
+  resolve: [findingId: string];
   fix: [];
   setAutoFix: [enabled: boolean, rounds: number];
   stopLoop: [chainId: string];
@@ -434,6 +435,13 @@ function runPrimary(id: ReviewActionId): void {
             >
               <span class="rv-sev-dot" :class="`sev-${f.severity}`" aria-hidden="true" />
               <span class="rv-finding-title">{{ f.title }}</span>
+              <span
+                v-for="rid in f.requirementIds ?? []"
+                :key="rid"
+                class="rv-req-chip"
+                data-testid="review-finding-req"
+                :title="`About requirement ${rid} of the approved spec`"
+              >{{ rid }}</span>
               <span class="rv-finding-sev" :class="`sev-${f.severity}`">{{ f.severity }}</span>
             </button>
             <div v-if="expanded === f.id" class="rv-finding-body">
@@ -460,7 +468,18 @@ function runPrimary(id: ReviewActionId): void {
                   {{ reason }}
                 </button>
               </div>
-              <button v-else type="button" class="rv-link" @click="dismissingId = f.id">Dismiss</button>
+              <div v-else class="rv-finding-actions">
+                <button
+                  type="button"
+                  class="rv-link"
+                  data-testid="review-finding-resolve"
+                  title="Mark this finding as fixed"
+                  @click="emit('resolve', f.id)"
+                >
+                  Resolved
+                </button>
+                <button type="button" class="rv-link" @click="dismissingId = f.id">Dismiss</button>
+              </div>
             </div>
           </li>
         </ul>
@@ -477,6 +496,17 @@ function runPrimary(id: ReviewActionId): void {
       <section class="rv-section" aria-label="Review summary">
         <span class="rv-section-title">Review summary</span>
         <p v-if="report.summary" class="rv-text">{{ report.summary }}</p>
+        <p v-if="run.taskLink" class="rv-muted" data-testid="review-task-link">
+          Reviewed against the approved requirements {{ run.taskLink.requirementIds.join(', ') || '(none linked)' }}.
+        </p>
+        <p
+          v-for="(d, i) in report.diagnostics ?? []"
+          :key="i"
+          class="rv-muted"
+          data-testid="review-diagnostic"
+        >
+          {{ d }}
+        </p>
 
         <details class="rv-disclosure">
           <summary class="rv-row-btn">
@@ -510,9 +540,10 @@ function runPrimary(id: ReviewActionId): void {
             <li v-for="f in groups.resolved" :key="f.id">
               <span class="rv-sev-dot" :class="`sev-${f.severity}`" aria-hidden="true" />
               <span class="rv-plain-title">{{ f.title }}</span>
+              <span v-if="run.resolvedIds?.includes(f.id)" class="rv-muted">Marked resolved</span>
+              <span v-else class="rv-muted">No longer reported</span>
             </li>
           </ul>
-          <p class="rv-muted">Reported in round {{ run.round - 1 }}, no longer reported in round {{ run.round }}.</p>
         </details>
 
         <details v-if="groups.dismissed.length" class="rv-disclosure" data-testid="review-dismissed">
@@ -846,6 +877,21 @@ function runPrimary(id: ReviewActionId): void {
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
+}
+
+.rv-req-chip {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-family: var(--font-mono, monospace);
+}
+
+.rv-finding-actions {
+  display: flex;
+  gap: 10px;
 }
 
 .rv-finding-title {

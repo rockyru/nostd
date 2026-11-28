@@ -4,9 +4,11 @@ import { agentReviewDiffstat, formatIpcError, validationCommands } from '../../i
 import { formatArgv } from '../../utils/traceability';
 import type { Orchestration } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
+import { useReviewStore } from '../../stores/review';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { dependencyOrder } from '../../utils/repoDependencies';
 import {
+  INTEGRATION_REVIEW_FORMAT,
   aggregateWorkspaceReview,
   integrationReviewPrompt,
   type RepoStatInput,
@@ -16,6 +18,9 @@ const props = defineProps<{ orchestration: Orchestration }>();
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
+const reviews = useReviewStore();
+/** Per-repository review in flight (one at a time, like "Review changes"). */
+const reviewingRepo = ref<string | null>(null);
 
 const open = ref(false);
 const loading = ref(false);
@@ -88,11 +93,59 @@ function openSession(sessionId: string): void {
   agents.showDashboard = true;
 }
 
+/** The latest review of a repository's session (the existing review flow). */
+function repoReview(sessionId: string | null) {
+  return sessionId ? reviews.latestFor(sessionId) : null;
+}
+
+/**
+ * Per-repository "Review": the existing read-only review of that session's
+ * changes. For a task-linked workspace task the backend links it to the
+ * repository's task run (and the approved spec). Commit / publish stay in
+ * the repository's own session with its own approval.
+ */
+async function reviewRepo(repoId: string, sessionId: string, name: string): Promise<void> {
+  if (reviewingRepo.value) return;
+  reviewingRepo.value = repoId;
+  try {
+    const run = await reviews.startReview({
+      sourceSessionId: sessionId,
+      strategyKey: 'manual',
+      depth: 'standard',
+      scope: 'workingTree',
+      requirements: props.orchestration.task,
+      validationSummary: null,
+      sourceTitle: `${name}: ${props.orchestration.task.split('\n')[0].slice(0, 50)}`,
+    });
+    if (!run) integrationError.value = reviews.error ?? 'Could not start the review.';
+  } finally {
+    reviewingRepo.value = null;
+  }
+}
+
 /** One more read-only session in the focused repository; approvals stay "ask". */
 async function startIntegrationReview(): Promise<void> {
   if (startingIntegration.value || !workspace.focusedRepoId) return;
   startingIntegration.value = true;
   integrationError.value = null;
+  if (props.orchestration.taskId) {
+    // Task-linked (SC-12): structured findings, recorded against the task.
+    try {
+      const run = await reviews.startIntegrationReview({
+        taskId: props.orchestration.taskId,
+        provider: props.orchestration.provider,
+        profileId: props.orchestration.profileId,
+        repoId: workspace.focusedRepoId,
+        prompt: integrationReviewPrompt(props.orchestration.task, review.value) + INTEGRATION_REVIEW_FORMAT,
+        title: props.orchestration.task.split('\n')[0].slice(0, 50),
+      });
+      if (run) integrationSessionId.value = run.reviewSessionId;
+      else integrationError.value = reviews.error ?? 'Could not start the integration review.';
+    } finally {
+      startingIntegration.value = false;
+    }
+    return;
+  }
   try {
     const summary = await agents.startAcpSession(props.orchestration.provider, {
       repoId: workspace.focusedRepoId,
@@ -154,6 +207,17 @@ async function startIntegrationReview(): Promise<void> {
           <span v-else-if="r.state === 'noSession'" class="wr-stat">No live session</span>
           <span v-else class="wr-stat wr-err" :title="r.error ?? ''">Unavailable</span>
           <button
+            v-if="isLive(r.sessionId) && r.state === 'ready' && repoReview(r.sessionId)?.status !== 'running'"
+            type="button"
+            class="wr-link"
+            data-testid="workspace-review-repo-review"
+            :disabled="!!reviewingRepo || reviews.starting"
+            :title="`Read-only review of ${r.name}'s changes; approve and commit it from its session`"
+            @click="reviewRepo(r.repoId, r.sessionId!, r.name)"
+          >
+            {{ reviewingRepo === r.repoId ? 'Starting…' : repoReview(r.sessionId)?.report ? 'Review again' : 'Review' }}
+          </button>
+          <button
             v-if="isLive(r.sessionId)"
             type="button"
             class="wr-link"
@@ -182,7 +246,8 @@ async function startIntegrationReview(): Promise<void> {
       </div>
       <p class="wr-hint">
         Commit and publish each repository from its session ("Open"); every repository needs its
-        own approval.
+        own approval.<template v-if="orchestration.taskId">
+          The integration review's findings are recorded against the task.</template>
       </p>
       <button
         type="button"

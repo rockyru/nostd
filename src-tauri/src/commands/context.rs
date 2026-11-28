@@ -238,6 +238,37 @@ fn check_package_id(id: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Declared W7 edges of the request's workspace applied to its scope
+/// (SC-12): `(dependents, outside)` per repository, see
+/// [`crate::context::retrieve::declared_expansion`]. Empty for one repo.
+pub fn declared_edges(
+    storage: &StorageService,
+    workspace_id: &str,
+    repo_ids: &[String],
+) -> (
+    std::collections::BTreeMap<String, Vec<String>>,
+    std::collections::BTreeMap<String, Vec<String>>,
+) {
+    if repo_ids.len() < 2 {
+        return Default::default();
+    }
+    let edges: Vec<(String, String)> = storage
+        .get_workspace_group(workspace_id)
+        .map(|g| {
+            g.repos
+                .iter()
+                .flat_map(|r| {
+                    r.depends_on
+                        .iter()
+                        .map(|d| (r.workspace_id.clone(), d.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::context::retrieve::declared_expansion(repo_ids, &edges)
+}
+
 /// Request roots through `resolve_scope` (membership of *this* workspace,
 /// registered folder still in place), in request order.
 pub fn resolve_request_roots(
@@ -303,6 +334,8 @@ pub async fn context_retrieve(
     request: ContextRequest,
 ) -> Result<ContextManifest, AppError> {
     let resolved = resolve_request_roots(&state.storage, &request)?;
+    let (mut dependents, mut outside) =
+        declared_edges(&state.storage, &request.workspace_id, &request.repo_ids);
     let lsp = std::sync::Arc::clone(&state.lsp);
     let ctx = context.inner().clone();
     blocking(move || {
@@ -311,6 +344,8 @@ pub async fn context_retrieve(
             .map(|r| RetrievalRoot {
                 diff_root: None,
                 diagnostics: lsp_hints(&lsp, &r.canonical_root),
+                declared_dependents: dependents.remove(&r.repo_id).unwrap_or_default(),
+                declared_out_of_scope: outside.remove(&r.repo_id).unwrap_or_default(),
                 repo_id: r.repo_id,
                 canonical_root: r.canonical_root,
             })
@@ -412,14 +447,39 @@ pub async fn task_context_build(
     check_id("task", &task_id)?;
     blocking(move || {
         let state = app.state::<AppState>();
-        let ctx = app.state::<ContextService>();
         let task = state.storage.get_task(&workspace_id, &task_id)?;
-        let plan = stage_context::plan_task_context(
-            &state.storage,
+        build_task_package(
+            &app,
             &task,
             stage,
             budget_tokens,
             strategy.unwrap_or(ContextStrategy::Balanced),
+            op_id,
+        )
+    })
+    .await
+}
+
+/// The body of [`task_context_build`] for a loaded task (also used by the
+/// review builder for its review-stage manifest, SC-11). Blocking.
+pub fn build_task_package(
+    app: &AppHandle,
+    task: &crate::storage::TaskDetail,
+    stage: TaskStage,
+    budget_tokens: Option<usize>,
+    strategy: ContextStrategy,
+    op_id: Option<String>,
+) -> Result<ContextManifest, AppError> {
+    let workspace_id = task.summary.workspace_id.clone();
+    {
+        let state = app.state::<AppState>();
+        let ctx = app.state::<ContextService>();
+        let plan = stage_context::plan_task_context(
+            &state.storage,
+            task,
+            stage,
+            budget_tokens,
+            strategy,
             op_id,
         )?;
         let resolved = resolve_request_roots(&state.storage, &plan.request)?;
@@ -444,11 +504,15 @@ pub async fn task_context_build(
                 }
             }
         }
+        let (mut dependents, mut outside) =
+            declared_edges(&state.storage, &workspace_id, &plan.request.repo_ids);
         let roots: Vec<RetrievalRoot> = resolved
             .into_iter()
             .map(|r| RetrievalRoot {
                 diff_root: worktrees.remove(&r.repo_id),
                 diagnostics: lsp_hints(&state.lsp, &r.canonical_root),
+                declared_dependents: dependents.remove(&r.repo_id).unwrap_or_default(),
+                declared_out_of_scope: outside.remove(&r.repo_id).unwrap_or_default(),
                 repo_id: r.repo_id,
                 canonical_root: r.canonical_root,
             })
@@ -461,6 +525,5 @@ pub async fn task_context_build(
             plan.meta,
             plan.warnings,
         )
-    })
-    .await
+    }
 }

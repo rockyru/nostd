@@ -11,6 +11,7 @@ import {
   reviewApprovalRecord,
   reviewImportLegacy,
   reviewRunList,
+  reviewFindingSetStatus,
   reviewRunSave,
 } from '../ipc/client';
 import type {
@@ -21,6 +22,7 @@ import type {
   ReviewDiffScope,
   ReviewFinding,
   ReviewReport,
+  ReviewTaskLink,
 } from '../ipc/types';
 import {
   MAX_AUTO_FIX_ROUNDS,
@@ -33,7 +35,7 @@ import {
   resolveReviewer,
   type ReviewerChoice,
 } from '../utils/codeReview';
-import type { FindingDismissal } from '../utils/reviewLifecycle';
+import { sameOpenFindings, type FindingDismissal } from '../utils/reviewLifecycle';
 import { useAgentsStore } from './agents';
 
 export interface ReviewRun {
@@ -90,6 +92,15 @@ export interface ReviewRun {
   reportSchema?: 2;
   /** Set by the backend when content was dropped to fit the storage bound. */
   storageTruncated?: boolean;
+  /**
+   * Task-linked review (SC-11): the reviewer got the approved spec's
+   * requirements; the approval binds these spec / plan revisions.
+   */
+  taskLink?: ReviewTaskLink | null;
+  /** Findings marked resolved (stored as finding status, not in the document). */
+  resolvedIds?: string[];
+  /** Integration review of a workspace task (SC-12); findings recorded against the task. Advisory. */
+  integrationTaskId?: string | null;
 }
 
 export interface ReviewApproval {
@@ -206,7 +217,7 @@ export const useReviewStore = defineStore('review', () => {
         pendingSaves.delete(id);
         if (!latest) return;
         try {
-          await reviewRunSave(latest);
+          await reviewRunSave(latest, latest.taskLink?.taskRunId ?? null);
           saveErrors.delete(id);
         } catch (err) {
           saveErrors.set(id, err);
@@ -265,7 +276,9 @@ export const useReviewStore = defineStore('review', () => {
       for (const rec of [...records].reverse()) {
         const id = rec.run.reviewSessionId;
         if (inMemory.has(id)) continue;
-        const run = normalizeLoaded(rec.run);
+        const resolvedIds = (rec.findings ?? []).filter((x) => x.status === 'resolved').map((x) => x.findingId);
+        const normalized = normalizeLoaded(rec.run);
+        const run = resolvedIds.length ? { ...normalized, resolvedIds } : normalized;
         // Interrupted runs are saved back as finished; the rest are as stored.
         if (run.status === rec.run.status) savedRefs.set(id, run);
         loaded.push(run);
@@ -393,6 +406,81 @@ export const useReviewStore = defineStore('review', () => {
     }
   }
 
+  /**
+   * Integration review of a task-linked workspace task (SC-12): a read-only
+   * session whose structured findings are recorded against the task.
+   * Advisory: never approved or committed; each repository keeps its own
+   * review and approval.
+   */
+  async function startIntegrationReview(opts: {
+    taskId: string;
+    provider: AgentProviderId;
+    profileId: string | null;
+    repoId: string;
+    prompt: string;
+    title: string;
+  }): Promise<ReviewRun | null> {
+    if (starting.value) return null;
+    starting.value = true;
+    error.value = null;
+    try {
+      const summary = await agents.startAcpSession(opts.provider, {
+        repoId: opts.repoId,
+        isolate: false,
+        forceAsk: true,
+        profileId: opts.profileId,
+        focus: false,
+      });
+      if (!summary) {
+        error.value = agents.error ?? 'Could not start the integration review.';
+        return null;
+      }
+      agents.renameSession(summary.id, `Integration review: ${opts.title}`);
+      const billing: AgentBillingMode = summary.billingMode ?? 'unknown';
+      const run: ReviewRun = {
+        reviewSessionId: summary.id,
+        sourceSessionId: `task:${opts.taskId}`,
+        provider: opts.provider,
+        model: null,
+        billingMode: billing,
+        reviewerBillingMode: billing,
+        depth: 'standard',
+        scope: 'workingTree',
+        branch: null,
+        files: [],
+        truncated: false,
+        status: 'running',
+        startedAt: Date.now(),
+        finishedAt: null,
+        report: null,
+        dismissedIds: [],
+        policy: null,
+        requirements: null,
+        sourceTitle: `Integration: ${opts.title}`,
+        chainId: summary.id,
+        round: 1,
+        autoFixRounds: 0,
+        loopEnded: null,
+        treeId: null,
+        approval: null,
+        integrationTaskId: opts.taskId,
+      };
+      runs.value = [...runs.value, run];
+      void agents.sendPromptToSession(summary.id, opts.prompt);
+      return run;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return null;
+    } finally {
+      starting.value = false;
+    }
+  }
+
+  /** Integration reviews recorded against a task, oldest first. */
+  function integrationRunsFor(taskId: string): ReviewRun[] {
+    return runs.value.filter((r) => r.integrationTaskId === taskId);
+  }
+
   function isReviewSession(sessionId: string | null): boolean {
     return !!sessionId && runs.value.some((r) => r.reviewSessionId === sessionId);
   }
@@ -401,8 +489,9 @@ export const useReviewStore = defineStore('review', () => {
   function openFindings(run: ReviewRun | null): ReviewFinding[] {
     if (!run?.report) return [];
     const min = run.policy?.minSeverity ?? null;
+    const resolved = run.resolvedIds ?? [];
     return run.report.findings.filter(
-      (f) => !run.dismissedIds.includes(f.id) && atOrAboveSeverity(f.severity, min),
+      (f) => !run.dismissedIds.includes(f.id) && !resolved.includes(f.id) && atOrAboveSeverity(f.severity, min),
     );
   }
 
@@ -539,6 +628,7 @@ export const useReviewStore = defineStore('review', () => {
         treeId: request.treeId ?? null,
         approval: null,
         workdir: source.workdir ?? null,
+        taskLink: request.taskLink ?? null,
       };
       runs.value = [...runs.value, run];
       void agents.sendPrompt(request.prompt);
@@ -562,7 +652,7 @@ export const useReviewStore = defineStore('review', () => {
     patch(reviewSessionId, { status: 'done', finishedAt: Date.now() });
     let report: ReviewReport;
     try {
-      report = await agentParseReview(assistantText);
+      report = await agentParseReview(assistantText, run.taskLink?.requirementIds ?? null);
       if (report.parseError && failure?.trim()) {
         report = { ...report, parseError: `The reviewer stopped with an error: ${failure.trim()}` };
       }
@@ -601,6 +691,15 @@ export const useReviewStore = defineStore('review', () => {
     }
     if (!openFindings(run).length) {
       patch(reviewSessionId, { loopEnded: 'Clean review. Ready for your approval.' });
+      return;
+    }
+    // Task-linked reviews also stop when a fix round made no progress: the
+    // same open findings two rounds in a row (SC-11).
+    const prev = run.taskLink && run.round > 1 ? previousRound(run) : null;
+    if (prev && prev.chainId === run.chainId && sameOpenFindings(openFindings(prev), openFindings(run))) {
+      patch(reviewSessionId, {
+        loopEnded: 'Stopped: no progress. The same findings stayed open two rounds in a row.',
+      });
       return;
     }
     if (run.round > run.autoFixRounds) {
@@ -719,6 +818,7 @@ export const useReviewStore = defineStore('review', () => {
   function approvalBlocker(run: ReviewRun | null): string | null {
     if (!run) return 'No review yet.';
     if (run.pull) return 'Pull request reviews are advisory; merge on GitHub.';
+    if (run.integrationTaskId) return "Integration reviews are advisory; approve each repository's own review.";
     if (run.approval) return 'Already committed.';
     if (run.status !== 'done' || !run.report) return 'The review is still running.';
     if (run.report.parseError) return 'The review result could not be read. Run it again.';
@@ -851,6 +951,29 @@ export const useReviewStore = defineStore('review', () => {
     return true;
   }
 
+  /**
+   * Marks one finding resolved (SC-03 `review_finding_set_status`). Distinct
+   * from dismissing: resolved means fixed, dismissed means not a problem.
+   */
+  async function resolveFinding(reviewSessionId: string, findingId: string): Promise<boolean> {
+    const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
+    if (!run?.report?.findings.some((f) => f.id === findingId)) return false;
+    try {
+      await flushSaves(reviewSessionId);
+      await reviewFindingSetStatus(reviewSessionId, findingId, 'resolved');
+      const latest = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
+      if (latest) {
+        patch(reviewSessionId, {
+          resolvedIds: Array.from(new Set([...(latest.resolvedIds ?? []), findingId])),
+        });
+      }
+      return true;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return false;
+    }
+  }
+
   function clearError(): void {
     error.value = null;
   }
@@ -877,6 +1000,8 @@ export const useReviewStore = defineStore('review', () => {
     editorFindings,
     latestForPull,
     startPullReview,
+    startIntegrationReview,
+    integrationRunsFor,
     isLoopActive,
     startReview,
     completeReview,
@@ -893,6 +1018,7 @@ export const useReviewStore = defineStore('review', () => {
     defaultPullBody,
     publishApproved,
     dismiss,
+    resolveFinding,
     fixFindings,
     clearError,
   };

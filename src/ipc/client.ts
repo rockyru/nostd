@@ -367,6 +367,8 @@ export async function createOrchestration(
   provider: AgentProviderId,
   profileId: string | null,
   repoIds: string[],
+  /** Runs this SC-02 task (SC-12): gates apply, each session records a task run. */
+  taskId: string | null = null,
 ): Promise<Orchestration> {
   return invoke<Orchestration>('workspace_orchestration_create', {
     groupId,
@@ -374,6 +376,29 @@ export async function createOrchestration(
     provider,
     profileId,
     repoIds,
+    taskId,
+  });
+}
+
+/** Puts a failed repository back to pending so it starts again (SC-12). */
+export async function retryOrchestrationRepo(orchestrationId: string, repoId: string): Promise<Orchestration> {
+  return invoke<Orchestration>('workspace_orchestration_retry_repo', { orchestrationId, repoId });
+}
+
+/** Takes one of a task's repositories out of scope (reason) or back in (null), SC-12. */
+export async function taskRepoSetScope(
+  workspaceId: string,
+  taskId: string,
+  expectedRevision: number,
+  repoId: string,
+  outOfScopeReason: string | null,
+): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_repo_set_scope', {
+    workspaceId,
+    taskId,
+    expectedRevision,
+    repoId,
+    outOfScopeReason,
   });
 }
 
@@ -1261,8 +1286,15 @@ export async function agentReviewPublish(params: {
   return invoke('agent_review_publish', params);
 }
 
-export async function agentParseReview(agentOutput: string): Promise<ReviewReport> {
-  return invoke<ReviewReport>('agent_parse_review', { agentOutput });
+/**
+ * Parses a reviewer's reply. `requirementIds`: the ids a task-linked
+ * reviewer was given (SC-11); unknown ids are dropped in Rust.
+ */
+export async function agentParseReview(
+  agentOutput: string,
+  requirementIds: string[] | null = null,
+): Promise<ReviewReport> {
+  return invoke<ReviewReport>('agent_parse_review', { agentOutput, requirementIds });
 }
 
 export async function agentExtractProposedFixes(
@@ -1819,5 +1851,17 @@ export async function evidenceWaive(
     criterionKey: target.criterionKey ?? null,
     kind,
     reason,
+  });
+}
+
+/** Stale dependencies of one spec or one task (SC-11), from hashes now. */
+export async function driftGet(
+  workspaceId: string,
+  target: { specId: string } | { taskId: string },
+): Promise<import('./types').DriftItem[]> {
+  return invoke('drift_get', {
+    workspaceId,
+    specId: 'specId' in target ? target.specId : null,
+    taskId: 'taskId' in target ? target.taskId : null,
   });
 }

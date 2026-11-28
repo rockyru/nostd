@@ -34,6 +34,8 @@ export interface ReviewRunLike {
   outcome?: 'cancelled' | null;
   dismissedIds: string[];
   dismissals?: Record<string, FindingDismissal>;
+  /** Findings the user marked resolved (`review_finding_set_status`, SC-11). */
+  resolvedIds?: string[];
   policy: { minSeverity: ReviewSeverity | null } | null;
   round: number;
 }
@@ -109,7 +111,10 @@ export function lifecycleMeta(state: ReviewLifecycle, run: ReviewRunLike | null)
 export interface FindingGroups {
   /** Not dismissed and at or above the repo's minimum severity. */
   open: ReviewFinding[];
-  /** Reported in the previous round of this review chain, no longer reported now. */
+  /**
+   * Marked resolved by the user, or reported in the previous round of this
+   * review chain and no longer reported now.
+   */
   resolved: ReviewFinding[];
   /** Dismissed by the user, with the reason when one was given. */
   dismissed: { finding: ReviewFinding; reason: string | null }[];
@@ -117,8 +122,20 @@ export interface FindingGroups {
   belowThreshold: ReviewFinding[];
 }
 
-function findingKey(f: ReviewFinding): string {
+/** Identity of a finding across review rounds (ids are per report). */
+export function findingKey(f: ReviewFinding): string {
   return [f.category, f.title.trim().toLowerCase().replace(/\s+/g, ' '), f.file ?? ''].join('|');
+}
+
+/**
+ * No progress (SC-11 remediation bound): the same open findings, by
+ * identity, in two rounds in a row. Never true when either round is clean.
+ */
+export function sameOpenFindings(previous: readonly ReviewFinding[], current: readonly ReviewFinding[]): boolean {
+  if (!previous.length || !current.length) return false;
+  const a = new Set(previous.map(findingKey));
+  const b = new Set(current.map(findingKey));
+  return a.size === b.size && [...a].every((k) => b.has(k));
 }
 
 /**
@@ -134,8 +151,11 @@ export function groupFindings(
   const findings = run?.report?.findings ?? [];
   if (!run) return groups;
   const min = run.policy?.minSeverity ?? null;
+  const marked = new Set(run.resolvedIds ?? []);
   for (const f of findings) {
-    if (run.dismissedIds.includes(f.id)) {
+    if (marked.has(f.id) && !run.dismissedIds.includes(f.id)) {
+      groups.resolved.push(f);
+    } else if (run.dismissedIds.includes(f.id)) {
       groups.dismissed.push({ finding: f, reason: run.dismissals?.[f.id]?.reason ?? null });
     } else if (!atOrAboveSeverity(f.severity, min)) {
       groups.belowThreshold.push(f);
@@ -146,7 +166,7 @@ export function groupFindings(
   if (previousRound?.report && !previousRound.report.parseError && run.report && !run.report.parseError) {
     const now = new Set(findings.map(findingKey));
     const prevGroups = groupFindings(previousRound);
-    groups.resolved = prevGroups.open.filter((f) => !now.has(findingKey(f)));
+    groups.resolved.push(...prevGroups.open.filter((f) => !now.has(findingKey(f))));
   }
   return groups;
 }
@@ -181,6 +201,7 @@ export const CATEGORY_LABELS: Record<ReviewCategory, string> = {
   performance: 'Performance',
   maintainability: 'Maintainability',
   tests: 'Test coverage',
+  requirementsAlignment: 'Approved requirements',
 };
 
 /**

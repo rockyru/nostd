@@ -130,6 +130,8 @@ pub mod reason {
     pub const REQUIRED_INSTRUCTION: &str = "required_instruction";
     pub const REQUIRED_REQUIREMENT: &str = "required_requirement";
     pub const REQUIRED_ACCEPTANCE: &str = "required_acceptance_criterion";
+    /// From a repository another in-scope repository declares it depends on.
+    pub const DECLARED_DEPENDENCY: &str = "declared_dependency";
 }
 
 /// Keys of `excludedCounts` (always all present).
@@ -338,7 +340,7 @@ pub struct DiagnosticHint {
 }
 
 /// A repository root resolved by the caller, with optional diagnostics.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RetrievalRoot {
     pub repo_id: String,
     pub canonical_root: PathBuf,
@@ -348,6 +350,43 @@ pub struct RetrievalRoot {
     /// the root (a task run's linked worktree, resolved by the caller
     /// through `repo_for_dir`).
     pub diff_root: Option<PathBuf>,
+    /// In-scope repositories that declare a dependency on this one (W7
+    /// edges, one hop; SC-12). Its evidence gets `declared_dependency`.
+    pub declared_dependents: Vec<String>,
+    /// Declared dependencies of this repository outside the request's
+    /// scope: never included, only named in a warning.
+    pub declared_out_of_scope: Vec<String>,
+}
+
+/// Declared W7 dependency edges (`(repo, depends_on)`) applied to a request
+/// scope (SC-12, CE-04): for each repository in scope, one hop along its
+/// declared edges, kept only when the dependency is also in scope.
+/// Returns, per in-scope repository, the in-scope repositories that depend
+/// on it, and the declared dependencies of each that lie outside the scope.
+/// No inferred edges (ADR 0003).
+pub fn declared_expansion(
+    scope: &[String],
+    edges: &[(String, String)],
+) -> (BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<String>>) {
+    let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut outside: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (from, to) in edges {
+        if from == to || !scope.contains(from) {
+            continue;
+        }
+        if scope.contains(to) {
+            let v = dependents.entry(to.clone()).or_default();
+            if !v.contains(from) {
+                v.push(from.clone());
+            }
+        } else {
+            let v = outside.entry(from.clone()).or_default();
+            if !v.contains(to) {
+                v.push(to.clone());
+            }
+        }
+    }
+    (dependents, outside)
 }
 
 impl RetrievalRoot {
@@ -1549,6 +1588,31 @@ pub fn retrieve_with(
     evidence.extend(instructions);
     evidence.extend(spec_acs.into_iter().cloned());
     evidence.extend(selected.into_iter().map(|g| g.evidence));
+    // Declared cross-repository edges (SC-12): mark evidence of an in-scope
+    // dependency, and name the out-of-scope ones without including them.
+    for root in roots {
+        if !root.declared_dependents.is_empty() {
+            for e in evidence
+                .iter_mut()
+                .filter(|e| e.repo_id == root.repo_id && e.kind != EvidenceKind::Spec)
+            {
+                if !e
+                    .reason_codes
+                    .iter()
+                    .any(|r| r == reason::DECLARED_DEPENDENCY)
+                {
+                    e.reason_codes.push(reason::DECLARED_DEPENDENCY.into());
+                }
+            }
+        }
+        for dep in &root.declared_out_of_scope {
+            warnings.push(format!(
+                "declared_dependency_out_of_scope: {} depends on {dep}, which is outside this \
+                 request's scope and was not included",
+                root.repo_id
+            ));
+        }
+    }
     if evidence.is_empty() {
         warnings.push("empty_result: no evidence matched this request".into());
     }

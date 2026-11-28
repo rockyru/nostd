@@ -133,7 +133,8 @@ export interface TaskDetail extends TaskSummary {
   specId: string | null;
   planId: string | null;
   createdMs: number;
-  repos: { repoId: string; baseRef: string | null }[];
+  /** `outOfScopeReason`: taken out of scope after a partial failure (SC-12). */
+  repos: { repoId: string; baseRef: string | null; outOfScopeReason?: string | null }[];
   dependencies: TaskRef[];
   dependents: TaskRef[];
   /** Stable keys of prerequisites that are not completed. */
@@ -223,6 +224,8 @@ export interface OrchestrationRepo {
   layer: number;
   status: OrchestrationRepoStatus;
   sessionId: string | null;
+  /** The task run this repository's session records (task-linked only, SC-12). */
+  taskRunId?: string | null;
 }
 
 /** A cross-repository task: one isolated agent session per repository. */
@@ -235,6 +238,10 @@ export interface Orchestration {
   profileId: string | null;
   /** Layers up to this one were released with "continue anyway" (-1 = none). */
   releasedLayer: number;
+  /** The SC-02 task this orchestration runs (SC-12); null for a plain workspace task. */
+  taskId?: string | null;
+  /** The W8 status was recorded but the task-run sync failed (SC-12). */
+  syncError?: string | null;
   repos: OrchestrationRepo[];
   createdMs: number;
   updatedMs: number;
@@ -1146,7 +1153,9 @@ export type ReviewCategory =
   | 'security'
   | 'performance'
   | 'maintainability'
-  | 'tests';
+  | 'tests'
+  /** Task-linked reviews only (SC-11). */
+  | 'requirementsAlignment';
 
 export interface ReviewRequestInput {
   scope: ReviewDiffScope;
@@ -1166,6 +1175,21 @@ export interface ReviewRequest {
   truncated: boolean;
   /** Git tree id of the full change set; binds an approval to what was reviewed. */
   treeId: string | null;
+  /** Set when the session's task has an approved linked spec (SC-11). */
+  taskLink?: ReviewTaskLink | null;
+}
+
+/** What a task-linked review was built from (SC-11); stored with the run. */
+export interface ReviewTaskLink {
+  taskId: string;
+  taskRunId: string;
+  specId: string;
+  specRevisionHash: string;
+  planRevisionHash: string | null;
+  /** The only requirement ids a finding may carry. */
+  requirementIds: string[];
+  /** Review-stage context package (SC-09), when built. */
+  packageId: string | null;
 }
 
 /** +/- lines of one changed file (W9 combined review). */
@@ -1200,6 +1224,8 @@ export interface ReviewFinding {
   line: number | null;
   detail: string;
   suggestion: string | null;
+  /** Requirement ids of a task-linked review (SC-11); absent otherwise. */
+  requirementIds?: string[];
 }
 
 export interface ReviewCategorySummary {
@@ -1214,6 +1240,8 @@ export interface ReviewReport {
   findings: ReviewFinding[];
   categories: ReviewCategorySummary[];
   parseError: string | null;
+  /** Lenient-parse notes, e.g. dropped unknown requirement ids (SC-11). */
+  diagnostics?: string[];
 }
 
 /** `review:` section of a repository's nostd.yaml (untrusted; can only tighten review). */
@@ -1315,6 +1343,11 @@ export interface ReviewApprovalRow {
   decidedMs: number;
   consumedMs: number | null;
   targetRef: string | null;
+  /** SC-11 extended fingerprint of a task-linked approval. */
+  specRevisionHash?: string | null;
+  planRevisionHash?: string | null;
+  targetBranch?: string | null;
+  taskBound?: boolean;
 }
 
 export interface ReviewLegacyImportCounts {
@@ -1825,4 +1858,19 @@ export interface ValidationRunResult {
   /** Last 64 KiB, redacted. */
   output: string;
   evidence: EvidenceRow[];
+}
+
+// SC-11: drift propagation (computed from hashes in Rust).
+
+export type DriftEntity = 'spec' | 'plan' | 'task' | 'evidence' | 'review' | 'run';
+export type DriftRemediation = 're_approve' | 're_run_validation' | 're_review';
+
+export interface DriftItem {
+  entity: DriftEntity;
+  id: string;
+  label: string;
+  /** requirements_changed, spec_missing, plan_changed, plan_missing, source_changed, source_unknown, base_changed, base_unknown */
+  reason: string;
+  detail: string;
+  remediation: DriftRemediation;
 }

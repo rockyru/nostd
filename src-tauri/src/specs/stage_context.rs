@@ -212,7 +212,20 @@ pub fn plan_task_context(
     Ok(TaskContextPlan {
         request: ContextRequest {
             workspace_id: ws.clone(),
-            repo_ids: task.summary.repo_ids.clone(),
+            // Repositories marked out of scope (SC-12) are not searched, and
+            // so take no part in declared-edge expansion either.
+            repo_ids: task
+                .summary
+                .repo_ids
+                .iter()
+                .filter(|id| {
+                    !task
+                        .repos
+                        .iter()
+                        .any(|r| &r.repo_id == *id && r.out_of_scope_reason.is_some())
+                })
+                .cloned()
+                .collect(),
             task_id: Some(task.summary.id.clone()),
             purpose: stage.purpose(),
             query,

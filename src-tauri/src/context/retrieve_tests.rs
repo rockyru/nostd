@@ -85,6 +85,7 @@ fn root(repo: &str, path: &Path) -> RetrievalRoot {
         repo_id: repo.into(),
         canonical_root: path.to_path_buf(),
         diagnostics: None,
+        ..Default::default()
     }
 }
 
@@ -712,4 +713,142 @@ fn packages_are_only_readable_from_their_workspace() {
         .package_preview("other", &m.package_id, &HashMap::new())
         .is_err());
     svc.shutdown();
+}
+
+#[test]
+fn declared_expansion_is_one_hop_and_scoped() {
+    use super::retrieve::declared_expansion;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let e = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // web -> api -> shared; web -> lib (out of scope); self edge ignored.
+    let edges = vec![
+        e("web", "api"),
+        e("api", "shared"),
+        e("web", "lib"),
+        e("api", "api"),
+    ];
+    let (dependents, outside) = declared_expansion(&s(&["web", "api"]), &edges);
+    assert_eq!(dependents.get("api"), Some(&s(&["web"])));
+    assert!(
+        !dependents.contains_key("shared"),
+        "never expands out of scope"
+    );
+    assert!(!dependents.contains_key("web"));
+    assert_eq!(outside.get("api"), Some(&s(&["shared"])));
+    assert_eq!(outside.get("web"), Some(&s(&["lib"])));
+    // One hop only: shared in scope but web does not depend on it directly.
+    let (dependents, _) = declared_expansion(&s(&["web", "shared"]), &edges);
+    assert!(dependents.is_empty());
+}
+
+#[test]
+fn cross_repo_retrieval_marks_declared_dependencies_in_scope_only() {
+    use crate::storage::{StorageService, WorkspaceGroupRepoUpdate};
+    let (_a, web) = canon_tmp();
+    let (_b, api) = canon_tmp();
+    let (_c, shared) = canon_tmp();
+    write(
+        &web,
+        "src/client.rs",
+        "pub fn call_orders_endpoint() { fetch_orders(); }\n",
+    );
+    write(
+        &api,
+        "src/orders.rs",
+        "pub fn fetch_orders() -> Vec<Order> { load_orders() }\n",
+    );
+    write(
+        &shared,
+        "src/orders_model.rs",
+        "pub struct Order; pub fn fetch_orders_model() {}\n",
+    );
+
+    let storage = StorageService::open_in_memory().unwrap();
+    let g = storage.create_workspace_group("W").unwrap();
+    let mut ids = Vec::new();
+    for (p, name) in [(&web, "web"), (&api, "api"), (&shared, "shared")] {
+        let g2 = storage
+            .add_repo_to_workspace_group(&g.id, &p.to_string_lossy(), name)
+            .unwrap();
+        ids.push(
+            g2.repos
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .workspace_id
+                .clone(),
+        );
+    }
+    let (web_id, api_id, shared_id) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+    for (repo, dep) in [(&web_id, &api_id), (&api_id, &shared_id)] {
+        storage
+            .update_workspace_group_repo(
+                &g.id,
+                repo,
+                &WorkspaceGroupRepoUpdate {
+                    depends_on: vec![dep.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    let db = ContextDb::open_in_memory().unwrap();
+    indexed(&db, &g.id, &web_id, &web);
+    indexed(&db, &g.id, &api_id, &api);
+    indexed(&db, &g.id, &shared_id, &shared);
+
+    let request = req(
+        &g.id,
+        &[&web_id, &api_id],
+        "fetch_orders",
+        ContextStrategy::Balanced,
+    );
+    let resolved = crate::commands::context::resolve_request_roots(&storage, &request).unwrap();
+    let (mut dependents, mut outside) =
+        crate::commands::context::declared_edges(&storage, &g.id, &request.repo_ids);
+    let roots: Vec<RetrievalRoot> = resolved
+        .into_iter()
+        .map(|r| RetrievalRoot {
+            declared_dependents: dependents.remove(&r.repo_id).unwrap_or_default(),
+            declared_out_of_scope: outside.remove(&r.repo_id).unwrap_or_default(),
+            repo_id: r.repo_id,
+            canonical_root: r.canonical_root,
+            ..Default::default()
+        })
+        .collect();
+    let a = run(&db, &roots, &request);
+    let api_items: Vec<_> = a.evidence.iter().filter(|e| e.repo_id == api_id).collect();
+    assert!(!api_items.is_empty(), "{:?}", paths(&a));
+    assert!(api_items.iter().all(|e| e
+        .reason_codes
+        .iter()
+        .any(|r| r == reason::DECLARED_DEPENDENCY)));
+    assert!(a.evidence.iter().filter(|e| e.repo_id == web_id).all(|e| !e
+        .reason_codes
+        .iter()
+        .any(|r| r == reason::DECLARED_DEPENDENCY)));
+    // The declared dependency outside the scope is never included.
+    assert!(a.evidence.iter().all(|e| e.repo_id != shared_id));
+    assert!(a.repo_ids.iter().all(|r| r != &shared_id));
+    assert!(a
+        .warnings
+        .iter()
+        .any(|w| w.starts_with("declared_dependency_out_of_scope") && w.contains(&shared_id)));
+
+    // A repository of another workspace cannot be added to the scope.
+    let (_d, foreign) = canon_tmp();
+    let o = storage.create_workspace_group("Other").unwrap();
+    let o = storage
+        .add_repo_to_workspace_group(&o.id, &foreign.to_string_lossy(), "foreign")
+        .unwrap();
+    let foreign_id = o.repos[0].workspace_id.clone();
+    let bad = req(
+        &g.id,
+        &[&web_id, &foreign_id],
+        "x",
+        ContextStrategy::Balanced,
+    );
+    assert!(crate::commands::context::resolve_request_roots(&storage, &bad).is_err());
+    let (d, out) = crate::commands::context::declared_edges(&storage, &g.id, &bad.repo_ids);
+    assert!(d.is_empty() && out.values().flatten().all(|x| x != &foreign_id));
 }

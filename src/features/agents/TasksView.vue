@@ -3,8 +3,9 @@ import { computed, onMounted, ref, watch } from 'vue';
 import type { TaskRun, TaskState } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useTasksStore } from '../../stores/tasks';
-import { formatIpcError, getPlan, getTaskGates, getTaskStages, listSpecs } from '../../ipc/client';
-import type { SpecSummary, StageRun, TaskGates, WorkflowMode } from '../../ipc/types';
+import { driftGet, formatIpcError, getPlan, getTaskGates, getTaskStages, listSpecs } from '../../ipc/client';
+import type { DriftItem, DriftRemediation, SpecSummary, StageRun, TaskGates, WorkflowMode } from '../../ipc/types';
+import DriftBanner from './DriftBanner.vue';
 import {
   STAGE_LABEL,
   STAGE_STATE_LABEL,
@@ -30,10 +31,12 @@ import {
 } from '../../utils/tasks';
 import { providerShortLabel } from './providerInstall';
 import TaskContextSection from './TaskContextSection.vue';
+import TaskOrchestrationSection from './TaskOrchestrationSection.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 const store = useTasksStore();
+const emit = defineEmits<{ openSpec: [specId: string, tab: 'overview' | 'evidence'] }>();
 
 const repos = computed(() => workspace.activeGroup?.repos ?? []);
 const detail = computed(() => store.detail);
@@ -212,9 +215,48 @@ const currentMode = computed<WorkflowMode>(() =>
   isWorkflowMode(detail.value?.workflowMode) ? detail.value.workflowMode : 'direct',
 );
 
+// SC-11 drift of the task: its spec / plan approvals, evidence, reviews
+// and run bases, compared by hash in Rust.
+const drift = ref<DriftItem[]>([]);
+async function refreshDrift(): Promise<void> {
+  const d = detail.value;
+  if (!d) return;
+  try {
+    const items = await driftGet(d.workspaceId, { taskId: d.id });
+    if (detail.value?.id === d.id) drift.value = items;
+  } catch {
+    drift.value = [];
+  }
+}
+/** The live session of the run a review / base item names (Re-review opens it). */
+const reReviewSession = computed(() => {
+  const d = detail.value;
+  if (!d) return null;
+  for (const r of d.runs) {
+    if (r.sessionId && isLive(r.sessionId)) return r.sessionId;
+  }
+  return null;
+});
+const driftAvailable = computed<DriftRemediation[]>(() => {
+  const out: DriftRemediation[] = [];
+  if (detail.value?.specId) out.push('re_approve', 're_run_validation');
+  if (reReviewSession.value) out.push('re_review');
+  return out;
+});
+function onDriftAction(a: DriftRemediation): void {
+  const d = detail.value;
+  if (!d) return;
+  if (a === 're_review') {
+    if (reReviewSession.value) agents.openSession(reReviewSession.value);
+    return;
+  }
+  if (d.specId) emit('openSpec', d.specId, a === 're_run_validation' ? 'evidence' : 'overview');
+}
+
 async function refreshWorkflow(): Promise<void> {
   const d = detail.value;
   if (!d) return;
+  void refreshDrift();
   const ws = d.workspaceId;
   try {
     const [g, s] = await Promise.all([getTaskGates(ws, d.id), getTaskStages(ws, d.id)]);
@@ -234,6 +276,7 @@ watch(
     modeChoice.value = currentMode.value;
     gates.value = null;
     stages.value = [];
+    drift.value = [];
     void refreshWorkflow();
   },
   { immediate: true },
@@ -283,6 +326,7 @@ function when(ms: number): string {
         <p v-if="detail.stateReason" class="tasks-hint">{{ detail.stateReason }}</p>
         <p v-if="detail.description" class="td-desc">{{ detail.description }}</p>
         <div class="td-meta">Repositories: {{ names(detail.repoIds) }}</div>
+        <DriftBanner :items="drift" :available="driftAvailable" @action="onDriftAction" />
 
         <div class="td-actions" role="group" aria-label="Task state">
           <button
@@ -323,6 +367,8 @@ function when(ms: number): string {
         </section>
 
         <TaskContextSection :task="detail" />
+
+        <TaskOrchestrationSection :task="detail" />
 
         <section class="td-section" data-testid="task-workflow">
           <div class="td-section-head"><span>Workflow mode</span></div>

@@ -3,6 +3,7 @@ pub mod portable;
 pub mod project_config;
 pub mod scope;
 pub mod search;
+pub mod task_orchestration;
 pub mod validation_config;
 pub mod watcher;
 

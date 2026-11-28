@@ -281,6 +281,9 @@ pub struct TaskSummary {
 pub struct TaskRepo {
     pub repo_id: String,
     pub base_ref: Option<String>,
+    /// Set when the user took the repository out of the task's scope after
+    /// a partial failure (SC-12); no run starts there.
+    pub out_of_scope_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -637,13 +640,17 @@ fn task_refs(
 
 fn task_repo_ids(conn: &rusqlite::Connection, task_id: &str) -> Result<Vec<TaskRepo>, AppError> {
     let mut stmt = conn
-        .prepare("SELECT repo_id, base_ref FROM task_repos WHERE task_id = ?1 ORDER BY position")
+        .prepare(
+            "SELECT repo_id, base_ref, out_of_scope_reason FROM task_repos
+             WHERE task_id = ?1 ORDER BY position",
+        )
         .map_err(map_sqlite_err)?;
     let rows = stmt
         .query_map(params![task_id], |row| {
             Ok(TaskRepo {
                 repo_id: row.get(0)?,
                 base_ref: row.get(1)?,
+                out_of_scope_reason: row.get(2)?,
             })
         })
         .map_err(map_sqlite_err)?
@@ -1103,6 +1110,26 @@ impl StorageService {
         input: &TaskRunStartInput,
         checkpoint_base: Option<&str>,
     ) -> Result<TaskDetail, AppError> {
+        self.start_task_run_inner(input, checkpoint_base, true)
+    }
+
+    /// [`Self::start_task_run`] for nostd's own callers (W8 orchestration,
+    /// SC-12): the revision is read in the same transaction as the start,
+    /// so concurrent starts of one task never conflict.
+    pub fn start_task_run_latest(
+        &self,
+        input: &TaskRunStartInput,
+        checkpoint_base: Option<&str>,
+    ) -> Result<TaskDetail, AppError> {
+        self.start_task_run_inner(input, checkpoint_base, false)
+    }
+
+    fn start_task_run_inner(
+        &self,
+        input: &TaskRunStartInput,
+        checkpoint_base: Option<&str>,
+        check: bool,
+    ) -> Result<TaskDetail, AppError> {
         let session_id = validate_session_id(input.session_id.as_deref())?;
         let profile_id = validate_opt_id("profile", input.profile_id.as_deref())?;
         let checkpoint_base = validate_checkpoint(checkpoint_base)?;
@@ -1111,20 +1138,29 @@ impl StorageService {
             let mut conn = self.lock_conn()?;
             let tx = conn.transaction().map_err(map_sqlite_err)?;
             let head = task_head(&tx, &input.workspace_id, &input.task_id)?;
-            check_revision(head.revision, input.expected_revision)?;
-            let in_scope: bool = tx
+            if check {
+                check_revision(head.revision, input.expected_revision)?;
+            }
+            let scope_row: Option<Option<String>> = tx
                 .query_row(
-                    "SELECT 1 FROM task_repos WHERE task_id = ?1 AND repo_id = ?2",
+                    "SELECT out_of_scope_reason FROM task_repos WHERE task_id = ?1 AND repo_id = ?2",
                     params![input.task_id, input.repo_id],
-                    |_| Ok(()),
+                    |r| r.get(0),
                 )
                 .optional()
-                .map_err(map_sqlite_err)?
-                .is_some();
-            if !in_scope {
-                return Err(AppError::InvalidInput(
-                    "The repository is not in the task's scope".into(),
-                ));
+                .map_err(map_sqlite_err)?;
+            match scope_row {
+                None => {
+                    return Err(AppError::InvalidInput(
+                        "The repository is not in the task's scope".into(),
+                    ))
+                }
+                Some(Some(_)) => {
+                    return Err(AppError::InvalidInput(
+                        "The repository was marked out of scope for this task".into(),
+                    ))
+                }
+                Some(None) => {}
             }
             let busy: bool = tx
                 .query_row(
@@ -1173,7 +1209,7 @@ impl StorageService {
             )
             .map_err(map_sqlite_err)?;
             super::plans::on_run_started(&tx, &input.task_id, &run_id)?;
-            bump(&tx, &input.task_id, input.expected_revision)?;
+            bump(&tx, &input.task_id, head.revision)?;
             tx.commit().map_err(map_sqlite_err)?;
         }
         self.get_task(&input.workspace_id, &input.task_id)
@@ -1183,6 +1219,23 @@ impl StorageService {
     /// whose last active run ends leaves `running` (see [`after_last_run`]);
     /// a finished run never completes a task.
     pub fn finish_task_run(&self, input: &TaskRunFinishInput) -> Result<TaskDetail, AppError> {
+        self.finish_task_run_inner(input, true)
+    }
+
+    /// [`Self::finish_task_run`] reading the revision in its own
+    /// transaction (W8 orchestration, SC-12).
+    pub fn finish_task_run_latest(
+        &self,
+        input: &TaskRunFinishInput,
+    ) -> Result<TaskDetail, AppError> {
+        self.finish_task_run_inner(input, false)
+    }
+
+    fn finish_task_run_inner(
+        &self,
+        input: &TaskRunFinishInput,
+        check: bool,
+    ) -> Result<TaskDetail, AppError> {
         if !input.state.is_finish_state() {
             return Err(AppError::InvalidInput(
                 "A run can only be finished as completed, failed or canceled".into(),
@@ -1194,7 +1247,9 @@ impl StorageService {
             let mut conn = self.lock_conn()?;
             let tx = conn.transaction().map_err(map_sqlite_err)?;
             let head = task_head(&tx, &input.workspace_id, &input.task_id)?;
-            check_revision(head.revision, input.expected_revision)?;
+            if check {
+                check_revision(head.revision, input.expected_revision)?;
+            }
             let state: String = tx
                 .query_row(
                     "SELECT state FROM task_runs WHERE id = ?1 AND task_id = ?2",
@@ -1237,10 +1292,70 @@ impl StorageService {
                 let (to, reason) = after_last_run(input.state);
                 apply_transition(&tx, &input.task_id, head.state, to, reason, false)?;
             }
-            bump(&tx, &input.task_id, input.expected_revision)?;
+            bump(&tx, &input.task_id, head.revision)?;
             tx.commit().map_err(map_sqlite_err)?;
         }
         self.get_task(&input.workspace_id, &input.task_id)
+    }
+
+    /// Marks one of the task's repositories out of scope (with a reason) or
+    /// back in scope (`reason = None`), after a partial failure (SC-12).
+    /// Refused while the repository has an active run.
+    pub fn set_task_repo_scope(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        expected_revision: i64,
+        repo_id: &str,
+        out_of_scope_reason: Option<&str>,
+    ) -> Result<TaskDetail, AppError> {
+        let reason = match out_of_scope_reason {
+            Some(r) => Some(
+                bounded_text("Reason", Some(r), MAX_ERROR_CHARS)?.ok_or_else(|| {
+                    AppError::InvalidInput("Say why the repository is out of scope".into())
+                })?,
+            ),
+            None => None,
+        };
+        {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction().map_err(map_sqlite_err)?;
+            let head = task_head(&tx, workspace_id, task_id)?;
+            check_revision(head.revision, expected_revision)?;
+            if reason.is_some() {
+                let busy: bool = tx
+                    .query_row(
+                        &format!(
+                            "SELECT 1 FROM task_runs WHERE task_id = ?1 AND repo_id = ?2
+                             AND state IN {ACTIVE_RUN_STATES_SQL}"
+                        ),
+                        params![task_id, repo_id],
+                        |_| Ok(()),
+                    )
+                    .optional()
+                    .map_err(map_sqlite_err)?
+                    .is_some();
+                if busy {
+                    return Err(AppError::InvalidInput(
+                        "Finish the repository's active run first".into(),
+                    ));
+                }
+            }
+            let n = tx
+                .execute(
+                    "UPDATE task_repos SET out_of_scope_reason = ?3 WHERE task_id = ?1 AND repo_id = ?2",
+                    params![task_id, repo_id, reason],
+                )
+                .map_err(map_sqlite_err)?;
+            if n == 0 {
+                return Err(AppError::InvalidInput(
+                    "The repository is not in the task's scope".into(),
+                ));
+            }
+            bump(&tx, task_id, expected_revision)?;
+            tx.commit().map_err(map_sqlite_err)?;
+        }
+        self.get_task(workspace_id, task_id)
     }
 
     /// Startup reconciliation: no run can still be active in a new process,
@@ -1299,6 +1414,14 @@ impl StorageService {
         )
         .map_err(map_sqlite_err)?;
         super::plans::fail_running_stages(&tx)?;
+        // W8 rows keep their own `failed` state for interrupted runs (SC-12).
+        tx.execute(
+            "UPDATE workspace_orchestration_repos SET status = 'failed'
+             WHERE status = 'running' AND task_run_id IN
+                (SELECT id FROM task_runs WHERE state = 'interrupted')",
+            [],
+        )
+        .map_err(map_sqlite_err)?;
         tx.commit().map_err(map_sqlite_err)?;
         Ok(changed)
     }

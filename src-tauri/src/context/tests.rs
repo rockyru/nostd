@@ -674,6 +674,7 @@ fn evaluation_fixture_recall_and_mrr() {
         repo_id: "repo".into(),
         canonical_root: root.clone(),
         diagnostics: None,
+        ..Default::default()
     }];
     let mut hits_at_5 = 0usize;
     let mut rr_sum = 0f64;

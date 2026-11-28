@@ -86,4 +86,89 @@ test.describe('persistent tasks (SC-02)', () => {
     await expect(ctx.getByTestId('task-context-no-session')).toBeVisible();
     tracker.assertClean();
   });
+
+  test('runs a two-repository task as a workspace task with per-repo runs and recovery (SC-12)', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    // demo-repo + pulse-api, no declared dependency: one layer.
+    await page.evaluate(() => {
+      (window as unknown as { __nextPickedFolder: string }).__nextPickedFolder = '/tmp/pulse-api';
+    });
+    await page.getByTestId('workspace-switcher').click();
+    await page.getByTestId('workspace-panel').getByTestId('add-repository').click();
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    await page.getByTestId('agents-tab-tasks').click();
+    const view = page.getByTestId('tasks-view');
+    await view.getByTestId('task-new').click();
+    const form = view.getByTestId('task-new-form');
+    await form.getByLabel('demo-repo').check();
+    await form.getByLabel('pulse-api').check();
+    await form.getByLabel('Task title').fill('slow: sync order totals');
+    await form.getByTestId('task-create').click();
+    await view.getByTestId('task-row').click();
+    const detail = view.getByTestId('task-detail');
+    await detail.getByTestId('task-transition-ready').click();
+
+    const section = detail.getByTestId('task-orchestration');
+    await section.getByTestId('task-orchestration-start').click();
+    const repos = section.getByTestId('task-orchestration-repo');
+    await expect(repos).toHaveCount(2);
+    await expect(repos.nth(0)).toHaveAttribute('data-status', 'running');
+    await expect(repos.nth(1)).toHaveAttribute('data-status', 'running');
+    // Each per-repo session recorded a task run with its checkpoint base.
+    await expect(detail.getByTestId('task-runs').locator('.td-run')).toHaveCount(2);
+    await expect(repos.nth(0).getByTestId('task-orchestration-refs')).toContainText('from a1b2c3d');
+    const created = await page.evaluate(() =>
+      (
+        window as unknown as { __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }> } }
+      ).__NOSTD_E2E__.invokedCommands.find((c) => c.cmd === 'workspace_orchestration_create')?.args,
+    );
+    expect(created?.taskId).toBe('task-1');
+    expect(String(created?.task)).toContain('TASK-0001: slow: sync order totals');
+
+    // One repository finishes, the other fails: partial failure with recovery.
+    const sessionsOf = await page.evaluate(() =>
+      (
+        window as unknown as { __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }> } }
+      ).__NOSTD_E2E__.invokedCommands
+        .filter((c) => c.cmd === 'workspace_orchestration_update_repo' && c.args.status === 'running')
+        .map((c) => ({ repoId: String(c.args.repoId), sessionId: String(c.args.sessionId) })),
+    );
+    expect(sessionsOf).toHaveLength(2);
+    await page.evaluate((list) => {
+      const w = window as unknown as {
+        __nostdFinishPrompt: (sid: string) => boolean;
+        __nostdCancelPrompt: (sid: string) => boolean;
+      };
+      const api = list.find((s) => s.repoId.includes('pulse-api'))!;
+      const other = list.find((s) => !s.repoId.includes('pulse-api'))!;
+      w.__nostdFinishPrompt(other.sessionId);
+      w.__nostdCancelPrompt(api.sessionId);
+    }, sessionsOf);
+    await expect(section.getByTestId('task-orchestration-summary')).toHaveText('1 of 2 repositories failed: pulse-api');
+    const failed = repos.filter({ hasText: 'pulse-api' });
+    await expect(failed).toHaveAttribute('data-status', 'failed');
+    await expect(failed.getByTestId('task-orchestration-retry')).toBeVisible();
+    await expect(repos.filter({ hasText: 'demo-repo' }).getByTestId('task-orchestration-retry')).toHaveCount(0);
+    await expect(detail.getByTestId('task-runs')).toContainText('Failed');
+
+    // Mark the failed repository out of scope with a reason.
+    await failed.getByTestId('task-orchestration-scope').click();
+    await failed.getByLabel('Reason').fill('API change ships separately');
+    await failed.getByTestId('task-orchestration-scope-confirm').click();
+    await expect(failed.getByTestId('task-orchestration-out-of-scope')).toHaveText(
+      'Out of scope: API change ships separately',
+    );
+    await expect(failed.getByTestId('task-orchestration-retry')).toHaveCount(0);
+
+    // The W8 panel still lists it like any workspace task.
+    await page.getByTestId('agents-tab-sessions').click();
+    await expect(page.getByTestId('workspace-tasks').getByTestId('workspace-task')).toHaveCount(1);
+
+    tracker.assertClean();
+  });
 });

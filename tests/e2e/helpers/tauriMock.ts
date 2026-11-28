@@ -198,6 +198,16 @@ export async function installTauriMock(
         resolver({ sessionId: sid, state: 'ready', result: { stopReason: 'end_turn' } });
         return true;
       };
+      // Test hook: end a "slow" prompt's turn as cancelled (the turn failed).
+      (window as unknown as { __nostdCancelPrompt: (sid: string) => boolean }).__nostdCancelPrompt = (sid) => {
+        const sess = sessions.get(sid);
+        const resolver = sess?.pendingPromptResolve;
+        if (!sess || !resolver) return false;
+        sess.pendingPromptResolve = null;
+        sess.summary.state = 'ready';
+        resolver({ sessionId: sid, state: 'ready', result: { stopReason: 'cancelled' } });
+        return true;
+      };
       // Workspace tasks (W8), persisted in memory for the page.
       let orchSeq = 0;
       let releaseSeq = 0;
@@ -219,7 +229,8 @@ export async function installTauriMock(
         provider: string;
         profileId: string | null;
         releasedLayer: number;
-        repos: Array<{ repoId: string; layer: number; status: string; sessionId: string | null }>;
+        taskId?: string | null;
+        repos: Array<{ repoId: string; layer: number; status: string; sessionId: string | null; taskRunId?: string | null }>;
         createdMs: number;
         updatedMs: number;
       }> = [];
@@ -258,6 +269,7 @@ export async function installTauriMock(
         planId?: string | null;
         workflowMode?: string;
         stages?: Array<Record<string, unknown>>;
+        outOfScope?: Record<string, string>;
       };
       const mockTasks: MockTask[] = [];
 
@@ -301,7 +313,7 @@ export async function installTauriMock(
           specId: t.specId ?? null,
           planId: t.planId ?? null,
           createdMs: t.createdMs,
-          repos: t.repoIds.map((repoId) => ({ repoId, baseRef: null })),
+          repos: t.repoIds.map((repoId) => ({ repoId, baseRef: null, outOfScopeReason: t.outOfScope?.[repoId] ?? null })),
           dependencies: deps.map(taskRef),
           dependents: mockTasks.filter((x) => x.deps.includes(t.id)).map(taskRef),
           blockedBy: deps.filter((d) => d.state !== 'completed').map((d) => d.stableKey),
@@ -610,6 +622,7 @@ export async function installTauriMock(
               provider: String(args.provider),
               profileId: (args.profileId as string | null) ?? null,
               releasedLayer: -1,
+              taskId: (args.taskId as string | null) ?? null,
               repos,
               createdMs: orchSeq,
               updatedMs: orchSeq,
@@ -1199,9 +1212,56 @@ export async function installTauriMock(
           case 'workspace_orchestration_update_repo': {
             const o = orchestrations.find((x) => x.id === args.orchestrationId)!;
             const r = o.repos.find((x) => x.repoId === args.repoId)!;
+            // SC-12: a task-linked row records / finishes a task run.
+            const t = o.taskId ? mockTasks.find((x) => x.id === o.taskId) : undefined;
+            if (t && args.status === 'running' && !r.taskRunId) {
+              const run = {
+                id: `run-${t.runs.length + 1}`,
+                taskId: t.id,
+                sessionId: (args.sessionId as string | null) ?? null,
+                provider: o.provider,
+                profileId: null,
+                repoId: r.repoId,
+                state: 'running',
+                checkpointBase: 'a1b2c3d4e5f6a7b8',
+                checkpointHead: null,
+                startedMs: Date.now(),
+                endedMs: null,
+                error: null,
+              };
+              t.runs.push(run);
+              r.taskRunId = run.id;
+              t.state = 'running';
+              touchTask(t);
+            } else if (t && (args.status === 'done' || args.status === 'failed') && r.taskRunId) {
+              const run = t.runs.find((x) => x.id === r.taskRunId);
+              if (run && run.state === 'running') {
+                run.state = args.status === 'done' ? 'completed' : 'failed';
+                run.endedMs = Date.now();
+                if (args.status === 'failed') run.error = 'Failed in the workspace task';
+                touchTask(t);
+              }
+            }
             r.status = String(args.status);
             if (args.sessionId) r.sessionId = String(args.sessionId);
             return structuredClone(o);
+          }
+          case 'workspace_orchestration_retry_repo': {
+            const o = orchestrations.find((x) => x.id === args.orchestrationId)!;
+            const r = o.repos.find((x) => x.repoId === args.repoId)!;
+            if (r.status !== 'failed') throw { code: 'INVALID_INPUT', message: 'Invalid input: Only a failed repository can be retried' };
+            r.status = 'pending';
+            r.sessionId = null;
+            r.taskRunId = null;
+            return structuredClone(o);
+          }
+          case 'task_repo_set_scope': {
+            const t = findTask(args);
+            t.outOfScope = { ...(t.outOfScope ?? {}) };
+            if (args.outOfScopeReason) t.outOfScope[String(args.repoId)] = String(args.outOfScopeReason);
+            else delete t.outOfScope[String(args.repoId)];
+            touchTask(t);
+            return taskDetail(t);
           }
           case 'workspace_orchestration_release_layer': {
             const o = orchestrations.find((x) => x.id === args.orchestrationId)!;
@@ -2110,6 +2170,8 @@ export async function installTauriMock(
             return { manifest: null, items: [] };
           case 'context_package_list':
             return [];
+          case 'drift_get':
+            return (window as unknown as { __mockDrift?: unknown[] }).__mockDrift ?? [];
           default:
             if (cmd.startsWith('plugin:')) return null;
             throw new Error(`Unhandled mocked Tauri IPC command: ${cmd}`);

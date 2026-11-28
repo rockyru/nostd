@@ -136,7 +136,44 @@ pub struct ReviewRequest {
     /// Fingerprint of the full change set (git tree id); an approval to
     /// commit is only honoured while the tree still matches.
     pub tree_id: Option<String>,
+    /// Set when the reviewed session belongs to a task with an approved
+    /// linked spec (SC-11): the reviewer got that spec's requirements.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_link: Option<ReviewTaskLink>,
 }
+
+pub use crate::storage::ReviewTaskLink;
+
+/// One requirement or acceptance-criterion line given to a reviewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecReviewItem {
+    pub key: String,
+    pub text: String,
+}
+
+/// One manifest entry of the review-stage package (path + reasons only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestEntry {
+    pub repo_id: String,
+    pub path: String,
+    pub start_line: i64,
+    pub end_line: i64,
+    pub reasons: Vec<String>,
+}
+
+/// Approved-spec input for a task-linked review (SC-11).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpecReviewContext {
+    pub spec_key: String,
+    pub requirements: Vec<SpecReviewItem>,
+    pub acceptance: Vec<SpecReviewItem>,
+    pub manifest: Vec<ManifestEntry>,
+}
+
+/// Category reported only for task-linked reviews.
+pub const REQUIREMENTS_ALIGNMENT: &str = "requirementsAlignment";
+const MAX_MANIFEST_ENTRIES: usize = 200;
+const MAX_SPEC_CHARS: usize = 32_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +205,10 @@ pub struct ReviewFinding {
     pub line: Option<u32>,
     pub detail: String,
     pub suggestion: Option<String>,
+    /// Requirement ids of the reviewed spec this finding is about (task-linked
+    /// reviews only; unknown ids are dropped).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requirement_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -188,6 +229,9 @@ pub struct ReviewReport {
     pub findings: Vec<ReviewFinding>,
     pub categories: Vec<ReviewCategorySummary>,
     pub parse_error: Option<String>,
+    /// Lenient-parse notes (e.g. dropped unknown requirement ids).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
 }
 
 fn truncate_chars(input: &str, max: usize) -> String {
@@ -232,6 +276,62 @@ fn depth_instructions(depth: ReviewDepth) -> &'static str {
 }
 
 pub fn build_review_request(diff: &ReviewDiff, input: &ReviewRequestInput) -> ReviewRequest {
+    build_review_request_with(diff, input, None)
+}
+
+fn push_spec_context(p: &mut String, spec: &SpecReviewContext) {
+    p.push_str("## Approved requirements\n");
+    p.push_str(&format!(
+        "The change implements the approved specification {}. Check it against these \
+         requirements and acceptance criteria.\n",
+        truncate_chars(&spec.spec_key, 64)
+    ));
+    let mut used = 0usize;
+    let mut line = |p: &mut String, it: &SpecReviewItem| {
+        let text = truncate_chars(&redact_secrets(&it.text), MAX_FIELD_CHARS);
+        let l = format!("- {}: {text}\n", truncate_chars(&it.key, 64));
+        if used + l.len() <= MAX_SPEC_CHARS {
+            used += l.len();
+            p.push_str(&l);
+        }
+    };
+    for r in &spec.requirements {
+        line(p, r);
+    }
+    if !spec.acceptance.is_empty() {
+        p.push_str("\n### Acceptance criteria\n");
+        for a in &spec.acceptance {
+            line(p, a);
+        }
+    }
+    p.push('\n');
+    if !spec.manifest.is_empty() {
+        p.push_str("## Review context (paths and why they were selected; read them as needed)\n");
+        for m in spec.manifest.iter().take(MAX_MANIFEST_ENTRIES) {
+            p.push_str(&format!(
+                "- {}:{}#L{}-L{} ({})\n",
+                truncate_chars(&m.repo_id, 64),
+                truncate_chars(&m.path, 300),
+                m.start_line,
+                m.end_line,
+                m.reasons.join(", ")
+            ));
+        }
+        if spec.manifest.len() > MAX_MANIFEST_ENTRIES {
+            p.push_str("(more entries omitted)\n");
+        }
+        p.push('\n');
+    }
+}
+
+/// [`build_review_request`] with the approved spec of a task-linked review
+/// (SC-11): its requirements replace the free-text requirements, and the
+/// output schema asks for `requirementIds` and `requirementsAlignment`.
+pub fn build_review_request_with(
+    diff: &ReviewDiff,
+    input: &ReviewRequestInput,
+    spec: Option<&SpecReviewContext>,
+) -> ReviewRequest {
     let redacted = redact_secrets(&diff.diff);
     let (bounded, truncated) = truncate_bytes(&redacted, MAX_REVIEW_DIFF_BYTES);
 
@@ -247,7 +347,9 @@ pub fn build_review_request(diff: &ReviewDiff, input: &ReviewRequestInput) -> Re
     p.push_str(depth_instructions(input.depth));
     p.push_str("\n\n");
 
-    if let Some(req) = input
+    if let Some(spec) = spec {
+        push_spec_context(&mut p, spec);
+    } else if let Some(req) = input
         .requirements
         .as_deref()
         .map(str::trim)
@@ -307,6 +409,14 @@ pub fn build_review_request(diff: &ReviewDiff, input: &ReviewRequestInput) -> Re
          categories that do not apply to this change in `notApplicable` (for example \
          `performance` for a documentation-only change). Leave out anything you did not check.\n",
     );
+    if spec.is_some() {
+        p.push_str(
+            "For this spec-driven change, give each finding `\"requirementIds\": [\"REQ-001\"]` \
+             with only ids from the approved requirements above (or `[]`), and list \
+             `requirementsAlignment` in `checked` only if you verified every requirement and \
+             acceptance criterion above against the change.\n",
+        );
+    }
 
     ReviewRequest {
         prompt: p,
@@ -315,6 +425,7 @@ pub fn build_review_request(diff: &ReviewDiff, input: &ReviewRequestInput) -> Re
         diff_bytes: bounded.len(),
         truncated,
         tree_id: None,
+        task_link: None,
     }
 }
 
@@ -337,6 +448,8 @@ struct RawFinding {
     line: Option<serde_json::Value>,
     detail: Option<String>,
     suggestion: Option<String>,
+    #[serde(default, alias = "requirement_ids", rename = "requirementIds")]
+    requirement_ids: Option<serde_json::Value>,
 }
 
 fn parse_severity(raw: Option<&str>) -> ReviewSeverity {
@@ -352,7 +465,11 @@ fn parse_severity(raw: Option<&str>) -> ReviewSeverity {
 fn parse_category(raw: Option<&str>) -> String {
     let c = raw.unwrap_or("").trim().to_ascii_lowercase();
     let mapped = match c.as_str() {
-        "requirement" | "requirements" | "spec" => "requirements",
+        "requirement"
+        | "requirements"
+        | "spec"
+        | "requirementsalignment"
+        | "requirements_alignment" => "requirements",
         "security" => "security",
         "performance" | "perf" => "performance",
         "maintainability" | "readability" | "design" => "maintainability",
@@ -404,6 +521,30 @@ fn extract_report_block(output: &str) -> Option<String> {
 }
 
 pub fn parse_review_report(agent_output: &str) -> ReviewReport {
+    parse_review_report_with(agent_output, None)
+}
+
+fn raw_ids(v: Option<&serde_json::Value>) -> Vec<String> {
+    match v {
+        Some(serde_json::Value::Array(a)) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+            .filter(|x| !x.is_empty())
+            .collect(),
+        Some(serde_json::Value::String(s)) => s
+            .split([',', ' '])
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// [`parse_review_report`] for a task-linked review when `known_ids` is the
+/// list of requirement ids the reviewer was given: findings keep only those
+/// ids (others are dropped with a diagnostic) and the report gains the
+/// `requirementsAlignment` category. `None`: exactly the plain parse.
+pub fn parse_review_report_with(agent_output: &str, known_ids: Option<&[String]>) -> ReviewReport {
     let Some(block) = extract_report_block(agent_output) else {
         return ReviewReport {
             verdict: "unknown".into(),
@@ -411,6 +552,7 @@ pub fn parse_review_report(agent_output: &str) -> ReviewReport {
             findings: Vec::new(),
             categories: Vec::new(),
             parse_error: Some("The reviewer did not return a nostd-review block.".into()),
+            diagnostics: Vec::new(),
         };
     };
     let raw: RawReport = match serde_json::from_str(block.trim()) {
@@ -422,10 +564,12 @@ pub fn parse_review_report(agent_output: &str) -> ReviewReport {
                 findings: Vec::new(),
                 categories: Vec::new(),
                 parse_error: Some(format!("Could not parse the review report: {err}")),
+                diagnostics: Vec::new(),
             }
         }
     };
 
+    let mut diagnostics: Vec<String> = Vec::new();
     let mut findings: Vec<ReviewFinding> = raw
         .findings
         .unwrap_or_default()
@@ -433,7 +577,22 @@ pub fn parse_review_report(agent_output: &str) -> ReviewReport {
         .take(MAX_FINDINGS)
         .filter_map(|f| {
             let title = clean_opt(f.title)?;
+            let mut requirement_ids: Vec<String> = Vec::new();
+            if let Some(known) = known_ids {
+                for id in raw_ids(f.requirement_ids.as_ref()) {
+                    match known.iter().find(|k| k.eq_ignore_ascii_case(&id)) {
+                        Some(k) if !requirement_ids.contains(k) => requirement_ids.push(k.clone()),
+                        Some(_) => {}
+                        None => diagnostics.push(format!(
+                            "unknown_requirement: dropped {} from \"{}\" (not in the reviewed spec)",
+                            truncate_chars(&id, 32),
+                            truncate_chars(&title, 80)
+                        )),
+                    }
+                }
+            }
             Some(ReviewFinding {
+                requirement_ids,
                 id: Uuid::new_v4().to_string(),
                 severity: parse_severity(f.severity.as_deref()),
                 category: parse_category(f.category.as_deref()),
@@ -447,10 +606,21 @@ pub fn parse_review_report(agent_output: &str) -> ReviewReport {
         .collect();
     findings.sort_by_key(|f| f.severity);
 
+    let is_alignment = |c: &str| {
+        c.trim().to_ascii_lowercase().replace(['_', '-', ' '], "") == "requirementsalignment"
+    };
+    let checked_alignment = known_ids.is_some()
+        && raw
+            .checked
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|c| is_alignment(c));
     let checked: Vec<String> = raw
         .checked
         .unwrap_or_default()
         .iter()
+        .filter(|c| !is_alignment(c))
         .map(|c| parse_category(Some(c)))
         .collect();
     let not_applicable: Vec<String> = raw
@@ -461,9 +631,34 @@ pub fn parse_review_report(agent_output: &str) -> ReviewReport {
         .collect();
     // A category passes only when the reviewer said it checked it; silence is
     // "not checked", never "passed".
+    let alignment: &[&str] = if known_ids.is_some() {
+        &[REQUIREMENTS_ALIGNMENT]
+    } else {
+        &[]
+    };
     let categories = REVIEW_CATEGORIES
         .iter()
+        .chain(alignment.iter())
         .map(|cat| {
+            if *cat == REQUIREMENTS_ALIGNMENT {
+                // Findings linked to a requirement count against alignment.
+                let count = findings
+                    .iter()
+                    .filter(|f| !f.requirement_ids.is_empty())
+                    .count();
+                let status = if count > 0 {
+                    "findings"
+                } else if checked_alignment {
+                    "passed"
+                } else {
+                    "notChecked"
+                };
+                return ReviewCategorySummary {
+                    category: (*cat).to_string(),
+                    status: status.into(),
+                    count,
+                };
+            }
             let count = findings.iter().filter(|f| f.category == *cat).count();
             let status = if count > 0 {
                 "findings"
@@ -506,6 +701,7 @@ pub fn parse_review_report(agent_output: &str) -> ReviewReport {
         findings,
         categories,
         parse_error: None,
+        diagnostics,
     }
 }
 
@@ -659,6 +855,114 @@ mod tests {
             .find(|c| c.category == "security")
             .unwrap();
         assert_eq!(sec.status, "notApplicable");
+    }
+
+    fn spec_ctx() -> SpecReviewContext {
+        SpecReviewContext {
+            spec_key: "SPEC-001".into(),
+            requirements: vec![SpecReviewItem {
+                key: "REQ-001".into(),
+                text: "The queue is bounded".into(),
+            }],
+            acceptance: vec![SpecReviewItem {
+                key: "AC-001".into(),
+                text: "Pushing past capacity fails".into(),
+            }],
+            manifest: vec![ManifestEntry {
+                repo_id: "r1".into(),
+                path: "src/queue.rs".into(),
+                start_line: 1,
+                end_line: 40,
+                reasons: vec!["lexical_match".into()],
+            }],
+        }
+    }
+
+    #[test]
+    fn task_linked_prompt_carries_approved_requirements_only() {
+        let d = diff_fixture("+x\n");
+        let linked =
+            build_review_request_with(&d, &input(ReviewDepth::Standard), Some(&spec_ctx()));
+        assert!(linked.prompt.contains("## Approved requirements"));
+        assert!(linked.prompt.contains("REQ-001: The queue is bounded"));
+        assert!(linked
+            .prompt
+            .contains("AC-001: Pushing past capacity fails"));
+        assert!(linked
+            .prompt
+            .contains("src/queue.rs#L1-L40 (lexical_match)"));
+        assert!(linked.prompt.contains("requirementIds"));
+        assert!(linked.prompt.contains("requirementsAlignment"));
+        // The free-text first message is replaced, not added.
+        assert!(!linked.prompt.contains("Add a bounded queue"));
+
+        let plain = build_review_request(&d, &input(ReviewDepth::Standard));
+        assert!(plain.prompt.contains("## Original requirements"));
+        assert!(plain.prompt.contains("Add a bounded queue"));
+        assert!(!plain.prompt.contains("REQ-001"));
+        assert!(!plain.prompt.contains("requirementIds"));
+        assert!(!plain.prompt.contains("requirementsAlignment"));
+    }
+
+    #[test]
+    fn unknown_requirement_ids_are_dropped_with_a_diagnostic() {
+        let out = r#"```nostd-review
+{"verdict":"changes_requested","checked":["quality"],
+ "findings":[
+  {"severity":"medium","title":"Not bounded","requirementIds":["req-001","REQ-999","REQ-001"]},
+  {"severity":"low","title":"Style","requirement_ids":"REQ-777"},
+  {"severity":"low","title":"Other"}
+ ]}
+```"#;
+        let known = vec!["REQ-001".to_string(), "REQ-002".to_string()];
+        let r = parse_review_report_with(out, Some(&known));
+        let not_bounded = r
+            .findings
+            .iter()
+            .find(|f| f.title == "Not bounded")
+            .unwrap();
+        assert_eq!(not_bounded.requirement_ids, vec!["REQ-001".to_string()]);
+        assert!(r
+            .findings
+            .iter()
+            .filter(|f| f.title != "Not bounded")
+            .all(|f| f.requirement_ids.is_empty()));
+        assert_eq!(r.diagnostics.len(), 2, "{:?}", r.diagnostics);
+        assert!(r.diagnostics.iter().any(|d| d.contains("REQ-999")));
+        assert!(r.diagnostics.iter().any(|d| d.contains("REQ-777")));
+        let align = r
+            .categories
+            .iter()
+            .find(|c| c.category == REQUIREMENTS_ALIGNMENT)
+            .unwrap();
+        assert_eq!((align.status.as_str(), align.count), ("findings", 1));
+
+        // Not checked stays notChecked; plain parses never carry ids or the category.
+        let clean = "```nostd-review\n{\"verdict\":\"approve\",\"findings\":[]}\n```";
+        let r = parse_review_report_with(clean, Some(&known));
+        let align = r
+            .categories
+            .iter()
+            .find(|c| c.category == REQUIREMENTS_ALIGNMENT)
+            .unwrap();
+        assert_eq!(align.status, "notChecked");
+        let checked =
+            "```nostd-review\n{\"checked\":[\"requirements_alignment\"],\"findings\":[]}\n```";
+        let r = parse_review_report_with(checked, Some(&known));
+        let align = r
+            .categories
+            .iter()
+            .find(|c| c.category == REQUIREMENTS_ALIGNMENT)
+            .unwrap();
+        assert_eq!(align.status, "passed");
+        let plain = parse_review_report(out);
+        assert!(plain.findings.iter().all(|f| f.requirement_ids.is_empty()));
+        assert!(plain.diagnostics.is_empty());
+        assert!(plain
+            .categories
+            .iter()
+            .all(|c| c.category != REQUIREMENTS_ALIGNMENT));
+        assert_eq!(plain.categories.len(), REVIEW_CATEGORIES.len());
     }
 
     #[test]

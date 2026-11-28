@@ -17,6 +17,7 @@ vi.mock('../ipc/client', async (importOriginal) => {
     reviewRunList: vi.fn(async () => []),
     reviewImportLegacy: vi.fn(async () => ({ imported: 0, skipped: 0, rejected: 0, rejectedIndexes: [] })),
     reviewApprovalRecord: vi.fn(),
+    reviewFindingSetStatus: vi.fn(async () => ({})),
     onAgentPermissionRequest: vi.fn(async () => () => {}),
     onAgentStateChanged: vi.fn(async () => () => {}),
   };
@@ -363,5 +364,135 @@ describe('review store persistence (SC-03)', () => {
     await review.flushSaves('rev');
     expect(vi.mocked(ipc.reviewRunSave).mock.calls.length).toBe(calls + 1);
     warn.mockRestore();
+  });
+});
+
+describe('review store: task-linked reviews (SC-11)', () => {
+  const link = {
+    taskId: 't1',
+    taskRunId: 'tr1',
+    specId: 's1',
+    specRevisionHash: 'a'.repeat(64),
+    planRevisionHash: null,
+    requirementIds: ['REQ-001'],
+    packageId: null,
+  };
+  const finding = (id: string, title: string) => ({
+    id,
+    severity: 'high' as const,
+    category: 'quality' as const,
+    title,
+    file: 'a.ts',
+    line: 1,
+    detail: '',
+    suggestion: null,
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    vi.mocked(ipc.agentParseReview).mockReset();
+    vi.mocked(ipc.reviewRunSave).mockClear();
+    vi.mocked(ipc.reviewFindingSetStatus).mockClear();
+    vi.mocked(ipc.reviewRunList).mockReset().mockResolvedValue([]);
+  });
+
+  it('parses with the reviewed requirement ids and saves against the task run', async () => {
+    vi.mocked(ipc.agentParseReview).mockResolvedValue(cleanReport);
+    const review = useReviewStore();
+    await review.ready;
+    review.runs = [run({ status: 'running', report: null, finishedAt: null, taskLink: link })];
+    await review.completeReview('rev', 'text');
+    expect(ipc.agentParseReview).toHaveBeenCalledWith('text', ['REQ-001']);
+    await review.flushSaves();
+    const saved = vi.mocked(ipc.reviewRunSave).mock.calls.at(-1);
+    expect(saved?.[1]).toBe('tr1');
+
+    vi.mocked(ipc.agentParseReview).mockClear();
+    review.runs = [run({ reviewSessionId: 'plain', status: 'running', report: null, finishedAt: null })];
+    await review.completeReview('plain', 'text');
+    expect(ipc.agentParseReview).toHaveBeenCalledWith('text', null);
+  });
+
+  it('stops the fix loop when the same findings stay open two rounds in a row', async () => {
+    const agents = useAgentsStore();
+    agents.sessions = [{ ...session('src'), billingMode: 'api-metered' }];
+    const review = useReviewStore();
+    await review.ready;
+    const report = { ...cleanReport, verdict: 'changesRequested' as const, findings: [finding('a1', 'Unbounded queue')] };
+    const loop = { billingMode: 'api-metered' as const, reviewerBillingMode: 'api-metered' as const, autoFixRounds: 3 };
+    review.runs = [
+      run({ ...loop, reviewSessionId: 'r1', chainId: 'r1', round: 1, startedAt: 1, report, taskLink: link }),
+      run({
+        ...loop,
+        reviewSessionId: 'r2',
+        chainId: 'r1',
+        round: 2,
+        startedAt: 2,
+        status: 'running',
+        report: null,
+        finishedAt: null,
+        taskLink: link,
+      }),
+    ];
+    // Same finding (new id) in round 2: no progress.
+    vi.mocked(ipc.agentParseReview).mockResolvedValue({ ...report, findings: [finding('b7', 'Unbounded  queue')] });
+    await review.completeReview('r2', 'text');
+    expect(review.runs[1].loopEnded).toBe('Stopped: no progress. The same findings stayed open two rounds in a row.');
+  });
+
+  it('does not apply the no-progress stop to reviews without a task', async () => {
+    const agents = useAgentsStore();
+    agents.sessions = [{ ...session('src'), billingMode: 'api-metered' }];
+    const review = useReviewStore();
+    await review.ready;
+    const report = { ...cleanReport, verdict: 'changesRequested' as const, findings: [finding('a1', 'Same')] };
+    const loop = { billingMode: 'api-metered' as const, reviewerBillingMode: 'api-metered' as const, autoFixRounds: 1 };
+    review.runs = [
+      run({ ...loop, reviewSessionId: 'r1', chainId: 'r1', round: 1, startedAt: 1, report }),
+      run({ ...loop, reviewSessionId: 'r2', chainId: 'r1', round: 2, startedAt: 2, status: 'running', report: null, finishedAt: null }),
+    ];
+    vi.mocked(ipc.agentParseReview).mockResolvedValue(report);
+    await review.completeReview('r2', 'text');
+    expect(review.runs[1].loopEnded).toBe('Stopped after 1 fix round. Remaining findings need you.');
+  });
+
+  it('marks a finding resolved through the finding status, distinct from dismissed', async () => {
+    const review = useReviewStore();
+    await review.ready;
+    review.runs = [run({ report: { ...cleanReport, findings: [finding('f1', 'A'), finding('f2', 'B')] } })];
+    expect(await review.resolveFinding('rev', 'f1')).toBe(true);
+    expect(ipc.reviewFindingSetStatus).toHaveBeenCalledWith('rev', 'f1', 'resolved');
+    expect(review.runs[0].resolvedIds).toEqual(['f1']);
+    expect(review.runs[0].dismissedIds).toEqual([]);
+    expect(review.openFindings(review.runs[0]).map((f) => f.id)).toEqual(['f2']);
+    expect(await review.resolveFinding('rev', 'nope')).toBe(false);
+  });
+
+  it('restores resolved findings from the stored finding status', async () => {
+    vi.mocked(ipc.reviewRunList).mockResolvedValue([
+      {
+        run: run({ report: { ...cleanReport, findings: [finding('f1', 'A')] } }),
+        taskRunId: null,
+        findings: [
+          {
+            runId: 'rev',
+            findingId: 'f1',
+            severity: 'high',
+            category: 'quality',
+            file: null,
+            line: null,
+            title: 'A',
+            status: 'resolved',
+            dismissalReason: null,
+            updatedMs: 1,
+          },
+        ],
+      },
+    ]);
+    const review = useReviewStore();
+    await review.ready;
+    expect(review.runs[0].resolvedIds).toEqual(['f1']);
+    expect(review.openFindings(review.runs[0])).toEqual([]);
   });
 });

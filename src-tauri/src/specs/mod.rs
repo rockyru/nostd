@@ -9,6 +9,7 @@
 //! The backend writes user Markdown only as the exact bytes the user saved
 //! (or the template, on create); it rewrites only its own `manifest.json`.
 
+pub mod drift;
 pub mod files;
 pub mod parser;
 pub mod speckit;
