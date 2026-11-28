@@ -61,6 +61,115 @@ export interface ResolvedScope {
   baseRefs: Record<string, string>;
 }
 
+/** Persistent task lifecycle (SC-02); transitions are enforced in Rust. */
+export type TaskState =
+  | 'backlog'
+  | 'ready'
+  | 'running'
+  | 'awaiting_input'
+  | 'awaiting_approval'
+  | 'blocked'
+  | 'validating'
+  | 'reviewing'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+  | 'stale';
+
+export type TaskRunState =
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'awaiting_input'
+  | 'awaiting_approval'
+  | 'failed'
+  | 'canceled'
+  | 'completed'
+  | 'interrupted';
+
+/** List row: no description, runs or dependencies (load the detail on demand). */
+export interface TaskSummary {
+  id: string;
+  workspaceId: string;
+  /** Per-workspace key, e.g. `TASK-0001`. */
+  stableKey: string;
+  title: string;
+  state: TaskState;
+  /** Why the task is in this state (e.g. interrupted by a restart). */
+  stateReason: string | null;
+  workflowMode: string;
+  primaryRepoId: string | null;
+  repoIds: string[];
+  /** Optimistic concurrency token; pass it back as `expectedRevision`. */
+  revision: number;
+  updatedMs: number;
+}
+
+export interface TaskRef {
+  id: string;
+  stableKey: string;
+  title: string;
+  state: TaskState;
+}
+
+export interface TaskRun {
+  id: string;
+  taskId: string;
+  sessionId: string | null;
+  provider: string | null;
+  profileId: string | null;
+  repoId: string;
+  state: TaskRunState;
+  checkpointBase: string | null;
+  checkpointHead: string | null;
+  startedMs: number;
+  endedMs: number | null;
+  error: string | null;
+}
+
+export interface TaskDetail extends TaskSummary {
+  /** Redacted. */
+  description: string;
+  specId: string | null;
+  planId: string | null;
+  createdMs: number;
+  repos: { repoId: string; baseRef: string | null }[];
+  dependencies: TaskRef[];
+  dependents: TaskRef[];
+  /** Stable keys of prerequisites that are not completed. */
+  blockedBy: string[];
+  /** Legal next states (from the Rust transition table). */
+  allowedTransitions: TaskState[];
+  /** Newest first. */
+  runs: TaskRun[];
+}
+
+export interface TaskPage {
+  tasks: TaskSummary[];
+  total: number;
+  nextOffset: number | null;
+}
+
+export interface TaskRunStartInput {
+  workspaceId: string;
+  taskId: string;
+  expectedRevision: number;
+  repoId: string;
+  sessionId?: string | null;
+  provider?: AgentProviderId | null;
+  profileId?: string | null;
+}
+
+export interface TaskRunFinishInput {
+  workspaceId: string;
+  taskId: string;
+  runId: string;
+  expectedRevision: number;
+  state: 'completed' | 'failed' | 'canceled';
+  checkpointHead?: string | null;
+  error?: string | null;
+}
+
 /** Coordinated release step (W11): dispatch an existing workflow, or a manual checklist item. */
 export type ReleaseStepKind = 'dispatch-workflow' | 'manual';
 export type ReleaseStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';

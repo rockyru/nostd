@@ -2,7 +2,8 @@
 //!
 //! Pure functions only: callers pass the repositories in workspace position
 //! order with their `dependsOn` lists. Later phases (orchestration, release
-//! sequencing) reuse [`dependency_order`] to decide what runs first.
+//! sequencing) reuse [`dependency_order`] to decide what runs first, and task
+//! prerequisites (SC-02) reuse it over task ids for cycle detection.
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};

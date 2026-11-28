@@ -20,6 +20,11 @@ pub use release::{
     release_step_unlocked, ReleasePlan, ReleaseStep, ReleaseStepInput, ReleaseStepKind,
     ReleaseStepStatus,
 };
+mod tasks;
+pub use tasks::{
+    RunState, TaskCreateInput, TaskDetail, TaskPage, TaskRun, TaskRunFinishInput,
+    TaskRunStartInput, TaskState, TaskSummary,
+};
 mod templates;
 pub use templates::{StructureEntry, WorkspaceTemplate};
 
@@ -376,9 +381,12 @@ impl StorageService {
 
         apply_migrations(&mut conn)?;
 
-        Ok(Self {
+        let svc = Self {
             conn: Mutex::new(conn),
-        })
+        };
+        // Nothing can still be running in a fresh process (SC-02).
+        svc.reconcile_interrupted_task_runs()?;
+        Ok(svc)
     }
 
     fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, AppError> {
@@ -1812,7 +1820,16 @@ impl StorageService {
     }
 }
 
+/// Newest schema version [`apply_migrations`] brings a database to.
+const LATEST_SCHEMA_VERSION: u32 = 13;
+
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
+    apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
+}
+
+/// Applies every migration up to and including `max_version` (tests build
+/// older schemas with a lower bound to exercise upgrades).
+fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(), AppError> {
     let tx = conn.transaction().map_err(map_sqlite_err)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -2278,6 +2295,96 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (12, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v13: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 13",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 13 && has_v13.is_none() {
+        // Persistent tasks (SC-02, ADR 0003 decision 2): tasks with a stable
+        // per-workspace key, their persisted repository scope, a prerequisite
+        // DAG and runs (each linking an optional agent session). Removed with
+        // their workspace. W8 orchestrations gain a nullable task link only.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL REFERENCES workspace_groups(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                stable_key TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL CHECK (state IN ('backlog', 'ready', 'running',
+                    'awaiting_input', 'awaiting_approval', 'blocked', 'validating',
+                    'reviewing', 'completed', 'failed', 'canceled', 'stale')),
+                state_reason TEXT,
+                workflow_mode TEXT NOT NULL DEFAULT 'direct',
+                spec_id TEXT,
+                plan_id TEXT,
+                primary_repo_id TEXT,
+                created_ms INTEGER NOT NULL,
+                updated_ms INTEGER NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                UNIQUE (workspace_id, stable_key),
+                UNIQUE (workspace_id, seq)
+            );
+            CREATE INDEX IF NOT EXISTS idx_tasks_workspace_state
+                ON tasks(workspace_id, state, updated_ms DESC);
+            CREATE TABLE IF NOT EXISTS task_repos (
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                repo_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                base_ref TEXT,
+                PRIMARY KEY (task_id, repo_id)
+            );
+            CREATE TABLE IF NOT EXISTS task_dependencies (
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                prerequisite_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                PRIMARY KEY (task_id, prerequisite_id),
+                CHECK (task_id <> prerequisite_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_dependencies_prerequisite
+                ON task_dependencies(prerequisite_id);
+            CREATE TABLE IF NOT EXISTS task_runs (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                session_id TEXT,
+                provider TEXT,
+                profile_id TEXT,
+                repo_id TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'paused',
+                    'awaiting_input', 'awaiting_approval', 'failed', 'canceled',
+                    'completed', 'interrupted')),
+                checkpoint_base TEXT,
+                checkpoint_head TEXT,
+                started_ms INTEGER NOT NULL,
+                ended_ms INTEGER,
+                error TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_runs_task
+                ON task_runs(task_id, started_ms DESC);
+            CREATE INDEX IF NOT EXISTS idx_task_runs_state ON task_runs(state);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_task_runs_one_active
+                ON task_runs(task_id, repo_id)
+                WHERE state IN ('queued', 'running', 'paused', 'awaiting_input',
+                    'awaiting_approval');
+            ALTER TABLE workspace_orchestrations
+                ADD COLUMN task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL;
+            CREATE INDEX IF NOT EXISTS idx_workspace_orchestrations_task
+                ON workspace_orchestrations(task_id);",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (13, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

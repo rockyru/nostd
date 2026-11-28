@@ -83,6 +83,11 @@ import type {
   RepoScope,
   ResolvedScope,
   Orchestration,
+  TaskDetail,
+  TaskPage,
+  TaskRunFinishInput,
+  TaskRunStartInput,
+  TaskState,
   ReleasePlan,
   ReleaseStepInput,
   ReleaseStepStatus,
@@ -232,6 +237,69 @@ export async function workspaceGroupDependencyOrder(groupId: string): Promise<De
 /** Read-only: validates a repository scope and returns its resolved repositories. */
 export async function workspaceScopeResolve(scope: RepoScope): Promise<ResolvedScope> {
   return invoke<ResolvedScope>('workspace_scope_resolve', { scope });
+}
+
+export async function listTasks(
+  workspaceId: string,
+  taskState: TaskState | null = null,
+  limit: number | null = null,
+  offset: number | null = null,
+): Promise<TaskPage> {
+  return invoke<TaskPage>('task_list', { workspaceId, taskState, limit, offset });
+}
+
+export async function getTask(workspaceId: string, taskId: string): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_get', { workspaceId, taskId });
+}
+
+export async function createTask(scope: RepoScope, title: string, description: string): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_create', { input: { scope, title, description } });
+}
+
+export async function updateTask(
+  workspaceId: string,
+  taskId: string,
+  expectedRevision: number,
+  title: string | null,
+  description: string | null,
+): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_update', { workspaceId, taskId, expectedRevision, title, description });
+}
+
+export async function transitionTask(
+  workspaceId: string,
+  taskId: string,
+  expectedRevision: number,
+  to: TaskState,
+  reason: string | null = null,
+): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_transition', { workspaceId, taskId, expectedRevision, to, reason });
+}
+
+export async function setTaskDependencies(
+  workspaceId: string,
+  taskId: string,
+  expectedRevision: number,
+  prerequisiteIds: string[],
+): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_set_dependencies', {
+    workspaceId,
+    taskId,
+    expectedRevision,
+    prerequisiteIds,
+  });
+}
+
+export async function archiveTask(workspaceId: string, taskId: string, expectedRevision: number): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_archive', { workspaceId, taskId, expectedRevision });
+}
+
+export async function startTaskRun(input: TaskRunStartInput): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_run_start', { input });
+}
+
+export async function finishTaskRun(input: TaskRunFinishInput): Promise<TaskDetail> {
+  return invoke<TaskDetail>('task_run_finish', { input });
 }
 
 export async function pickFolder(title: string, defaultPath?: string): Promise<string | null> {

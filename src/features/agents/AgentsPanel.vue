@@ -6,6 +6,7 @@ import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import RepoScopePicker from '../../components/RepoScopePicker.vue';
 import WorkspaceTaskPanel from './WorkspaceTaskPanel.vue';
+import TasksView from './TasksView.vue';
 import { groupSessionsByLocation } from '../../utils/sessionGroups';
 import { agentRevealSessionFolder, formatIpcError } from '../../ipc/client';
 import SessionGroupMenu from './SessionGroupMenu.vue';
@@ -14,6 +15,15 @@ import ProviderIcon from '../../components/ProviderIcon.vue';
 
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
+
+/** Sidebar sub-navigation; Sessions is the default view. */
+const view = ref<'sessions' | 'tasks'>('sessions');
+const tasksView = ref<InstanceType<typeof TasksView> | null>(null);
+
+function onHeaderNew(): void {
+  if (view.value === 'tasks') tasksView.value?.openComposer();
+  else startNewAgentSession();
+}
 
 const COLLAPSED_GROUPS_KEY = 'nostd.agents.collapsedSessionGroups';
 const PINNED_GROUPS_KEY = 'nostd.agents.pinnedSessionGroups';
@@ -211,13 +221,39 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 <template>
   <aside class="panel">
     <div class="panel-header">
-      <span>AGENT SESSIONS</span>
+      <div class="panel-tabs" role="tablist" aria-label="Agents sidebar">
+        <button
+          type="button"
+          role="tab"
+          class="panel-tab"
+          :class="{ active: view === 'sessions' }"
+          :aria-selected="view === 'sessions'"
+          aria-label="Sessions"
+          data-testid="agents-tab-sessions"
+          @click="view = 'sessions'"
+        >
+          SESSIONS
+        </button>
+        <span class="panel-tab-sep" aria-hidden="true">/</span>
+        <button
+          type="button"
+          role="tab"
+          class="panel-tab"
+          :class="{ active: view === 'tasks' }"
+          :aria-selected="view === 'tasks'"
+          aria-label="Tasks"
+          data-testid="agents-tab-tasks"
+          @click="view = 'tasks'"
+        >
+          TASKS
+        </button>
+      </div>
       <button
         type="button"
         class="header-icon-btn"
-        title="New agent session"
-        aria-label="New agent session"
-        @click="startNewAgentSession"
+        :title="view === 'tasks' ? 'New task' : 'New agent session'"
+        :aria-label="view === 'tasks' ? 'New task' : 'New agent session'"
+        @click="onHeaderNew"
       >
         <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
           <path
@@ -231,7 +267,11 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
       </button>
     </div>
 
-    <div class="scroll-body">
+    <div v-if="view === 'tasks'" class="scroll-body">
+      <TasksView ref="tasksView" />
+    </div>
+
+    <div v-else class="scroll-body">
       <div v-if="agents.error" class="error-box">
         {{ agents.error }}
       </div>
@@ -639,6 +679,37 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+.panel-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.panel-tab {
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.panel-tab:hover,
+.panel-tab.active {
+  color: var(--text-primary);
+}
+
+.panel-tab.active {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.panel-tab-sep {
+  color: var(--border-strong);
 }
 
 .header-icon-btn {

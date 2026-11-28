@@ -56,12 +56,12 @@ Each row is one requirement from the specs, mapped to its current state, what is
 
 | Requirement | State | Reuse | Slice |
 |---|---|---|---|
-| Task entity survives session close and restart | Missing | — | SC-02 |
-| Task dependencies, DAG validation | Missing | cycle algorithm in `dependency_graph.rs` (generalise over string node ids) | SC-02 |
-| Multiple runs per task, run ≠ task identity | Missing | `agent_conversations` (link by session id) | SC-02 |
-| Task checkpoints (SDD-006: base/head revision per run) | Missing | `review_tree_id`, `git_worktrees` | SC-02 (`checkpoint_ref`); richer CE-07 checkpoints in SC-14 |
-| Restart reconciliation (`running` → `interrupted`) | Partial | frontend marks stale W8 sessions failed (`stores/workspaceTasks.ts`) | SC-02 |
-| Transitions enforced in Rust, optimistic revision | Missing | migration/transaction pattern | SC-02 |
+| Task entity survives session close and restart | Exists (SC-02) | — | SC-02 |
+| Task dependencies, DAG validation | Exists (SC-02) | cycle algorithm in `dependency_graph.rs` (generalise over string node ids) | SC-02 |
+| Multiple runs per task, run ≠ task identity | Exists (SC-02) | `agent_conversations` (link by session id) | SC-02 |
+| Task checkpoints (SDD-006: base/head revision per run) | Partial (SC-02: base/head commit per run) | `review_tree_id`, `git_worktrees` | SC-02 (`checkpoint_ref`); richer CE-07 checkpoints in SC-14 |
+| Restart reconciliation (`running` → `interrupted`) | Exists (SC-02, task runs) | frontend marks stale W8 sessions failed (`stores/workspaceTasks.ts`) | SC-02 |
+| Transitions enforced in Rust, optimistic revision | Exists (SC-02) | migration/transaction pattern | SC-02 |
 | Cross-repo delegation per repository worktree | Exists (W8) | `workspace_orchestrations` | SC-12 links tasks to it |
 | Persisted stages, actual vs inferred shown separately | Partial | inferred graph (`orchestrationGraph.ts`) | SC-06 |
 | Workflow modes and gates (Direct unchanged) | Missing | Execution settings dialog | SC-06 |
