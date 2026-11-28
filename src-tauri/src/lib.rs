@@ -63,6 +63,8 @@ pub fn run() {
             commands::get_workspace,
             commands::list_directory,
             commands::read_file,
+            commands::read_media_file,
+            commands::open_html_in_browser,
             commands::write_file,
             commands::create_directory,
             commands::delete_entry,

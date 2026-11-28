@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue';
 import RepoScopePicker from '../../components/RepoScopePicker.vue';
 import NostdLogo from '../../components/NostdLogo.vue';
 import AgentProviderPicker from '../../components/AgentProviderPicker.vue';
@@ -23,6 +23,7 @@ import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
 import { MarkdownHtmlCache } from '../../utils/markdownCache';
+import { renderMermaidIn } from '../../utils/mermaid';
 import { handleCodeCopyClick } from '../../utils/codeCopy';
 import {
   computeVirtualWindow,
@@ -1289,6 +1290,24 @@ const markdownCache = new MarkdownHtmlCache();
 function cachedMarkdownHtml(text: string, isStreaming = false): string {
   return markdownCache.render(text, workspace.workspace?.canonicalPath ?? null, isStreaming);
 }
+
+// Render ```mermaid blocks as diagrams once the timeline settles. The reply
+// still streaming is skipped so half-written diagrams don't flash errors.
+let mermaidTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleMermaid(): void {
+  if (mermaidTimer) clearTimeout(mermaidTimer);
+  mermaidTimer = setTimeout(() => {
+    mermaidTimer = null;
+    const root = chatScrollRef.value;
+    const msgs = root?.querySelectorAll('.assistant-msg');
+    const streamingMsg = agents.loading && msgs && msgs.length > 0 ? msgs[msgs.length - 1] : null;
+    void renderMermaidIn(root, { skip: (b) => !!streamingMsg?.contains(b) });
+  }, 250);
+}
+onUpdated(scheduleMermaid);
+onBeforeUnmount(() => {
+  if (mermaidTimer) clearTimeout(mermaidTimer);
+});
 
 function onAssistantMarkdownClick(ev: MouseEvent): void {
   if (handleCodeCopyClick(ev)) return;
@@ -4324,6 +4343,41 @@ const orchestrationRunning = computed(
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   overflow: hidden;
+}
+
+.md-chat :deep(.mermaid-diagram) {
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+  overflow-x: auto;
+}
+
+.md-chat :deep(.mermaid-diagram svg) {
+  max-width: 100%;
+  height: auto;
+}
+
+.md-chat :deep(.mermaid-rendered:not(.mermaid-show-source) pre),
+.md-chat :deep(.mermaid-show-source .mermaid-diagram) {
+  display: none;
+}
+
+.md-chat :deep(.mermaid-toggle) {
+  margin-left: auto;
+  margin-right: 6px;
+  padding: 1px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.md-chat :deep(.mermaid-error) {
+  padding: 6px 10px;
+  color: var(--status-failed, #e5484d);
+  font-size: 12px;
 }
 
 .md-chat :deep(.code-block-head) {

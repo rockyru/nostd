@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import type { EditorTab } from '../stores/workspace';
 import { renderMarkdownHtml } from '../utils/markdown';
+import { renderMermaidIn } from '../utils/mermaid';
 import { handleCodeCopyClick } from '../utils/codeCopy';
 
 const props = defineProps<{
@@ -18,10 +19,11 @@ const fileExt = computed(() => {
   return idx >= 0 ? lower.slice(idx + 1) : '';
 });
 
-const previewKind = computed<'markdown' | 'json' | 'csv' | 'unsupported'>(() => {
+const previewKind = computed<'markdown' | 'json' | 'csv' | 'svg' | 'unsupported'>(() => {
   if (['md', 'markdown', 'mdx'].includes(fileExt.value)) return 'markdown';
   if (['json', 'jsonc'].includes(fileExt.value)) return 'json';
   if (['csv', 'tsv'].includes(fileExt.value)) return 'csv';
+  if (fileExt.value === 'svg') return 'svg';
   return 'unsupported';
 });
 
@@ -29,6 +31,23 @@ const markdownHtml = computed(() => {
   if (previewKind.value !== 'markdown') return '';
   return renderMarkdownHtml(props.tab.content);
 });
+
+const svgDataUrl = computed(() =>
+  previewKind.value === 'svg'
+    ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(props.tab.content)}`
+    : '',
+);
+
+// Diagrams in Markdown previews (```mermaid blocks).
+const mdBodyRef = ref<HTMLElement | null>(null);
+watch(
+  markdownHtml,
+  async () => {
+    await nextTick();
+    void renderMermaidIn(mdBodyRef.value);
+  },
+  { immediate: true },
+);
 
 const jsonState = computed(() => {
   if (previewKind.value !== 'json') return null;
@@ -119,10 +138,16 @@ const csvTable = computed(() => {
     </div>
     <div
       v-if="previewKind === 'markdown'"
+      ref="mdBodyRef"
       class="md-body"
       @click="handleCodeCopyClick"
       v-html="markdownHtml"
     />
+
+    <div v-else-if="previewKind === 'svg'" class="svg-body">
+      <!-- An <img> never runs scripts or loads resources from the SVG. -->
+      <img class="svg-image" :src="svgDataUrl" :alt="tab.name" />
+    </div>
 
     <div v-else-if="previewKind === 'json' && jsonState" class="json-body">
       <div v-if="jsonState.ok" class="preview-meta">
@@ -158,7 +183,8 @@ const csvTable = computed(() => {
     </div>
 
     <div v-else class="empty-preview">
-      Preview is available for Markdown (.md), JSON (.json), and CSV/TSV (.csv/.tsv) files.
+      Preview is available for Markdown (.md), JSON (.json), CSV/TSV (.csv/.tsv) and SVG (.svg)
+      files.
     </div>
   </div>
 </template>
@@ -362,6 +388,53 @@ const csvTable = computed(() => {
   overflow: auto;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
+}
+
+.svg-body {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0;
+}
+
+.svg-image {
+  max-width: 100%;
+  height: auto;
+  background: repeating-conic-gradient(var(--bg-elevated) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+}
+
+.md-body :deep(.mermaid-diagram) {
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+  overflow-x: auto;
+}
+
+.md-body :deep(.mermaid-diagram svg) {
+  max-width: 100%;
+  height: auto;
+}
+
+.md-body :deep(.mermaid-rendered:not(.mermaid-show-source) pre),
+.md-body :deep(.mermaid-show-source .mermaid-diagram) {
+  display: none;
+}
+
+.md-body :deep(.mermaid-toggle) {
+  margin-left: auto;
+  margin-right: 6px;
+  padding: 1px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.md-body :deep(.mermaid-error) {
+  padding: 6px 10px;
+  color: var(--status-failed, #e5484d);
+  font-size: 12px;
 }
 
 .empty-preview {

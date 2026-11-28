@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  MediaFile,
   ReviewReport,
   ReviewRequest,
   ReviewRequestInput,
@@ -113,6 +114,25 @@ export async function listDirectory(relativePath?: string): Promise<DirEntry[]> 
 
 export async function readFile(relativePath: string): Promise<FileContent> {
   return invoke<FileContent>('read_file', { relativePath });
+}
+
+/** Image or PDF in the workspace, base64-encoded (allowlisted types only). */
+export async function readMediaFile(relativePath: string): Promise<MediaFile> {
+  return invoke<MediaFile>('read_media_file', { relativePath });
+}
+
+/** Opens a workspace `.html`/`.htm` file in the default browser. */
+export async function openHtmlInBrowser(relativePath: string): Promise<void> {
+  return invoke<void>('open_html_in_browser', { relativePath });
+}
+
+/** The machine-readable code of an IPC error, when it has one. */
+export function ipcErrorCode(err: unknown): string | null {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const code = (err as { code: unknown }).code;
+    return typeof code === 'string' ? code : null;
+  }
+  return null;
 }
 
 export async function writeFile(

@@ -16,6 +16,41 @@ use uuid::Uuid;
 use crate::error::AppError;
 
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+/// Largest image/PDF the editor will display.
+pub const MAX_MEDIA_BYTES: u64 = 25 * 1024 * 1024;
+
+/// MIME type for file types the editor can display as media, by extension.
+pub fn media_mime_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        _ => return None,
+    })
+}
+
+/// True for files that open in the system browser instead of the editor.
+pub fn is_html_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "html" | "htm"))
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaFile {
+    pub relative_path: String,
+    pub mime_type: String,
+    pub data_base64: String,
+    pub size_bytes: u64,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -199,6 +234,51 @@ impl WorkspaceService {
             size_bytes: meta.len(),
             modified_ms: modified_ms(&meta),
         })
+    }
+
+    /// Reads an image or PDF for display. Only allowlisted media types, inside
+    /// the workspace (same traversal/symlink checks as `read_file`), up to
+    /// `MAX_MEDIA_BYTES`.
+    pub fn read_media_file(&self, relative_path: &str) -> Result<MediaFile, AppError> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let root = self.current_root()?;
+        let norm = normalize_relative(relative_path)?;
+        let canonical = resolve_existing_path(&root, relative_path)?;
+        let mime = media_mime_type(&canonical).ok_or_else(|| {
+            AppError::InvalidPath(format!("{relative_path} is not a supported image or PDF"))
+        })?;
+        let meta = fs::metadata(&canonical)?;
+        if !meta.is_file() {
+            return Err(AppError::InvalidPath(format!(
+                "{relative_path} is not a regular file"
+            )));
+        }
+        if meta.len() > MAX_MEDIA_BYTES {
+            return Err(AppError::FileTooLarge {
+                max_bytes: MAX_MEDIA_BYTES,
+                actual_bytes: meta.len(),
+            });
+        }
+        let bytes = fs::read(&canonical)?;
+        Ok(MediaFile {
+            relative_path: path_to_slash(&norm),
+            mime_type: mime.to_string(),
+            data_base64: STANDARD.encode(&bytes),
+            size_bytes: meta.len(),
+        })
+    }
+
+    /// Resolves an HTML file inside the workspace for opening in the browser.
+    pub fn resolve_html_file(&self, relative_path: &str) -> Result<PathBuf, AppError> {
+        let root = self.current_root()?;
+        let canonical = resolve_existing_path(&root, relative_path)?;
+        if !is_html_path(&canonical) || !canonical.is_file() {
+            return Err(AppError::InvalidPath(format!(
+                "{relative_path} is not an HTML file"
+            )));
+        }
+        Ok(canonical)
     }
 
     pub fn write_file(&self, relative_path: &str, content: &str) -> Result<SaveResult, AppError> {
@@ -606,6 +686,48 @@ mod tests {
             .write_file("out_dir/new.txt", "overwrite")
             .expect_err("symlink dir write escape must fail");
         assert_eq!(err_write_dir.code(), "PATH_ESCAPE");
+    }
+
+    #[test]
+    fn media_reads_only_allowlisted_types_inside_the_workspace() {
+        let root = tempdir().expect("root");
+        let outside = tempdir().expect("outside");
+        let svc = WorkspaceService::new();
+        svc.open_workspace(root.path()).expect("open");
+
+        fs::write(root.path().join("logo.PNG"), b"\x89PNG\r\n\x1a\n\x00\x01").expect("png");
+        let media = svc.read_media_file("logo.PNG").expect("png reads");
+        assert_eq!(media.mime_type, "image/png");
+        assert_eq!(media.size_bytes, 10);
+        assert_eq!(media.data_base64, "iVBORw0KGgoAAQ==");
+
+        fs::write(root.path().join("doc.pdf"), b"%PDF-1.7").expect("pdf");
+        assert_eq!(
+            svc.read_media_file("doc.pdf").expect("pdf").mime_type,
+            "application/pdf"
+        );
+
+        // Not a media type: refused even though the file exists.
+        fs::write(root.path().join("secret.txt"), b"x").expect("txt");
+        assert!(svc.read_media_file("secret.txt").is_err());
+        // Traversal and symlink escapes are refused like read_file.
+        assert!(svc.read_media_file("../logo.png").is_err());
+        fs::write(outside.path().join("out.png"), b"x").expect("outside png");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                outside.path().join("out.png"),
+                root.path().join("link.png"),
+            )
+            .expect("symlink");
+            assert!(svc.read_media_file("link.png").is_err());
+        }
+
+        // HTML resolves only for .html/.htm files that exist in the workspace.
+        fs::write(root.path().join("index.html"), "<p>hi</p>").expect("html");
+        assert!(svc.resolve_html_file("index.html").is_ok());
+        assert!(svc.resolve_html_file("secret.txt").is_err());
+        assert!(svc.resolve_html_file("missing.html").is_err());
     }
 
     #[test]

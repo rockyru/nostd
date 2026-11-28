@@ -338,6 +338,14 @@ export interface FileContent {
   modifiedMs: number | null;
 }
 
+/** Image or PDF bytes for the editor's media viewer (`read_media_file`). */
+export interface MediaFile {
+  relativePath: string;
+  mimeType: string;
+  dataBase64: string;
+  sizeBytes: number;
+}
+
 export interface SaveResult {
   relativePath: string;
   sizeBytes: number;

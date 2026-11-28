@@ -140,6 +140,28 @@ pub fn read_file(
     state.workspace.read_file(&relative_path)
 }
 
+/// Image or PDF bytes (base64) for the editor's media viewer.
+#[tauri::command]
+pub fn read_media_file(
+    state: State<'_, AppState>,
+    relative_path: String,
+) -> Result<crate::workspace::MediaFile, AppError> {
+    state.workspace.read_media_file(&relative_path)
+}
+
+/// Opens a workspace `.html`/`.htm` file in the default browser.
+#[tauri::command]
+pub fn open_html_in_browser(
+    state: State<'_, AppState>,
+    relative_path: String,
+) -> Result<(), AppError> {
+    let path = state.workspace.resolve_html_file(&relative_path)?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| AppError::InvalidPath("Path is not valid UTF-8".into()))?;
+    crate::platform::open_url_in_browser(path)
+}
+
 #[tauri::command]
 pub fn write_file(
     state: State<'_, AppState>,

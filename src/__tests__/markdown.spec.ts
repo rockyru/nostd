@@ -1,5 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import { renderInlineMarkdown, renderMarkdownHtml } from '../utils/markdown';
+import { fileOpenKind, hasFilePreview } from '../utils/fileKind';
+
+describe('mermaid code blocks', () => {
+  it('marks ```mermaid blocks for diagram rendering and keeps their source escaped, unhighlighted', () => {
+    const html = renderMarkdownHtml('```mermaid\ngraph TD\n  A["<b>x</b>"] --> B\n```');
+    expect(html).toContain('class="code-block mermaid-block"');
+    expect(html).toContain('A[&quot;&lt;b&gt;x&lt;/b&gt;&quot;] --&gt; B');
+    expect(html).not.toContain('<b>x</b>');
+    // Other languages are unchanged.
+    expect(renderMarkdownHtml('```ts\nconst a = 1\n```')).not.toContain('mermaid-block');
+  });
+});
+
+describe('file open kinds', () => {
+  it('routes images, PDFs and HTML by extension, case-insensitively', () => {
+    expect(fileOpenKind('docs/Arch.PNG')).toBe('image');
+    expect(fileOpenKind('a.jpeg')).toBe('image');
+    expect(fileOpenKind('report.pdf')).toBe('pdf');
+    expect(fileOpenKind('site/index.HTM')).toBe('html');
+    expect(fileOpenKind('diagram.svg')).toBe('text');
+    expect(fileOpenKind('Makefile')).toBe('text');
+    expect(fileOpenKind('.env')).toBe('text');
+    expect(hasFilePreview('diagram.svg')).toBe(true);
+    expect(hasFilePreview('notes.md')).toBe(true);
+    expect(hasFilePreview('main.rs')).toBe(false);
+  });
+});
 
 describe('markdown clickable file paths', () => {
   const root = '/Users/dev/nostd-dev';
