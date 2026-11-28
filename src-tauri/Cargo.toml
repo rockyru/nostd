@@ -2,7 +2,7 @@
 name = "nostd-desktop"
 version = "0.1.0"
 description = "nostd local-first engineering workspace prototype"
-authors = ["rmbergonia <rmbergonia1@up.edu.ph>"]
+authors = ["rockyru"]
 license = "Apache-2.0"
 repository = "https://github.com/rockyru/nostd"
 edition = "2021"

@@ -10,11 +10,10 @@
 
 Please do **not** report security vulnerabilities through public GitHub issues.
 
-1. Use GitHub Private Vulnerability Reporting on `rockyru/nostd` (`Security` -> `Advisories` -> `Report a vulnerability`), or
-2. Contact the maintainer directly (`rmbergonia1@up.edu.ph`) with:
-   - Affected component (frontend IPC, workspace I/O, SSH/SFTP, GitHub CLI, agent supervisor, or infrastructure gates)
-   - Reproduction steps or proof of concept
-   - Impact assessment
+Use GitHub Private Vulnerability Reporting: [report a vulnerability](https://github.com/rockyru/nostd/security/advisories/new) (`Security` -> `Advisories` -> `Report a vulnerability`). Include:
+- Affected component (frontend IPC, workspace I/O, SSH/SFTP, GitHub CLI, agent supervisor, or infrastructure gates)
+- Reproduction steps or proof of concept
+- Impact assessment
 
 We aim to acknowledge reports within **72 hours** and provide a remediation timeline after triage.
 

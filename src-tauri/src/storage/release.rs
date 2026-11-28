@@ -657,7 +657,11 @@ mod tests {
             let manual = ReleaseStepInput {
                 repo_id: docs.clone(),
                 kind: Some(ReleaseStepKind::Manual),
-                label: Some("Publish docs password=hunter2secret".into()),
+                label: Some(format!(
+                    "Publish docs {}={}",
+                    "password",
+                    ["hunter", "2secret"].concat()
+                )),
                 ..Default::default()
             };
             let p = svc

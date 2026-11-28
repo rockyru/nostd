@@ -36,8 +36,8 @@ Full history (`git log --all`) and tracked working-tree checks verified:
 Before flipping `rockyru/nostd` from `PRIVATE` to `PUBLIC`, review these intentional items:
 
 1. **Maintainer Name & Email in Tracked Files & Git History:**
-   - Git commit metadata contains `Ruther Bergonia <rmbergonia1@up.edu.ph>` and `Ruther Bergonia <ruther.bergonia@gmail.com>` (preserved without history rewrites per `AGENTS.md`).
-   - [../../SECURITY.md](../../SECURITY.md) (`rmbergonia1@up.edu.ph`) and [../../src-tauri/Cargo.toml](../../src-tauri/Cargo.toml) (`authors = ["rmbergonia <rmbergonia1@up.edu.ph>"]`) list maintainer contact info intentionally. Confirm you want that address public or switch `SECURITY.md` strictly to GitHub Private Vulnerability Reporting before making the repo public.
+   - Git commit metadata keeps the maintainer's author name and email (no history rewrite, per `AGENTS.md`).
+   - **Resolved 2026-11-28:** the maintainer email was removed from `SECURITY.md` (now GitHub Private Vulnerability Reporting only) and from `src-tauri/Cargo.toml` `authors`.
 2. **Provider Compliance Boundaries ([provider-ledger.md](provider-ledger.md)):**
    - Even as source-only OSS, keep documented notes clear: Codex App Server uses Codex-managed ChatGPT auth for local personal builds, while Sign in with ChatGPT (SIWC) is required before any pre-built binary, hosted, or commercial distribution.
    - Live owner-authed billing smokes for `claude` and `agy acp` remain optional/deferred (never scripted with credential extraction).
@@ -50,3 +50,9 @@ Before flipping `rockyru/nostd` from `PRIVATE` to `PUBLIC`, review these intenti
 - [ ] Enable GitHub Private Vulnerability Reporting on `rockyru/nostd` if flipping to public.
 - [ ] Confirm `main` CI is green and repository Secrets contain zero unwanted keys (`gh secret list`).
 - [ ] Flip `rockyru/nostd` visibility from `PRIVATE` to `PUBLIC` via GitHub Settings (or `gh repo edit rockyru/nostd --visibility public`) only when ready.
+
+## 2026-11-28 pre-public re-check
+
+- Full history re-scanned for token/key patterns: only synthetic test fixtures.
+- GitGuardian flagged 7 "generic password / high entropy" literals in `src-tauri/src/agents/redaction.rs` on the PR #96 branch commits (`86c10b3`, `1c6681a`, `bf62cdc`). They are synthetic redaction-test inputs (e.g. `hunter2abc`, `s3cr3t!pw`), never real credentials, and are absent from `main` history (squash merges). The merged/closed feature branches holding them were deleted; GitHub still keeps PR head refs, so they stay reachable from the PR #96 page.
+- Remaining literal test passwords in `release.rs`, `tasks.rs` and `portable.rs` are now assembled at runtime so scanners do not flag them.

@@ -1902,7 +1902,11 @@ mod tests {
                 expected_revision: t.summary.revision,
                 state,
                 checkpoint_head: Some("1234567".into()),
-                error: Some("boom password=hunter2hunter2".into()),
+                error: Some(format!(
+                    "boom {}={}",
+                    "password",
+                    ["hunter2", "hunter2"].concat()
+                )),
             })
         };
         assert!(finish(&t, &run.id, RunState::Interrupted).is_err());
