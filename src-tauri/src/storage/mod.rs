@@ -387,6 +387,40 @@ impl StorageService {
         Self::init(conn)
     }
 
+    /// Opens an existing `nostd.db` read-only for the context CLI (SC-15):
+    /// no migrations, no startup reconciliation, `query_only` set. The
+    /// schema must be exactly the one this build migrates to (the app
+    /// owns upgrades), otherwise the CLI refuses to read it.
+    pub fn open_read_only(db_path: &Path) -> Result<Self, AppError> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| {
+            AppError::StorageError(format!(
+                "Failed opening SQLite DB {} read-only: {e}",
+                db_path.display()
+            ))
+        })?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;")
+            .map_err(map_sqlite_err)?;
+        let version: Option<u32> = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })
+            .map_err(map_sqlite_err)?;
+        if version != Some(LATEST_SCHEMA_VERSION) {
+            return Err(AppError::StorageError(format!(
+                "nostd.db schema {} does not match this build ({LATEST_SCHEMA_VERSION}); open the app first",
+                version.map(|v| v.to_string()).unwrap_or_else(|| "none".into())
+            )));
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
     pub fn open_in_memory() -> Result<Self, AppError> {
         let conn = Connection::open_in_memory().map_err(|e| {
             AppError::StorageError(format!("Failed opening in-memory SQLite DB: {e}"))

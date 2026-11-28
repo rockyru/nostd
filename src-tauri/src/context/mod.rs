@@ -6,6 +6,7 @@
 //! `workspace::scope::resolve_scope`; nothing here accepts frontend paths.
 
 pub mod chunk;
+pub mod cli;
 pub mod db;
 pub mod indexer;
 pub mod memory;

@@ -6,10 +6,21 @@ authors = ["rmbergonia <rmbergonia1@up.edu.ph>"]
 license = "Apache-2.0"
 repository = "https://github.com/rockyru/nostd"
 edition = "2021"
+default-run = "nostd-desktop"
 
 [lib]
 name = "nostd_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+# Read-only context CLI / stdio MCP server (SC-15); same crate, no new
+# dependencies. The desktop binary stays the default for `cargo run`.
+[[bin]]
+name = "nostd-context"
+path = "src/bin/nostd_context.rs"
+
+[[bin]]
+name = "nostd-desktop"
+path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

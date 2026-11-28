@@ -4,7 +4,8 @@
 use serde::Serialize;
 
 use crate::context::chunk::estimate_tokens;
-use crate::context::db::SearchRow;
+use crate::context::db::{ContextDb, SearchRow};
+use crate::error::AppError;
 
 pub const MAX_QUERY_CHARS: usize = 512;
 pub const MAX_QUERY_TERMS: usize = 16;
@@ -58,6 +59,36 @@ pub fn fts_expression(terms: &[String]) -> String {
         .map(|t| format!("\"{}\"", t.replace('"', "")))
         .collect::<Vec<_>>()
         .join(" OR ")
+}
+
+/// BM25 search over the enabled roots of `repo_ids` in `workspace_id`
+/// (shared by the app and the context CLI).
+pub fn search_db(
+    db: &ContextDb,
+    workspace_id: &str,
+    repo_ids: &[String],
+    query: &str,
+    limit: usize,
+) -> Result<Vec<ContextSearchHit>, AppError> {
+    let terms = query_terms(query);
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut root_ids = Vec::new();
+    for repo in repo_ids {
+        if let Some(r) = db.root(workspace_id, repo)? {
+            if r.enabled {
+                root_ids.push(r.id);
+            }
+        }
+    }
+    let rows = db.search(
+        workspace_id,
+        &root_ids,
+        &fts_expression(&terms),
+        limit.clamp(1, MAX_SEARCH_LIMIT),
+    )?;
+    Ok(rows.into_iter().map(|r| to_hit(r, &terms)).collect())
 }
 
 pub fn to_hit(row: SearchRow, terms: &[String]) -> ContextSearchHit {

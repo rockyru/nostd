@@ -484,28 +484,7 @@ impl ContextService {
         query: &str,
         limit: usize,
     ) -> Result<Vec<ContextSearchHit>, AppError> {
-        let terms = search::query_terms(query);
-        if terms.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut root_ids = Vec::new();
-        for repo in repo_ids {
-            if let Some(r) = self.shared.db.root(workspace_id, repo)? {
-                if r.enabled {
-                    root_ids.push(r.id);
-                }
-            }
-        }
-        let rows = self.shared.db.search(
-            workspace_id,
-            &root_ids,
-            &search::fts_expression(&terms),
-            limit.clamp(1, search::MAX_SEARCH_LIMIT),
-        )?;
-        Ok(rows
-            .into_iter()
-            .map(|r| search::to_hit(r, &terms))
-            .collect())
+        search::search_db(&self.shared.db, workspace_id, repo_ids, query, limit)
     }
 
     /// Waits until no job is queued or running. Returns `false` on timeout.

@@ -173,6 +173,34 @@ impl ContextDb {
         Ok(db)
     }
 
+    /// Opens an existing `context.db` read-only (context CLI, SC-15): no
+    /// migration and no status rewrite; the schema must match this build.
+    /// The CLI never writes the index.
+    pub fn open_read_only(path: &Path) -> Result<Self, AppError> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(db_err)?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;")
+            .map_err(db_err)?;
+        let version: Option<i64> = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .map_err(db_err)?;
+        if version != Some(SCHEMA_VERSION) {
+            return Err(AppError::StorageError(format!(
+                "context.db schema {} does not match this build ({SCHEMA_VERSION})",
+                version
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "none".into())
+            )));
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
     pub fn open_in_memory() -> Result<Self, AppError> {
         Self::init(Connection::open_in_memory().map_err(db_err)?)
     }
