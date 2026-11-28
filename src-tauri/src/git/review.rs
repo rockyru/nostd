@@ -278,15 +278,20 @@ pub fn review_tree_id(root: &Path, scope: ReviewDiffScope) -> Result<String, App
         ));
     }
     let index = index_path(root)?;
-    if scope == ReviewDiffScope::Staged {
-        return git_with_index(root, &index, &["write-tree"]);
-    }
-    let tmp = index.with_extension(format!("nostd-review-{}", std::process::id()));
+    // A private copy of the index per call: the real index is never locked or
+    // written, and concurrent calls (a refresh and a commit check) can't collide.
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = index.with_extension(format!("nostd-review-{}-{n}", std::process::id()));
     if index.exists() {
         fs::copy(&index, &tmp)?;
     }
-    let result = git_with_index(root, &tmp, &["add", "-A"])
-        .and_then(|_| git_with_index(root, &tmp, &["write-tree"]));
+    let result = if scope == ReviewDiffScope::Staged {
+        git_with_index(root, &tmp, &["write-tree"])
+    } else {
+        git_with_index(root, &tmp, &["add", "-A"])
+            .and_then(|_| git_with_index(root, &tmp, &["write-tree"]))
+    };
     let _ = fs::remove_file(&tmp);
     result
 }
@@ -556,6 +561,62 @@ mod tests {
         assert!(glob_matches("*.min.js", "dist/app.min.js"));
         assert!(glob_matches("vendor/**", "vendor/x/y.rs"));
         assert!(!glob_matches("vendor/**", "src/vendor.rs"));
+    }
+
+    #[test]
+    fn concurrent_fingerprints_agree_and_never_touch_the_real_index() {
+        let dir = tempdir().expect("tempdir");
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.name", "nostd-test"]);
+        git(repo, &["config", "user.email", "test@nostd.local"]);
+        git(repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(repo, &["add", "a.txt"]);
+        git(repo, &["commit", "-q", "-m", "init"]);
+        fs::write(repo.join("a.txt"), "two\n").unwrap();
+        git(repo, &["add", "a.txt"]);
+        fs::write(repo.join("b.txt"), "untracked\n").unwrap();
+
+        let index = index_path(repo).unwrap();
+        let before = fs::read(&index).unwrap();
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let repo = repo.to_path_buf();
+                std::thread::spawn(move || {
+                    let scope = if i % 2 == 0 {
+                        ReviewDiffScope::WorkingTree
+                    } else {
+                        ReviewDiffScope::Staged
+                    };
+                    (scope, review_tree_id(&repo, scope).expect("fingerprint"))
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let working: Vec<_> = results
+            .iter()
+            .filter(|(s, _)| *s == ReviewDiffScope::WorkingTree)
+            .map(|(_, t)| t.clone())
+            .collect();
+        let staged: Vec<_> = results
+            .iter()
+            .filter(|(s, _)| *s == ReviewDiffScope::Staged)
+            .map(|(_, t)| t.clone())
+            .collect();
+        assert!(working.windows(2).all(|w| w[0] == w[1]));
+        assert!(staged.windows(2).all(|w| w[0] == w[1]));
+        assert_ne!(
+            working[0], staged[0],
+            "untracked b.txt is only in the working-tree set"
+        );
+        assert_eq!(fs::read(&index).unwrap(), before, "real index unchanged");
+        let leftovers = fs::read_dir(index.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains("nostd-review"))
+            .count();
+        assert_eq!(leftovers, 0, "temporary indexes are cleaned up");
     }
 
     #[test]

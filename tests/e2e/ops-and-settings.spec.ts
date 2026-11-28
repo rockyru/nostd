@@ -116,7 +116,7 @@ test.describe('ops workspace and settings panel', () => {
 
     // Runs live in Agents → Review, on a PR-scoped request in the PR worktree.
     const panel = page.getByRole('region', { name: 'Code review' });
-    await expect(panel).toContainText('Code review completed');
+    await expect(panel).toContainText('Changes requested');
     await expect(panel).toContainText('advisory only');
     await expect(panel.getByRole('button', { name: 'Fix findings' })).toHaveCount(0);
     await expect(page.locator('.session-row').filter({ hasText: 'Review PR #42' })).toHaveCount(1);

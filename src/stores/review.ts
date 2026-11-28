@@ -5,6 +5,7 @@ import {
   agentParseReview,
   agentReviewCommit,
   agentReviewPublish,
+  agentReviewTreeId,
   formatIpcError,
   projectConfigLoad,
 } from '../ipc/client';
@@ -28,6 +29,7 @@ import {
   resolveReviewer,
   type ReviewerChoice,
 } from '../utils/codeReview';
+import type { FindingDismissal } from '../utils/reviewLifecycle';
 import { useAgentsStore } from './agents';
 
 export interface ReviewRun {
@@ -73,6 +75,15 @@ export interface ReviewRun {
   treeId: string | null;
   /** Set once the user approved and the commit succeeded. */
   approval: ReviewApproval | null;
+  /** Set when the user cancelled the reviewer. */
+  outcome?: 'cancelled' | null;
+  /** Why each finding was dismissed (ids in `dismissedIds`). */
+  dismissals?: Record<string, FindingDismissal>;
+  /**
+   * 2 = categories marked "passed" only when the reviewer listed them as
+   * checked. Reports saved before that rule have no value.
+   */
+  reportSchema?: 2;
 }
 
 export interface ReviewApproval {
@@ -86,6 +97,20 @@ export interface ReviewApproval {
 
 const RUNS_KEY = 'nostd.review.runs';
 const MAX_SAVED_RUNS = 40;
+
+/**
+ * Reports parsed before the reviewer had to list what it checked treated
+ * silence as "passed". Without that evidence, show those categories as not
+ * checked.
+ */
+function withoutUnprovenPasses(report: ReviewReport): ReviewReport {
+  return {
+    ...report,
+    categories: report.categories.map((c) =>
+      c.status === 'passed' ? { ...c, status: 'notChecked' as const } : c,
+    ),
+  };
+}
 
 function loadSavedRuns(): ReviewRun[] {
   try {
@@ -109,6 +134,7 @@ function loadSavedRuns(): ReviewRun[] {
           }
         : {
             ...r,
+            report: r.report && !r.reportSchema ? withoutUnprovenPasses(r.report) : r.report,
             treeId: r.treeId ?? null,
             approval: r.approval ?? null,
             model: r.model ?? null,
@@ -152,6 +178,8 @@ export const useReviewStore = defineStore('review', () => {
   const publishing = ref(false);
   const error = ref<string | null>(null);
   const stoppedChains = ref<string[]>([]);
+  /** Current change-set fingerprint per reviewed session; compared with a run's treeId. */
+  const currentTreeIds = ref<Record<string, string | null>>({});
 
   const autoFixApi = ref(localStorage.getItem(AUTO_FIX_KEY) === '1');
   const autoFixRounds = ref(clampAutoFixRounds(Number(localStorage.getItem(AUTO_FIX_ROUNDS_KEY) ?? 2)));
@@ -419,13 +447,21 @@ export const useReviewStore = defineStore('review', () => {
     }
   }
 
-  async function completeReview(reviewSessionId: string, assistantText: string): Promise<void> {
+  async function completeReview(
+    reviewSessionId: string,
+    assistantText: string,
+    /** The reviewer session's error (quota, auth, crash) when its turn failed. */
+    failure: string | null = null,
+  ): Promise<void> {
     const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
     if (!run || run.status !== 'running') return;
     patch(reviewSessionId, { status: 'done', finishedAt: Date.now() });
     let report: ReviewReport;
     try {
       report = await agentParseReview(assistantText);
+      if (report.parseError && failure?.trim()) {
+        report = { ...report, parseError: `The reviewer stopped with an error: ${failure.trim()}` };
+      }
     } catch (err) {
       report = {
         verdict: 'unknown',
@@ -435,7 +471,7 @@ export const useReviewStore = defineStore('review', () => {
         parseError: formatIpcError(err),
       };
     }
-    patch(reviewSessionId, { report });
+    patch(reviewSessionId, { report, reportSchema: 2 });
     await continueLoop(reviewSessionId);
   }
 
@@ -488,6 +524,88 @@ export const useReviewStore = defineStore('review', () => {
     });
   }
 
+  /**
+   * Stops a running review. The reviewer session stays open for inspection;
+   * the run is marked cancelled so it can't be approved.
+   */
+  async function cancelReview(reviewSessionId: string): Promise<void> {
+    const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
+    if (!run || run.status !== 'running') return;
+    patch(reviewSessionId, {
+      status: 'done',
+      finishedAt: Date.now(),
+      outcome: 'cancelled',
+      report: {
+        verdict: 'unknown',
+        summary: '',
+        findings: [],
+        categories: [],
+        parseError: 'Review cancelled.',
+      },
+      loopEnded: run.autoFixRounds > 0 && !run.loopEnded ? 'Stopped by you.' : run.loopEnded,
+    });
+    if (run.autoFixRounds > 0) stopLoop(run.chainId);
+    if (agents.sessions.some((s) => s.id === reviewSessionId)) {
+      await agents.stopPrompt(reviewSessionId);
+    }
+  }
+
+  /**
+   * The review before this one of the same change set: the previous round of
+   * an auto-fix chain, or the last earlier finished review of the same session.
+   */
+  function previousRound(run: ReviewRun | null): ReviewRun | null {
+    if (!run || run.pull) return null;
+    if (run.round > 1) {
+      const inChain = runs.value.find((r) => r.chainId === run.chainId && r.round === run.round - 1);
+      if (inChain) return inChain;
+    }
+    let best: ReviewRun | null = null;
+    for (const r of runs.value) {
+      if (r === run || r.sourceSessionId !== run.sourceSessionId || r.pull) continue;
+      if (r.status !== 'done' || !r.report || r.report.parseError || r.startedAt >= run.startedAt) continue;
+      if (!best || r.startedAt > best.startedAt) best = r;
+    }
+    return best;
+  }
+
+  /**
+   * Reads the reviewed session's current change-set fingerprint so a review
+   * can show as outdated once files change. Unknown (null) when the session
+   * is closed, for pull reviews, or when Git can't tell.
+   */
+  const treeChecksInFlight = new Set<string>();
+  const lastTreeCheckAt = new Map<string, number>();
+  /** Minimum gap between unforced checks (e.g. on window focus). */
+  const TREE_CHECK_INTERVAL_MS = 5000;
+
+  async function refreshTreeId(run: ReviewRun | null, opts: { force?: boolean } = {}): Promise<void> {
+    if (!run || run.pull || run.scope === 'branch' || run.approval) return;
+    const sid = run.sourceSessionId;
+    if (!agents.sessions.some((s) => s.id === sid)) {
+      currentTreeIds.value = { ...currentTreeIds.value, [sid]: null };
+      return;
+    }
+    if (treeChecksInFlight.has(sid)) return;
+    const last = lastTreeCheckAt.get(sid) ?? 0;
+    if (!opts.force && Date.now() - last < TREE_CHECK_INTERVAL_MS) return;
+    treeChecksInFlight.add(sid);
+    lastTreeCheckAt.set(sid, Date.now());
+    let tree: string | null = null;
+    try {
+      tree = await agentReviewTreeId(sid, run.scope);
+    } catch {
+      tree = null;
+    } finally {
+      treeChecksInFlight.delete(sid);
+    }
+    currentTreeIds.value = { ...currentTreeIds.value, [sid]: tree };
+  }
+
+  function currentTreeIdFor(run: ReviewRun | null): string | null {
+    return run ? (currentTreeIds.value[run.sourceSessionId] ?? null) : null;
+  }
+
   /** Reviews of one chain, oldest first. */
   function chainRuns(chainId: string): ReviewRun[] {
     return runs.value.filter((r) => r.chainId === chainId).sort((a, b) => a.round - b.round);
@@ -504,6 +622,10 @@ export const useReviewStore = defineStore('review', () => {
     if (isLoopActive(run)) return 'The auto-fix loop is still running.';
     if (openFindings(run).length) return 'Fix or dismiss the open findings first.';
     if (!run.treeId) return 'This review has no change-set fingerprint. Run it again.';
+    const current = currentTreeIdFor(run);
+    if (current && current !== run.treeId) {
+      return 'The files changed since this review. Run another review.';
+    }
     if (!agents.sessions.some((s) => s.id === run.sourceSessionId)) {
       return 'Open the session that made these changes to commit them.';
     }
@@ -583,11 +705,17 @@ export const useReviewStore = defineStore('review', () => {
     );
   }
 
-  function dismiss(reviewSessionId: string, findingIds: string[]): void {
+  function dismiss(reviewSessionId: string, findingIds: string[], reason?: string): void {
     const run = runs.value.find((r) => r.reviewSessionId === reviewSessionId);
     if (!run) return;
+    const dismissals = { ...(run.dismissals ?? {}) };
+    const clean = reason?.trim();
+    if (clean) {
+      for (const id of findingIds) dismissals[id] = { reason: clean, at: Date.now() };
+    }
     patch(reviewSessionId, {
       dismissedIds: Array.from(new Set([...run.dismissedIds, ...findingIds])),
+      dismissals,
     });
   }
 
@@ -641,6 +769,11 @@ export const useReviewStore = defineStore('review', () => {
     isLoopActive,
     startReview,
     completeReview,
+    cancelReview,
+    previousRound,
+    refreshTreeId,
+    currentTreeIdFor,
+    currentTreeIds,
     stopLoop,
     chainRuns,
     approvalBlocker,

@@ -1142,6 +1142,14 @@ export async function agentReviewDiffstat(
   return invoke('agent_review_diffstat', { sourceSessionId });
 }
 
+/** Current change-set fingerprint of a session's directory (compare with a review's treeId). */
+export async function agentReviewTreeId(
+  sourceSessionId: string,
+  scope: import('./types').ReviewDiffScope,
+): Promise<string> {
+  return invoke('agent_review_tree_id', { sourceSessionId, scope });
+}
+
 /** Commits reviewed changes; only ever called from the user's "Approve & commit" click. */
 export async function agentReviewCommit(params: {
   sourceSessionId: string | null;

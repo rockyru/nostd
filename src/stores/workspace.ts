@@ -1080,6 +1080,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     scheduleDirtyPersist(target);
   }
 
+  /** Increments on every successful save (lets views re-check changed files). */
+  const saveCount = ref(0);
+
   async function saveActiveTab(force = false): Promise<boolean> {
     const tab = activeTab.value;
     if (!tab) return false;
@@ -1114,6 +1117,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       }
 
       statusMessage.value = `Saved ${result.relativePath} (${result.sizeBytes} B)`;
+      saveCount.value += 1;
       void refreshGit();
       return true;
     } catch (err) {
@@ -1465,6 +1469,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     readSessionText,
     updateTabContent,
     saveActiveTab,
+    saveCount,
     reloadTabFromDisk,
     handleFsChanged,
     closeTab,

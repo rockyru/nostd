@@ -174,7 +174,7 @@ pub struct ReviewFinding {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewCategorySummary {
     pub category: String,
-    /// `passed`, `findings`, or `notChecked`.
+    /// `passed`, `findings`, `notApplicable`, or `notChecked`.
     pub status: String,
     pub count: usize,
 }
@@ -296,12 +296,16 @@ pub fn build_review_request(diff: &ReviewDiff, input: &ReviewRequestInput) -> Re
          ```nostd-review\n\
          {\"verdict\": \"approve\" | \"changes_requested\",\n \
          \"summary\": \"one or two sentences\",\n \
-         \"checked\": [\"requirements\", \"quality\", \"security\", \"performance\", \"maintainability\", \"tests\"],\n \
+         \"checked\": [\"requirements\", \"quality\", \"tests\"],\n \
+         \"notApplicable\": [\"performance\"],\n \
          \"findings\": [{\"severity\": \"critical|high|medium|low|info\", \
          \"category\": \"requirements|quality|security|performance|maintainability|tests\", \
          \"title\": \"short title\", \"file\": \"path/relative/to/repo\", \"line\": 42, \
          \"detail\": \"what is wrong and why it matters\", \"suggestion\": \"how to fix it\"}]}\n\
-         ```\n",
+         ```\n\
+         List a category in `checked` only if you actually reviewed the change for it. Put \
+         categories that do not apply to this change in `notApplicable` (for example \
+         `performance` for a documentation-only change). Leave out anything you did not check.\n",
     );
 
     ReviewRequest {
@@ -319,6 +323,8 @@ struct RawReport {
     verdict: Option<String>,
     summary: Option<String>,
     checked: Option<Vec<String>>,
+    #[serde(default, alias = "not_applicable", rename = "notApplicable")]
+    not_applicable: Option<Vec<String>>,
     findings: Option<Vec<RawFinding>>,
 }
 
@@ -447,14 +453,24 @@ pub fn parse_review_report(agent_output: &str) -> ReviewReport {
         .iter()
         .map(|c| parse_category(Some(c)))
         .collect();
+    let not_applicable: Vec<String> = raw
+        .not_applicable
+        .unwrap_or_default()
+        .iter()
+        .map(|c| parse_category(Some(c)))
+        .collect();
+    // A category passes only when the reviewer said it checked it; silence is
+    // "not checked", never "passed".
     let categories = REVIEW_CATEGORIES
         .iter()
         .map(|cat| {
             let count = findings.iter().filter(|f| f.category == *cat).count();
             let status = if count > 0 {
                 "findings"
-            } else if checked.is_empty() || checked.iter().any(|c| c == cat) {
+            } else if checked.iter().any(|c| c == cat) {
                 "passed"
+            } else if not_applicable.iter().any(|c| c == cat) {
+                "notApplicable"
             } else {
                 "notChecked"
             };
@@ -613,6 +629,36 @@ mod tests {
             .unwrap();
         assert_eq!(q.status, "passed");
         assert_eq!(s.status, "notChecked");
+    }
+
+    #[test]
+    fn categories_never_pass_without_the_reviewer_saying_it_checked_them() {
+        // No `checked` list at all: nothing is reported as passed.
+        let silent =
+            parse_review_report("```nostd-review\n{\"verdict\":\"approve\",\"findings\":[]}\n```");
+        assert!(silent.categories.iter().all(|c| c.status == "notChecked"));
+
+        let out = "```nostd-review\n{\"verdict\":\"approve\",\"checked\":[\"quality\",\"tests\"],\"notApplicable\":[\"performance\"],\"findings\":[]}\n```";
+        let r = parse_review_report(out);
+        let status = |cat: &str| {
+            r.categories
+                .iter()
+                .find(|c| c.category == cat)
+                .map(|c| c.status.clone())
+                .unwrap()
+        };
+        assert_eq!(status("quality"), "passed");
+        assert_eq!(status("performance"), "notApplicable");
+        assert_eq!(status("security"), "notChecked");
+
+        let snake = "```nostd-review\n{\"not_applicable\":[\"security\"],\"findings\":[]}\n```";
+        let r = parse_review_report(snake);
+        let sec = r
+            .categories
+            .iter()
+            .find(|c| c.category == "security")
+            .unwrap();
+        assert_eq!(sec.status, "notApplicable");
     }
 
     #[test]

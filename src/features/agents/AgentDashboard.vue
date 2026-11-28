@@ -76,6 +76,7 @@ import {
   type ExecutionTimelineSummary,
 } from '../../utils/executionTimeline';
 import { computeOrchestrationSnapshot, formatActivitySummary } from '../../utils/orchestrationGraph';
+import { reviewLifecycle } from '../../utils/reviewLifecycle';
 import { resolveSessionStatus } from '../../utils/sessionStatus';
 import { claudeContextTokens } from '../../utils/claudeUsage';
 import { CODEX_RATE_LIMITS_METHOD, CODEX_USAGE_METHOD, codexUsage } from '../../utils/codexUsage';
@@ -168,7 +169,7 @@ watch(orchestrationCanvasOpen, (open) => {
   else window.removeEventListener('keydown', onCanvasKeydown, true);
 });
 onBeforeUnmount(() => window.removeEventListener('keydown', onCanvasKeydown, true));
-const inspectorWidth = ref(310);
+const inspectorWidth = ref(320);
 let inspectorResizeCleanup: (() => void) | null = null;
 
 function startInspectorResize(ev: MouseEvent): void {
@@ -178,7 +179,7 @@ function startInspectorResize(ev: MouseEvent): void {
   const startW = inspectorWidth.value;
   const onMove = (moveEv: MouseEvent) => {
     const delta = startX - moveEv.clientX;
-    inspectorWidth.value = Math.max(240, Math.min(640, startW + delta));
+    inspectorWidth.value = Math.max(260, Math.min(640, startW + delta));
   };
   const onUp = () => {
     window.removeEventListener('mousemove', onMove);
@@ -2092,6 +2093,7 @@ const orchestrationSnapshot = computed(() => {
     providerLabel,
     isLoading: agents.loading,
     elapsedLabel,
+    review: reviewState.value,
   });
 });
 const orchestrationActivityLabel = computed(() =>
@@ -2100,6 +2102,23 @@ const orchestrationActivityLabel = computed(() =>
 // --- Code review (user-triggered, read-only) ---
 const reviewRun = computed(() => review.latestFor(agents.activeSessionId));
 const reviewOpenFindings = computed(() => review.openFindings(reviewRun.value));
+const reviewCurrentTreeId = computed(() => review.currentTreeIdFor(reviewRun.value));
+const reviewState = computed(() =>
+  reviewLifecycle({
+    run: reviewRun.value,
+    openCount: reviewOpenFindings.value.length,
+    currentTreeId: reviewCurrentTreeId.value,
+  }),
+);
+/** The open chat is the session whose changes the review covers. */
+const reviewViewingSource = computed(() =>
+  reviewRun.value
+    ? reviewRun.value.sourceSessionId === agents.activeSessionId
+    : !review.isReviewSession(agents.activeSessionId),
+);
+const reviewSourceOpen = computed(
+  () => !reviewRun.value || agents.sessions.some((s) => s.id === reviewRun.value?.sourceSessionId),
+);
 const reviewDefaultDepth = computed<ReviewDepth>(() => reviewDepthForWorkflow(workflowConfig.value));
 const viewingReviewSession = computed(() => review.isReviewSession(agents.activeSessionId));
 const reviewKey = computed(() => reviewStrategyKey(workflowConfig.value));
@@ -2191,9 +2210,35 @@ watch(
     const run = review.latestFor(sid);
     if (!run || run.reviewSessionId !== sid || run.status !== 'running') return;
     if (!items.some((it) => it.kind === 'user')) return;
-    void review.completeReview(sid, lastTurnAssistantText(items));
+    const failure = agents.sessions.find((s) => s.id === sid)?.lastError ?? null;
+    void review.completeReview(sid, lastTurnAssistantText(items), failure);
   },
 );
+
+// Re-read the change-set fingerprint so a review shows as outdated once the
+// files change: when Review or Orchestration is shown, a review finishes, or
+// a turn ends (the agent may have edited files).
+function refreshReviewTreeId(force = true): void {
+  const run = reviewRun.value;
+  const visible = inspectorTab.value === 'review' || inspectorTab.value === 'orchestration';
+  if (!visible || agents.loading || run?.status !== 'done') return;
+  void review.refreshTreeId(run, { force });
+}
+const refreshReviewTreeIdOnFocus = (): void => refreshReviewTreeId(false);
+watch(
+  [
+    () => inspectorTab.value,
+    () => reviewRun.value?.reviewSessionId,
+    () => reviewRun.value?.status,
+    () => agents.loading,
+    () => workspace.saveCount,
+  ],
+  () => refreshReviewTreeId(),
+  { immediate: true },
+);
+// Files may also change outside nostd (another editor, a terminal); throttled.
+onMounted(() => window.addEventListener('focus', refreshReviewTreeIdOnFocus));
+onBeforeUnmount(() => window.removeEventListener('focus', refreshReviewTreeIdOnFocus));
 
 const orchestrationRunning = computed(
   () => agents.loading && orchestrationSnapshot.value.activity.running > 0,
@@ -3181,9 +3226,11 @@ const orchestrationRunning = computed(
             :aria-selected="inspectorTab === 'orchestration'"
             class="insp-tab"
             :class="{ active: inspectorTab === 'orchestration' }"
+            :aria-label="orchestrationRunning ? 'Orchestration, running' : 'Orchestration'"
             @click="inspectorTab = 'orchestration'"
           >
-            Orchestration
+            <span class="insp-tab-long">Orchestration</span>
+            <span class="insp-tab-short" aria-hidden="true">Workflow</span>
             <span
               v-if="orchestrationRunning"
               class="insp-tab-dot"
@@ -3519,18 +3566,18 @@ const orchestrationRunning = computed(
           />
           <label class="orch-pin-toggle">
             <input v-model="orchestrationPinned" type="checkbox" />
-            Pin to Context tab
+            Pin summary to Context
           </label>
-          <p class="orch-inspector-note">
-            Active strategy: <strong>{{ orchestrationSnapshot.strategyLabel }}</strong>. Same-provider
-            execution keeps subagents, reasoning effort, and context compaction within your chosen provider.
-          </p>
         </div>
 
         <div v-show="inspectorTab === 'review'" class="insp-scroll">
           <CodeReviewPanel
             :run="reviewRun"
-            :open-findings="reviewOpenFindings"
+            :previous-run="review.previousRound(reviewRun)"
+            :current-tree-id="reviewCurrentTreeId"
+            :viewing-source="reviewViewingSource"
+            :source-open="reviewSourceOpen"
+            :git-available="sessionEnv?.sessionId === agents.activeSessionId ? sessionEnv.isRepo : workspace.repoIsGit()"
             :default-depth="reviewDefaultDepth"
             :strategy-label="orchestrationSnapshot.strategyLabel"
             :provider-label="reviewerLabel"
@@ -3547,7 +3594,6 @@ const orchestrationRunning = computed(
             :auto-fix-rounds="review.autoFixRounds"
             :max-auto-fix-rounds="review.maxAutoFixRounds"
             :loop-active="review.isLoopActive(reviewRun)"
-            :below-threshold="review.belowThresholdCount(reviewRun)"
             :approval-blocker="review.approvalBlocker(reviewRun)"
             :default-commit-message="review.defaultCommitMessage(reviewRun)"
             :committing="review.committing"
@@ -3562,7 +3608,8 @@ const orchestrationRunning = computed(
             @start="onStartReview"
             @open-session="agents.openSession"
             @open-file="onOpenReviewFile"
-            @dismiss="(ids) => reviewRun && review.dismiss(reviewRun.reviewSessionId, ids)"
+            @dismiss="(ids, reason) => reviewRun && review.dismiss(reviewRun.reviewSessionId, ids, reason)"
+            @cancel="review.cancelReview"
             @fix="onFixReviewFindings"
           />
         </div>
@@ -5459,8 +5506,10 @@ const orchestrationRunning = computed(
 
 
 .inspector-rail {
-  width: 310px;
+  width: 320px;
+  min-width: 260px;
   flex-shrink: 0;
+  container: inspector / inline-size;
   border-left: 1px solid var(--border-subtle);
   background: var(--bg-sidebar);
   display: flex;
@@ -5656,11 +5705,20 @@ const orchestrationRunning = computed(
 .insp-tabs {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 0 14px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+
+.insp-tab-short {
+  display: none;
+}
+
+
 
 .insp-tab {
   background: transparent;
@@ -5703,6 +5761,28 @@ const orchestrationRunning = computed(
   font-size: 10.5px;
   color: var(--status-awaiting);
   font-variant-numeric: tabular-nums;
+}
+
+/* Narrow inspector (down to its 260px minimum): keep all four tabs visible. */
+@container inspector (max-width: 300px) {
+  .insp-tabs {
+    gap: 4px;
+    padding: 0 10px;
+  }
+
+  .insp-tab {
+    padding-left: 0;
+    padding-right: 0;
+    font-size: 11px;
+  }
+
+  .insp-tab-long {
+    display: none;
+  }
+
+  .insp-tab-short {
+    display: inline;
+  }
 }
 
 .review-banner {
@@ -5820,10 +5900,10 @@ const orchestrationRunning = computed(
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 16px;
 }
 
 .insp-term-pane {

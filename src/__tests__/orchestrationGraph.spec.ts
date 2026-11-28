@@ -137,7 +137,7 @@ describe('orchestrationGraph', () => {
       elapsedLabel: '00:07',
     });
     expect(snap.activity).toEqual({ running: 1, completed: 1, queued: 1, active: true });
-    expect(formatActivitySummary(snap.activity)).toBe('1 running · 1 completed · 1 queued');
+    expect(formatActivitySummary(snap.activity)).toBe('1 running · 1 completed · 1 not observed');
     expect(formatActivitySummary({ running: 0, completed: 0, queued: 0, active: false })).toBe('Idle');
   });
 
@@ -153,5 +153,100 @@ describe('orchestrationGraph', () => {
       elapsedLabel: '00:03',
     });
     expect(snap.subagents[0]).toMatchObject({ status: 'failed', statusLabel: 'Failed' });
+  });
+  it('adds the Independent review stage from the review lifecycle', () => {
+    const base = {
+      items: [{ id: 'u1', kind: 'user' }],
+      workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+      providerLabel: 'Claude Code',
+      isLoading: false,
+      elapsedLabel: '00:00',
+    };
+    const snap = (review: Parameters<typeof computeOrchestrationSnapshot>[0]['review']) =>
+      computeOrchestrationSnapshot({ ...base, review }).stages[3];
+    expect(computeOrchestrationSnapshot(base).stages).toHaveLength(3);
+    expect(snap('notReviewed')).toMatchObject({ id: 'review', status: 'queued', statusLabel: 'Not reviewed' });
+    expect(snap('reviewing')).toMatchObject({ status: 'running', statusLabel: 'Reviewing' });
+    expect(snap('changesRequested')).toMatchObject({ status: 'attention', statusLabel: 'Changes requested' });
+    expect(snap('outdated')).toMatchObject({ status: 'attention', statusLabel: 'Review outdated' });
+    expect(snap('readyForApproval')).toMatchObject({ status: 'completed' });
+    expect(snap('failed')).toMatchObject({ status: 'failed' });
+    expect(computeOrchestrationSnapshot({ ...base, review: 'committed' }).totalStages).toBe(4);
+  });
+
+  it('flags parallel work and skipped stages instead of implying a sequence', () => {
+    const run = (items: Parameters<typeof computeOrchestrationSnapshot>[0]['items'], isLoading = false) =>
+      computeOrchestrationSnapshot({
+        items: [{ id: 'u1', kind: 'user' }, ...items],
+        workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+        providerLabel: 'Claude Code',
+        isLoading,
+        elapsedLabel: '00:00',
+      });
+    // Read then edit: in order.
+    expect(
+      run([
+        { id: 'r1', kind: 'tool', title: 'Read a.ts', status: 'completed', raw: { kind: 'read' } },
+        { id: 'e1', kind: 'tool', title: 'Edit a.ts', status: 'completed', diffs: [{}] },
+      ]).ordering,
+    ).toBe('sequential');
+    // Tests ran with no edit at all: a skipped stage, not parallel work.
+    const skipped = run([
+      { id: 'r1', kind: 'tool', title: 'Read a.ts', status: 'completed', raw: { kind: 'read' } },
+      { id: 'c1', kind: 'tool', title: 'pnpm test', status: 'completed', raw: { kind: 'execute' } },
+    ]);
+    expect(skipped.ordering).toBe('sequential');
+    expect(skipped.skippedStages).toBe(true);
+    expect(skipped.stages[1]).toMatchObject({ status: 'queued', statusLabel: 'Not observed', subtitle: 'No edits observed' });
+    // Editing and testing at the same time.
+    expect(
+      run(
+        [
+          { id: 'e1', kind: 'tool', title: 'Edit a.ts', status: 'in_progress', diffs: [{}] },
+          { id: 'c1', kind: 'tool', title: 'pnpm test', status: 'in_progress', raw: { kind: 'execute' } },
+        ],
+        true,
+      ).ordering,
+    ).toBe('overlapping');
+  });
+
+  it('never marks Research done without a read or search', () => {
+    const snap = computeOrchestrationSnapshot({
+      items: [
+        { id: 'u1', kind: 'user' },
+        { id: 't1', kind: 'thought', text: 'thinking' },
+        { id: 'e1', kind: 'tool', title: 'Edit a.ts', status: 'completed', diffs: [{}] },
+        { id: 'a1', kind: 'assistant', text: 'Done.' },
+      ],
+      workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+      providerLabel: 'Claude Code',
+      isLoading: false,
+      elapsedLabel: '00:02',
+    });
+    expect(snap.stages.map((s) => s.status)).toEqual(['queued', 'completed', 'queued']);
+    expect(snap.stages[0].subtitle).toBe('No file reads observed');
+  });
+
+  it('reports the running tool step as the current activity, only while running', () => {
+    const items = [
+      { id: 'u1', kind: 'user' },
+      { id: 'e1', kind: 'tool', title: 'Edit orchestrationGraph.ts', status: 'in_progress', diffs: [{}] },
+    ];
+    const live = computeOrchestrationSnapshot({
+      items,
+      workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+      providerLabel: 'Claude Code',
+      isLoading: true,
+      elapsedLabel: '00:05',
+    });
+    expect(live.currentActivity).toEqual({ title: 'Edit orchestrationGraph.ts', stage: 'implementation' });
+    const idle = computeOrchestrationSnapshot({
+      items,
+      workflow: DEFAULT_AGENT_WORKFLOW_CONFIG,
+      providerLabel: 'Claude Code',
+      isLoading: false,
+      elapsedLabel: '00:05',
+    });
+    expect(idle.currentActivity).toBeNull();
   });
 });
