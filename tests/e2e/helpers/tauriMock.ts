@@ -934,6 +934,8 @@ export async function installTauriMock(
             sessions.delete(String(args.sessionId ?? ''));
             return null;
           }
+          case 'agent_reveal_session_folder':
+            return null;
           case 'agent_set_model':
           case 'agent_set_approval_mode':
             return sessions.get(String(args.sessionId ?? ''))?.summary ?? null;

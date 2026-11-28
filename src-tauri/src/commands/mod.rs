@@ -1776,6 +1776,20 @@ pub async fn agent_get_session(
     .map_err(|e| AppError::AgentError(format!("Agent session read failed: {e}")))?
 }
 
+/// Shows a live agent session's working folder in the system file manager.
+/// Takes a session id, not a path, so only folders an agent already runs in
+/// can be revealed.
+#[tauri::command]
+pub fn agent_reveal_session_folder(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), AppError> {
+    let workdir = state.agents.session_workdir(&session_id)?;
+    let dir = std::fs::canonicalize(&workdir)
+        .map_err(|_| AppError::NotFound(format!("Session folder {workdir}")))?;
+    crate::platform::reveal_in_file_manager(&dir)
+}
+
 #[tauri::command]
 pub fn agent_close_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
     state.agents.close_session(&session_id)

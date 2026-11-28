@@ -267,6 +267,52 @@ pub fn open_url_in_browser(url: &str) -> Result<(), AppError> {
     }
 }
 
+/// Shows a directory in the system file manager (Finder, Explorer, or the
+/// desktop's default). On macOS `open -R` reveals it in its parent, so a
+/// folder that happens to be an app bundle is never launched.
+pub fn reveal_in_file_manager(dir: &std::path::Path) -> Result<(), AppError> {
+    if !dir.is_dir() {
+        return Err(AppError::InvalidPath("Folder no longer exists".into()));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let explorer = PathBuf::from(r"C:\Windows\explorer.exe");
+        let bin = if explorer.is_file() {
+            explorer
+        } else {
+            PathBuf::from("explorer.exe")
+        };
+        // Explorer exits with 1 even on success, so only spawn failures count.
+        Command::new(bin)
+            .arg(dir)
+            .spawn()
+            .map_err(|e| AppError::Io(format!("Failed to open Explorer: {e}")))?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = Command::new("/usr/bin/open");
+            c.arg("-R");
+            c
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut cmd = Command::new("/usr/bin/xdg-open");
+        let status = cmd
+            .arg(dir)
+            .status()
+            .map_err(|e| AppError::Io(format!("Failed to open file manager: {e}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(AppError::Io("File manager open command failed".into()))
+        }
+    }
+}
+
 pub fn terminate_process_group(pid: u32, force: bool) {
     #[cfg(unix)]
     {

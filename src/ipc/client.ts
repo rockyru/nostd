@@ -902,6 +902,11 @@ export async function agentCloseSession(sessionId: string): Promise<void> {
   return invoke<void>('agent_close_session', { sessionId });
 }
 
+/** Shows a live session's working folder in Finder / Explorer / the file manager. */
+export async function agentRevealSessionFolder(sessionId: string): Promise<void> {
+  return invoke<void>('agent_reveal_session_folder', { sessionId });
+}
+
 export async function agentSetModel(sessionId: string, modelId: string): Promise<void> {
   return invoke<void>('agent_set_model', { sessionId, modelId });
 }
