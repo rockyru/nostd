@@ -113,6 +113,22 @@ function normalizeWorkspaceRoot(workspaceRoot?: string | null): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
+/**
+ * The home directory implied by a workspace root under `/Users/<name>` or
+ * `/home/<name>`, so `~/…` paths written by agents can be matched. Null when
+ * the root is not under a home directory.
+ */
+function homeFromRoot(root: string | null): string | null {
+  const m = root?.match(/^(\/Users\/[^/]+|\/home\/[^/]+)(?=\/|$)/);
+  return m ? m[1] : null;
+}
+
+/** Expands a leading `~/` with the home directory implied by the workspace root. */
+function expandTilde(path: string, root: string | null): string {
+  const home = homeFromRoot(root);
+  return home && path.startsWith('~/') ? `${home}${path.slice(1)}` : path;
+}
+
 function toRelativeFileTarget(rawPath: string, workspaceRoot?: string | null): string {
   const cleaned = rawPath.replace(/\\/g, '/');
   const root = normalizeWorkspaceRoot(workspaceRoot);
@@ -232,14 +248,15 @@ export function renderInlineMarkdown(text: string, workspaceRoot?: string | null
     : null;
 
   // 3. Inline code spans (turn workspace-rooted absolute paths into clickable filename chips)
-  staged = staged.replace(/`([^`]+)`/g, (_m, code: string) => {
+  staged = staged.replace(/`([^`]+)`/g, (_m, rawCode: string) => {
+    const code = expandTilde(rawCode, root);
     if (root && code.startsWith(`${root}/`) && !/\s/.test(code)) {
       const m = code.match(/^(.+?)(?::(\d+)(?::\d+)?)?$/);
       if (m) {
         return hold(renderFileChip(m[1], root, undefined, m[2] ? Number(m[2]) : null));
       }
     }
-    return hold(`<code>${escapeHtml(code)}</code>`);
+    return hold(`<code>${escapeHtml(rawCode)}</code>`);
   });
 
   // 4. Bare http(s) URLs in plain prose -> anchor (code spans are already held)
@@ -248,7 +265,21 @@ export function renderInlineMarkdown(text: string, workspaceRoot?: string | null
     return `${hold(renderExternalLink(url, url))}${full.slice(url.length)}`;
   });
 
-  // 5. Bare workspace absolute paths in plain prose
+  // 5. Bare workspace absolute (or `~/`) paths in plain prose
+  const home = homeFromRoot(root);
+  const tildePathRe =
+    root && home
+      ? new RegExp(`~${escapeRegExp(root.slice(home.length))}/([^\\s\`'"()<>\\[\\]{},;]+)`, 'g')
+      : null;
+  if (tildePathRe && root) {
+    staged = staged.replace(tildePathRe, (full: string) => {
+      const cleaned = full.replace(/[.)]+$/, '');
+      const trailing = full.slice(cleaned.length);
+      const m = expandTilde(cleaned, root).match(/^(.+?)(?::(\d+)(?::\d+)?)?$/);
+      if (!m) return full;
+      return `${hold(renderFileChip(m[1], root, undefined, m[2] ? Number(m[2]) : null))}${trailing}`;
+    });
+  }
   if (absPathRe && root) {
     staged = staged.replace(absPathRe, (full: string) => {
       const cleaned = full.replace(/[.)]+$/, '');
