@@ -204,4 +204,24 @@ describe('ExecutionSettings', () => {
     await flushPromises();
     expect(select).toHaveBeenCalledWith('codex', 'work');
   });
+
+  it('shows each account\'s login and only urges Sign in when it is missing', async () => {
+    const { wrapper, agents } = await setup(claude);
+    agents.profilesByProvider = {
+      'claude-terminal': [
+        profile('claude-terminal', 'default', 'Default'),
+        { ...profile('claude-terminal', 'in', 'In'), signedIn: true },
+        { ...profile('claude-terminal', 'out', 'Out'), signedIn: false },
+      ],
+    } as never;
+    await wrapper.find('[data-testid="composer-execution-settings"]').trigger('click');
+    await wrapper.find('[data-testid="execution-account"]').trigger('click');
+    expect(wrapper.find('[data-testid="account-login-in"]').text()).toBe('Signed in');
+    expect(wrapper.find('[data-testid="account-login-out"]').text()).toBe('Not signed in');
+    expect(wrapper.find('[data-testid="account-login-default"]').exists()).toBe(false);
+    const buttons = wrapper.findAll('.xs-mini').filter((b) => !b.text().includes('×'));
+    expect(buttons.map((b) => b.text())).toEqual(['Re-sign in', 'Sign in']);
+    expect(buttons[0].classes()).toContain('quiet');
+    expect(buttons[1].classes()).toContain('prominent');
+  });
 });

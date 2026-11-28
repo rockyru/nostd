@@ -16,6 +16,11 @@ pub struct AgentAccountProfile {
     pub label: String,
     pub config_dir: Option<String>,
     pub is_default: bool,
+    /// Whether the account has a saved login. `None` when nostd can't tell
+    /// (the default account, or a provider whose login it doesn't know).
+    /// Worked out on listing; never stored in the manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -31,6 +36,33 @@ fn default_profile(provider: Provider) -> AgentAccountProfile {
         label: "Default".to_string(),
         config_dir: None,
         is_default: true,
+        signed_in: None,
+    }
+}
+
+/// Looks for a saved login in a profile's config directory without reading
+/// any credential: Claude Code records the signed-in account in
+/// `.claude.json` (`oauthAccount`; the token itself is in the keychain or
+/// `.credentials.json`), Codex writes `auth.json`.
+fn detect_signed_in(provider: Provider, dir: &Path) -> Option<bool> {
+    match provider {
+        Provider::ClaudeTerminal => {
+            if dir.join(".credentials.json").is_file() {
+                return Some(true);
+            }
+            let Ok(raw) = fs::read_to_string(dir.join(".claude.json")) else {
+                return Some(false);
+            };
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                return Some(false);
+            };
+            Some(
+                json.get("oauthAccount")
+                    .is_some_and(|v| v.is_object() && v.as_object().is_some_and(|o| !o.is_empty())),
+            )
+        }
+        Provider::Codex => Some(dir.join("auth.json").is_file()),
+        _ => None,
     }
 }
 
@@ -108,8 +140,12 @@ fn list_profiles_in(
 ) -> Result<Vec<AgentAccountProfile>, AppError> {
     let manifest = load_manifest_from(base_dir)?;
     let mut out = vec![default_profile(provider)];
-    for p in manifest.profiles {
+    for mut p in manifest.profiles {
         if p.provider == provider {
+            p.signed_in = p
+                .config_dir
+                .as_deref()
+                .and_then(|dir| detect_signed_in(provider, Path::new(dir)));
             out.push(p);
         }
     }
@@ -155,6 +191,7 @@ fn create_profile_in(
         label: clean_label.to_string(),
         config_dir: Some(profile_dir.to_string_lossy().to_string()),
         is_default: false,
+        signed_in: None,
     };
     manifest.profiles.push(profile.clone());
     save_manifest_to(base_dir, &manifest)?;
@@ -431,5 +468,61 @@ mod tests {
             "../x"
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod signed_in_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn reports_whether_each_account_has_a_saved_login() {
+        let dir = tempdir().expect("tempdir");
+        let base = dir.path();
+        let claude_in = create_profile_in(base, Provider::ClaudeTerminal, "In").expect("create");
+        let claude_out = create_profile_in(base, Provider::ClaudeTerminal, "Out").expect("create");
+        let claude_file =
+            create_profile_in(base, Provider::ClaudeTerminal, "File").expect("create");
+        let in_dir = PathBuf::from(claude_in.config_dir.clone().unwrap());
+        fs::write(
+            in_dir.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"x"},"numStartups":3}"#,
+        )
+        .unwrap();
+        let out_dir = PathBuf::from(claude_out.config_dir.clone().unwrap());
+        fs::write(out_dir.join(".claude.json"), r#"{"oauthAccount":null}"#).unwrap();
+        let file_dir = PathBuf::from(claude_file.config_dir.clone().unwrap());
+        fs::write(file_dir.join(".credentials.json"), "{}").unwrap();
+
+        let listed = list_profiles_in(base, Provider::ClaudeTerminal).expect("list");
+        let by_label = |l: &str| listed.iter().find(|p| p.label == l).unwrap().signed_in;
+        assert_eq!(by_label("Default"), None);
+        assert_eq!(by_label("In"), Some(true));
+        assert_eq!(by_label("Out"), Some(false));
+        assert_eq!(by_label("File"), Some(true));
+
+        let codex = create_profile_in(base, Provider::Codex, "Cx").expect("create");
+        let codex_dir = PathBuf::from(codex.config_dir.clone().unwrap());
+        assert_eq!(
+            list_profiles_in(base, Provider::Codex).unwrap()[1].signed_in,
+            Some(false)
+        );
+        fs::write(codex_dir.join("auth.json"), "{}").unwrap();
+        assert_eq!(
+            list_profiles_in(base, Provider::Codex).unwrap()[1].signed_in,
+            Some(true)
+        );
+
+        let agy = create_profile_in(base, Provider::Antigravity, "Agy").expect("create");
+        assert!(agy.signed_in.is_none());
+        assert_eq!(
+            list_profiles_in(base, Provider::Antigravity).unwrap()[1].signed_in,
+            None
+        );
+
+        // The status is never written to the manifest.
+        let manifest = fs::read_to_string(base.join("profiles.json")).unwrap();
+        assert!(!manifest.contains("signedIn"));
     }
 }

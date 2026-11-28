@@ -459,6 +459,8 @@ export interface AgentAccountProfile {
   label: string;
   configDir: string | null;
   isDefault: boolean;
+  /** Has a saved login; absent when nostd can't tell (default account, Antigravity). */
+  signedIn?: boolean;
 }
 
 export interface GitHubRepoSlug {

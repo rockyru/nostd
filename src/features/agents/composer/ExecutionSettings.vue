@@ -326,18 +326,35 @@ const STRATEGY_IDS: CanonicalExecutionStrategyId[] = ['performance', 'balanced',
                   :aria-pressed="draft.profileId === prof.id"
                   @click="pickAccount(prof.id)"
                 >
-                  <span>{{ prof.label }}</span>
+                  <span class="xs-account-name">
+                    <span>{{ prof.label }}</span>
+                    <span
+                      v-if="prof.signedIn !== undefined && prof.signedIn !== null"
+                      class="xs-login"
+                      :class="{ out: !prof.signedIn }"
+                      :data-testid="`account-login-${prof.id}`"
+                    >
+                      {{ prof.signedIn ? 'Signed in' : 'Not signed in' }}
+                    </span>
+                  </span>
                   <span class="xs-muted">{{ accountTags(prof.id) }}</span>
                 </button>
                 <button
                   v-if="!prof.isDefault"
                   type="button"
                   class="xs-mini"
+                  :class="{ quiet: prof.signedIn === true, prominent: prof.signedIn === false }"
                   :disabled="otherChangesPending"
-                  :title="otherChangesPending ? 'Apply or cancel your changes first' : 'Open a terminal to sign in to this account'"
+                  :title="
+                    otherChangesPending
+                      ? 'Apply or cancel your changes first'
+                      : prof.signedIn
+                        ? 'Already signed in. Sign in again if the login expired or to switch accounts.'
+                        : 'Open a terminal to sign in to this account'
+                  "
                   @click="signIn(prof.id, prof.label)"
                 >
-                  Sign in
+                  {{ prof.signedIn ? 'Re-sign in' : 'Sign in' }}
                 </button>
                 <button
                   v-if="!prof.isDefault"
@@ -745,6 +762,33 @@ const STRATEGY_IDS: CanonicalExecutionStrategyId[] = ['performance', 'balanced',
   font-size: 10.5px;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.xs-account-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.xs-login {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.xs-login.out {
+  color: var(--warn);
+}
+
+.xs-mini.quiet {
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.xs-mini.prominent {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .xs-mini:disabled {
