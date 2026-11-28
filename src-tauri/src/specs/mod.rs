@@ -12,7 +12,9 @@
 pub mod files;
 pub mod parser;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 
@@ -121,6 +123,47 @@ fn diag(severity: Severity, code: &'static str, message: String) -> Diagnostic {
     }
 }
 
+/// In-process locks serialising work on one repository's spec numbering
+/// (`repo:<root>`) or one spec folder (`spec:<root>/<rel_dir>`): number
+/// selection + folder creation, and read / hash compare / write / re-index.
+/// Other processes are not covered (the hash check still catches them).
+fn named_lock(key: String) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    // Drop entries nobody holds so the map stays bounded.
+    if guard.len() > 1_024 {
+        guard.retain(|_, v| Arc::strong_count(v) > 1);
+    }
+    guard.entry(key).or_default().clone()
+}
+
+fn repo_lock(root: &Path) -> Arc<Mutex<()>> {
+    named_lock(format!("repo:{}", root.display()))
+}
+
+fn spec_lock(root: &Path, rel: &str) -> Arc<Mutex<()>> {
+    named_lock(format!("spec:{}/{rel}", root.display()))
+}
+
+/// Line endings the editor should save with (browsers normalise textarea
+/// text to LF).
+#[derive(Debug, Clone, Copy, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LineEnding {
+    Lf,
+    Crlf,
+}
+
+/// Converts editor text to `ending`. `Crlf` turns every LF (or existing
+/// CRLF) into CRLF; `Lf` leaves the text as sent.
+pub fn apply_line_ending(text: &str, ending: LineEnding) -> String {
+    match ending {
+        LineEnding::Lf => text.to_string(),
+        LineEnding::Crlf => text.replace("\r\n", "\n").replace('\n', "\r\n"),
+    }
+}
+
 /// What one full read of a spec folder produced.
 struct FolderRead {
     spec_id: String,
@@ -128,8 +171,23 @@ struct FolderRead {
     manifest: Option<Result<Manifest, String>>,
 }
 
-/// Re-reads and re-indexes one spec folder. `None` when it does not exist.
+/// Re-reads and re-indexes one spec folder under its lock, so a scan never
+/// applies a read older than a concurrent save. `None` when it is gone.
 fn index_folder(
+    storage: &StorageService,
+    workspace_id: &str,
+    repo_id: &str,
+    root: &Path,
+    name: &str,
+    note: &str,
+) -> Result<Option<FolderRead>, AppError> {
+    let lock = spec_lock(root, &files::rel_dir(name));
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    index_folder_locked(storage, workspace_id, repo_id, root, name, note)
+}
+
+/// [`index_folder`] for callers already holding the spec lock.
+fn index_folder_locked(
     storage: &StorageService,
     workspace_id: &str,
     repo_id: &str,
@@ -377,7 +435,7 @@ pub fn get_spec(
                 "Changed on disk",
             )? {
                 None => {
-                    storage.mark_missing_specs(workspace_id, &summary.home_repo_id, &[])?;
+                    storage.mark_spec_missing(workspace_id, spec_id)?;
                     diagnostics.push(diag(
                         Severity::Warning,
                         "folder_missing",
@@ -410,6 +468,18 @@ pub fn get_spec(
             "spec.md is not valid UTF-8; invalid bytes are shown as replacement characters".into(),
         ));
     }
+    let dups = storage.duplicate_spec_dirs(workspace_id, &summary)?;
+    if !dups.is_empty() {
+        diagnostics.push(diag(
+            Severity::Warning,
+            "duplicate_spec_id",
+            format!(
+                "{} is also used by {}; rename one folder to a free number",
+                summary.spec_key,
+                dups.join(", ")
+            ),
+        ));
+    }
     let parsed = parsed.unwrap_or_default();
     let mut all = parsed.diagnostics.clone();
     all.extend(diagnostics);
@@ -437,6 +507,8 @@ pub fn create_spec(
 ) -> Result<SpecDetail, AppError> {
     let title = validate_spec_title(title)?;
     let home = resolve_home(storage, workspace_id, home_repo_id)?;
+    let lock = repo_lock(&home.root);
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let specs = files::specs_root(&home.root, true)?
         .ok_or_else(|| AppError::Io("Could not create .nostd/specs".into()))?;
     // Index what is already there so the number is the true max + 1.
@@ -472,6 +544,7 @@ pub fn create_spec(
     .ok_or_else(|| AppError::NotFound(name.clone()))?;
     let summary = storage.spec_summary(workspace_id, &read.spec_id)?;
     write_manifest(storage, &summary, &home)?;
+    drop(guard);
     get_spec(storage, workspace_id, &read.spec_id)
 }
 
@@ -484,7 +557,16 @@ pub fn save_spec_file(
     file: SpecFileKind,
     content: &str,
     expected_hash: Option<&str>,
+    line_ending: Option<LineEnding>,
 ) -> Result<SpecDetail, AppError> {
+    let converted;
+    let content = match line_ending {
+        Some(e) => {
+            converted = apply_line_ending(content, e);
+            converted.as_str()
+        }
+        None => content,
+    };
     let summary = storage.spec_summary(workspace_id, spec_id)?;
     if summary.archived {
         return Err(AppError::InvalidInput(
@@ -498,9 +580,20 @@ pub fn save_spec_file(
         });
     }
     let home = resolve_home(storage, workspace_id, &summary.home_repo_id)?;
+    let lock = spec_lock(&home.root, &summary.rel_dir);
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let dir = files::spec_dir(&home.root, &summary.rel_dir)?
         .ok_or_else(|| AppError::NotFound(summary.rel_dir.clone()))?;
     let current = files::read_file(&dir, file.as_str(), MAX_SPEC_FILE_BYTES)?;
+    if current
+        .as_ref()
+        .is_some_and(|f| std::str::from_utf8(&f.bytes).is_err())
+    {
+        return Err(AppError::BinaryOrInvalidUtf8(format!(
+            "{} is not valid UTF-8; edit it outside nostd",
+            file.as_str()
+        )));
+    }
     let current_hash = current.as_ref().map(|f| f.hash.clone());
     if current_hash.as_deref() != expected_hash {
         return Err(AppError::ArtifactConflict {
@@ -512,7 +605,7 @@ pub fn save_spec_file(
         files::write_file(&dir, file.as_str(), content.as_bytes(), MAX_SPEC_FILE_BYTES)?;
     }
     let name = files::name_of_rel_dir(&summary.rel_dir)?.to_string();
-    index_folder(
+    index_folder_locked(
         storage,
         workspace_id,
         &summary.home_repo_id,
@@ -525,6 +618,7 @@ pub fn save_spec_file(
     if let Err(e) = write_manifest(storage, &fresh, &home) {
         eprintln!("nostd: manifest update failed: {e}");
     }
+    drop(guard);
     get_spec(storage, workspace_id, spec_id)
 }
 
@@ -540,6 +634,8 @@ pub fn transition_spec(
     check_spec_transition(before.state, to)?;
     let summary = storage.transition_spec(workspace_id, spec_id, expected_revision, to)?;
     if let Ok(home) = resolve_home(storage, workspace_id, &summary.home_repo_id) {
+        let lock = spec_lock(&home.root, &summary.rel_dir);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = write_manifest(storage, &summary, &home) {
             eprintln!("nostd: manifest update failed: {e}");
         }
@@ -597,9 +693,11 @@ pub fn export_spec(
         content: files::manifest_json(&manifest)?,
     });
     let mut local_paths = vec![home.root.to_string_lossy().into_owned()];
-    if let Some(h) = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned()) {
-        if h.len() > 1 {
-            local_paths.push(h);
+    for var in ["HOME", "USERPROFILE"] {
+        if let Some(h) = std::env::var_os(var).map(|h| h.to_string_lossy().into_owned()) {
+            if h.len() > 3 {
+                local_paths.push(h);
+            }
         }
     }
     check_export(&out, &local_paths)?;
@@ -617,7 +715,9 @@ fn check_export(files: &[SpecExportFile], local_paths: &[String]) -> Result<(), 
                 f.name
             )));
         }
-        if local_paths.iter().any(|p| f.content.contains(p.as_str())) {
+        if contains_absolute_path(&f.content)
+            || local_paths.iter().any(|p| f.content.contains(p.as_str()))
+        {
             return Err(AppError::InvalidInput(format!(
                 "{} contains a local absolute path; remove it before exporting",
                 f.name
@@ -625,6 +725,45 @@ fn check_export(files: &[SpecExportFile], local_paths: &[String]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Unix roots under which local machine paths usually live.
+const LOCAL_ROOTS: [&str; 6] = [
+    "/Users/",
+    "/home/",
+    "/Volumes/",
+    "/private/",
+    "/var/",
+    "/tmp/",
+];
+
+/// Whether `text` contains something shaped like a local absolute path: a
+/// common unix root (`/Users/…`, `/home/…`, `/Volumes/…`, `/private/…`,
+/// `/var/…`, `/tmp/…`) at a word boundary (not inside a URL), or a Windows
+/// drive path (`C:\…`).
+pub fn contains_absolute_path(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let boundary = |i: usize| {
+        i == 0 || {
+            let b = bytes[i - 1];
+            !(b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_' | b':' | b'~'))
+        }
+    };
+    for root in LOCAL_ROOTS {
+        let mut from = 0;
+        while let Some(pos) = text[from..].find(root) {
+            let i = from + pos;
+            let next = bytes.get(i + root.len());
+            if boundary(i) && next.is_some_and(|b| !b.is_ascii_whitespace()) {
+                return true;
+            }
+            from = i + 1;
+        }
+    }
+    bytes
+        .windows(3)
+        .enumerate()
+        .any(|(i, w)| w[0].is_ascii_alphabetic() && w[1] == b':' && w[2] == b'\\' && boundary(i))
 }
 
 #[cfg(test)]

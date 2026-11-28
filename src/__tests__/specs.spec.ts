@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   SPEC_STATE_LABEL,
+  applyLineEnding,
+  detectLineEnding,
+  toEditorText,
   exportFileName,
   isArtifactConflict,
   primarySpecLabel,
@@ -57,5 +60,18 @@ describe('spec utils (SC-04)', () => {
     expect(isArtifactConflict({ code: 'CONFLICT', message: 'x' })).toBe(false);
     expect(isArtifactConflict(null)).toBe(false);
     expect(exportFileName('SPEC-001-a', 'spec.md')).toBe('SPEC-001-a-spec.md');
+  });
+
+  it('round-trips CRLF text through a textarea byte for byte', () => {
+    const disk = '# T\r\n\r\n- REQ-001: a\r\n';
+    const ending = detectLineEnding(disk);
+    expect(ending).toBe('crlf');
+    // What the textarea holds (LF) converts back to the original bytes.
+    const shown = toEditorText(disk);
+    expect(shown).not.toContain('\r');
+    expect(new TextEncoder().encode(applyLineEnding(shown, ending))).toEqual(new TextEncoder().encode(disk));
+    expect(detectLineEnding('a\nb\n')).toBe('lf');
+    expect(detectLineEnding('')).toBe('lf');
+    expect(applyLineEnding('a\nb', 'lf')).toBe('a\nb');
   });
 });

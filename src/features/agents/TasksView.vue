@@ -3,7 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue';
 import type { TaskRun, TaskState } from '../../ipc/types';
 import { useAgentsStore } from '../../stores/agents';
 import { useTasksStore } from '../../stores/tasks';
-import { useSpecsStore } from '../../stores/specs';
+import { listSpecs } from '../../ipc/client';
+import type { SpecSummary } from '../../ipc/types';
 import { useWorkspaceStore } from '../../stores/workspace';
 import {
   TASK_RUN_STATE_LABEL,
@@ -20,7 +21,6 @@ import { providerShortLabel } from './providerInstall';
 const agents = useAgentsStore();
 const workspace = useWorkspaceStore();
 const store = useTasksStore();
-const specs = useSpecsStore();
 
 const repos = computed(() => workspace.activeGroup?.repos ?? []);
 const detail = computed(() => store.detail);
@@ -150,14 +150,35 @@ function sessionLabel(id: string): string {
 }
 
 // Optional spec link (SC-04); Rust checks the spec is in this workspace.
+// The picker lists every non-archived spec of the task's workspace (up to
+// 500), independent of the Specs view's search or page.
 const specChoice = ref('');
+const specOptions = ref<SpecSummary[]>([]);
+const SPEC_PICKER_LIMIT = 500;
 watch(
   () => [detail.value?.id, detail.value?.specId],
   () => {
     specChoice.value = detail.value?.specId ?? '';
-    if (detail.value && !specs.specs.length) void specs.load();
   },
   { immediate: true },
+);
+watch(
+  () => detail.value?.workspaceId,
+  async (ws) => {
+    specOptions.value = [];
+    if (!ws) return;
+    try {
+      const page = await listSpecs(ws, { includeArchived: false }, SPEC_PICKER_LIMIT, 0);
+      if (detail.value?.workspaceId === ws) specOptions.value = page.specs;
+    } catch {
+      specOptions.value = [];
+    }
+  },
+  { immediate: true },
+);
+/** The linked spec stays selectable even when the list does not hold it. */
+const linkedMissing = computed(
+  () => !!detail.value?.specId && !specOptions.value.some((s) => s.id === detail.value?.specId),
 );
 function saveSpecLink(): void {
   void run(() => store.setSpec(specChoice.value || null));
@@ -209,7 +230,8 @@ function when(ms: number): string {
           <div class="tasks-row">
             <select v-model="specChoice" aria-label="Linked spec" data-testid="task-spec-picker">
               <option value="">No spec</option>
-              <option v-for="sp in specs.specs" :key="sp.id" :value="sp.id">{{ sp.specKey }} {{ sp.title }}</option>
+              <option v-if="linkedMissing" :value="detail.specId">Linked spec (archived or not listed)</option>
+              <option v-for="sp in specOptions" :key="sp.id" :value="sp.id">{{ sp.specKey }} {{ sp.title }}</option>
             </select>
             <button
               type="button"

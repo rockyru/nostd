@@ -73,6 +73,7 @@ pub async fn spec_save_file(
     file: SpecFileKind,
     content: String,
     expected_hash: Option<String>,
+    line_ending: Option<specs::LineEnding>,
 ) -> Result<SpecDetail, AppError> {
     blocking(app, move |s| {
         specs::save_spec_file(
@@ -82,6 +83,7 @@ pub async fn spec_save_file(
             file,
             &content,
             expected_hash.as_deref(),
+            line_ending,
         )
     })
     .await

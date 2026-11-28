@@ -796,6 +796,42 @@ impl StorageService {
         Ok(())
     }
 
+    /// Flags one spec as missing on disk (its folder was not found).
+    pub fn mark_spec_missing(&self, workspace_id: &str, spec_id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE specifications SET missing = 1 WHERE id = ?1 AND workspace_id = ?2",
+            params![spec_id, workspace_id],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
+    /// Other present folders of the same repository using this spec's key.
+    pub fn duplicate_spec_dirs(
+        &self,
+        workspace_id: &str,
+        spec: &SpecSummary,
+    ) -> Result<Vec<String>, AppError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT rel_dir FROM specifications WHERE workspace_id = ?1
+                 AND home_repo_id = ?2 AND spec_key = ?3 AND id <> ?4 AND missing = 0
+                 ORDER BY rel_dir LIMIT 20",
+            )
+            .map_err(map_sqlite_err)?;
+        let rows = stmt
+            .query_map(
+                params![workspace_id, spec.home_repo_id, spec.spec_key, spec.id],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(map_sqlite_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite_err)?;
+        Ok(rows)
+    }
+
     /// Highest spec number known for a repository of a workspace.
     pub fn max_spec_seq(&self, workspace_id: &str, repo_id: &str) -> Result<u32, AppError> {
         let conn = self.lock_conn()?;
@@ -1168,7 +1204,11 @@ impl StorageService {
             if let Some(s) = spec_id {
                 let archived: Option<i64> = tx
                     .query_row(
-                        "SELECT archived FROM specifications WHERE id = ?1 AND workspace_id = ?2",
+                        "SELECT s.archived FROM specifications s WHERE s.id = ?1
+                            AND s.workspace_id = ?2
+                            AND EXISTS (SELECT 1 FROM workspace_group_repos g
+                                WHERE g.group_id = s.workspace_id
+                                AND g.workspace_id = s.home_repo_id)",
                         params![s, workspace_id],
                         |r| r.get(0),
                     )
@@ -1177,7 +1217,7 @@ impl StorageService {
                 match archived {
                     None => {
                         return Err(AppError::InvalidInput(
-                            "The specification is not in this task's workspace".into(),
+                            "The specification is not in this task's workspace (or its repository left it)".into(),
                         ))
                     }
                     Some(a) if a != 0 => {

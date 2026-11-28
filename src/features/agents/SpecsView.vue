@@ -8,6 +8,7 @@ import { renderMarkdownHtml } from '../../utils/markdown';
 import { handleExternalLinkClick } from '../../utils/externalLinks';
 import {
   SPEC_STATE_LABEL,
+  detectLineEnding,
   exportFileName,
   isArtifactConflict,
   primarySpecLabel,
@@ -18,6 +19,7 @@ import {
   specSlug,
   specStateTone,
   specTransitionLabel,
+  toEditorText,
 } from '../../utils/specs';
 
 const workspace = useWorkspaceStore();
@@ -101,11 +103,14 @@ const baseHash = ref<string | null>(null);
 const preview = ref(false);
 const conflictHash = ref<string | null | undefined>(undefined);
 const confirmOverwrite = ref(false);
-const dirty = computed(() => specFile.value !== null && draft.value !== (specFile.value?.content ?? ''));
+const editorBase = computed(() => toEditorText(specFile.value?.content ?? ''));
+const dirty = computed(() => specFile.value !== null && draft.value !== editorBase.value);
+/** Non-UTF-8 files cannot be saved without changing bytes: read-only. */
+const readOnly = computed(() => !!detail.value?.archived || specFile.value?.utf8 === false);
 const previewHtml = computed(() => (preview.value ? renderMarkdownHtml(draft.value) : ''));
 
 function resetDraft(): void {
-  draft.value = specFile.value?.content ?? '';
+  draft.value = toEditorText(specFile.value?.content ?? '');
   baseHash.value = specFile.value?.hash ?? null;
   conflictHash.value = undefined;
   confirmOverwrite.value = false;
@@ -126,9 +131,10 @@ async function save(expected: string | null): Promise<void> {
   if (!ws || !d) return;
   await run(async () => {
     try {
-      const next = await saveSpecFile(ws, d.id, 'spec.md', draft.value, expected);
+      const ending = detectLineEnding(specFile.value?.content ?? '');
+      const next = await saveSpecFile(ws, d.id, 'spec.md', draft.value, expected, ending);
       store.put(next);
-      draft.value = next.files.find((f) => f.file === 'spec.md')?.content ?? draft.value;
+      draft.value = toEditorText(next.files.find((f) => f.file === 'spec.md')?.content ?? draft.value);
       baseHash.value = next.files.find((f) => f.file === 'spec.md')?.hash ?? null;
       conflictHash.value = undefined;
       confirmOverwrite.value = false;
@@ -362,13 +368,16 @@ function when(ms: number): string {
           </div>
           <div v-if="!specFile" class="sp-hint">spec.md is not available.</div>
           <template v-else>
+            <p v-if="specFile.utf8 === false" class="sp-hint" role="note" data-testid="spec-readonly">
+              spec.md is not valid UTF-8, so it is read-only here. Edit it outside nostd.
+            </p>
             <div class="sp-row">
               <button type="button" class="sp-btn" :aria-pressed="!preview" @click="preview = false">Edit</button>
               <button type="button" class="sp-btn" :aria-pressed="preview" @click="preview = true">Preview</button>
               <button
                 type="button"
                 class="sp-btn primary"
-                :disabled="busy || !dirty || detail.archived"
+                :disabled="busy || !dirty || readOnly"
                 data-testid="spec-save"
                 @click="save(baseHash)"
               >
@@ -384,7 +393,7 @@ function when(ms: number): string {
               spellcheck="false"
               aria-label="spec.md"
               data-testid="spec-textarea"
-              :readonly="detail.archived"
+              :readonly="readOnly"
             />
             <!-- renderMarkdownHtml escapes all HTML; links open externally. -->
             <div v-else class="md-body sd-preview" @click="handleExternalLinkClick" v-html="previewHtml" />

@@ -59,6 +59,7 @@ fn save(f: &Fx, d: &SpecDetail, content: &str) -> Result<SpecDetail, AppError> {
         SpecFileKind::Spec,
         content,
         Some(&spec_md(d).hash),
+        None,
     )
 }
 
@@ -183,6 +184,7 @@ fn stale_hash_is_a_conflict_with_the_current_hash() {
         SpecFileKind::Plan,
         "p",
         Some("abc"),
+        None,
     )
     .unwrap_err();
     assert!(matches!(
@@ -198,6 +200,7 @@ fn stale_hash_is_a_conflict_with_the_current_hash() {
         &s.summary.id,
         SpecFileKind::Plan,
         "# Plan\n",
+        None,
         None,
     )
     .unwrap();
@@ -547,4 +550,187 @@ fn upgrades_a_v14_database() {
         0
     );
     assert_eq!(svc.list_tasks("g1", None, None, None).unwrap().total, 0);
+}
+
+#[test]
+fn crlf_round_trip_keeps_the_bytes() {
+    let f = fx();
+    let a = create_spec(&f.svc, &f.ws, &f.repo, "T").unwrap();
+    let crlf = "# T\r\n\r\n## Functional requirements\r\n- REQ-001: a\r\n";
+    let b = save(&f, &a, crlf).unwrap();
+    let path = f.base.join("api").join(&b.summary.rel_dir).join("spec.md");
+    // The editor (a textarea) hands back LF text; the hint restores CRLF.
+    let edited = spec_md(&b).content.replace("\r\n", "\n");
+    let c = save_spec_file(
+        &f.svc,
+        &f.ws,
+        &b.summary.id,
+        SpecFileKind::Spec,
+        &edited,
+        Some(&spec_md(&b).hash),
+        Some(LineEnding::Crlf),
+    )
+    .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), crlf.as_bytes());
+    assert_eq!(c.summary.current_revision, b.summary.current_revision);
+    assert_eq!(
+        apply_line_ending("a\nb\r\nc", LineEnding::Crlf),
+        "a\r\nb\r\nc"
+    );
+    assert_eq!(apply_line_ending("a\nb", LineEnding::Lf), "a\nb");
+}
+
+#[test]
+fn non_utf8_spec_is_read_only() {
+    let f = fx();
+    let a = create_spec(&f.svc, &f.ws, &f.repo, "T").unwrap();
+    let path = f.base.join("api").join(&a.summary.rel_dir).join("spec.md");
+    fs::write(&path, b"# T\n\xff\xfe bad\n").unwrap();
+    let g = get_spec(&f.svc, &f.ws, &a.summary.id).unwrap();
+    assert!(!spec_md(&g).utf8);
+    assert!(g.diagnostics.iter().any(|d| d.code == "invalid_utf8"));
+    assert!(matches!(
+        save(&f, &g, "# T\n"),
+        Err(AppError::BinaryOrInvalidUtf8(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"# T\n\xff\xfe bad\n");
+}
+
+#[test]
+fn concurrent_creates_get_distinct_numbers_and_saves_serialise() {
+    let f = std::sync::Arc::new(fx());
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let f = f.clone();
+            std::thread::spawn(move || {
+                create_spec(&f.svc, &f.ws, &f.repo, &format!("Spec {i}"))
+                    .unwrap()
+                    .summary
+                    .spec_key
+            })
+        })
+        .collect();
+    let mut keys: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), 8);
+    // Two saves from the same base hash: exactly one wins, one conflicts.
+    let a = get_spec(
+        &f.svc,
+        &f.ws,
+        &list_specs(&f.svc, &f.ws, &SpecListFilter::default(), None, None)
+            .unwrap()
+            .specs[0]
+            .id,
+    )
+    .unwrap();
+    let results: Vec<_> = (0..2)
+        .map(|i| {
+            let f = f.clone();
+            let a = a.clone();
+            std::thread::spawn(move || save(&f, &a, &format!("# Writer {i}\n")))
+        })
+        .map(|h| h.join().unwrap())
+        .collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(results
+        .iter()
+        .any(|r| matches!(r, Err(AppError::ArtifactConflict { .. }))));
+}
+
+#[test]
+fn duplicate_numbers_on_disk_are_diagnosed() {
+    let f = fx();
+    let a = create_spec(&f.svc, &f.ws, &f.repo, "First").unwrap();
+    let dup = f.base.join("api/.nostd/specs/SPEC-001-copy");
+    fs::create_dir_all(&dup).unwrap();
+    fs::write(dup.join("spec.md"), "# Copy\n").unwrap();
+    list_specs(&f.svc, &f.ws, &SpecListFilter::default(), None, None).unwrap();
+    let g = get_spec(&f.svc, &f.ws, &a.summary.id).unwrap();
+    let d = g
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "duplicate_spec_id")
+        .unwrap();
+    assert!(d.message.contains("SPEC-001-copy"));
+    // The next number skips both.
+    let n = create_spec(&f.svc, &f.ws, &f.repo, "Next").unwrap();
+    assert_eq!(n.summary.spec_key, "SPEC-002");
+}
+
+#[test]
+fn opening_a_missing_spec_marks_only_that_spec() {
+    let f = fx();
+    let a = create_spec(&f.svc, &f.ws, &f.repo, "A").unwrap();
+    let b = create_spec(&f.svc, &f.ws, &f.repo, "B").unwrap();
+    fs::remove_dir_all(f.base.join("api").join(&a.summary.rel_dir)).unwrap();
+    get_spec(&f.svc, &f.ws, &a.summary.id).unwrap();
+    assert!(f.svc.spec_summary(&f.ws, &a.summary.id).unwrap().missing);
+    assert!(!f.svc.spec_summary(&f.ws, &b.summary.id).unwrap().missing);
+}
+
+#[test]
+fn absolute_path_detection() {
+    for yes in [
+        "see /Users/alice/x",
+        "(/home/bob/src)",
+        "`/Volumes/Data/a`",
+        "/private/var/x",
+        "at /tmp/build",
+        "C:\\Users\\bob",
+        "path d:\\work",
+    ] {
+        assert!(contains_absolute_path(yes), "{yes}");
+    }
+    for no in [
+        "https://example.com/Users/x",
+        "relative src/Users/x",
+        "/usr/bin",
+        "a/tmp/b",
+        "ratio 3:\\",
+        "/Users/",
+    ] {
+        assert!(!contains_absolute_path(no), "{no}");
+    }
+    let f = fx();
+    let a = create_spec(&f.svc, &f.ws, &f.repo, "T").unwrap();
+    let b = save(&f, &a, "# T\nLogs in /home/ci/build/out\n").unwrap();
+    assert!(export_spec(&f.svc, &f.ws, &b.summary.id)
+        .unwrap_err()
+        .to_string()
+        .contains("absolute path"));
+}
+
+#[test]
+fn task_link_refuses_specs_whose_repo_left_the_workspace() {
+    let f = fx();
+    let a = create_spec(&f.svc, &f.ws, &f.repo, "T").unwrap();
+    fs::create_dir(f.base.join("web")).unwrap();
+    let g = f
+        .svc
+        .add_repo_to_workspace_group(&f.ws, f.base.join("web").to_str().unwrap(), "web")
+        .unwrap();
+    let web = g.repos[1].workspace_id.clone();
+    let scope = crate::workspace::scope::resolve_scope(
+        &f.svc,
+        &RepoScope {
+            workspace_id: f.ws.clone(),
+            repo_ids: vec![web.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let t = f.svc.create_task(&scope, "Task", "").unwrap();
+    f.svc
+        .remove_repo_from_workspace_group(&f.ws, &f.repo)
+        .unwrap();
+    assert!(f
+        .svc
+        .set_task_spec(
+            &f.ws,
+            &t.summary.id,
+            t.summary.revision,
+            Some(&a.summary.id)
+        )
+        .is_err());
 }

@@ -327,7 +327,7 @@ pub struct FileRead {
 /// Reads `<dir>/<name>` if it exists: regular file only (no symlink), at
 /// most `max` bytes.
 pub fn read_file(dir: &Path, name: &str, max: u64) -> Result<Option<FileRead>, AppError> {
-    let Some((size, modified_ms)) = stat_file(dir, name)? else {
+    let Some((size, _)) = stat_file(dir, name)? else {
         return Ok(None);
     };
     if size > max {
@@ -336,8 +336,20 @@ pub fn read_file(dir: &Path, name: &str, max: u64) -> Result<Option<FileRead>, A
             actual_bytes: size,
         });
     }
-    let file = fs::File::open(dir.join(name)).map_err(|e| AppError::Io(e.to_string()))?;
-    let mut bytes = Vec::with_capacity(size as usize);
+    let file = open_no_follow(&dir.join(name))?;
+    // Check the opened handle itself: a regular file, still within bounds.
+    let meta = file.metadata().map_err(|e| AppError::Io(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(AppError::InvalidPath(format!("{name} is not a file")));
+    }
+    if meta.len() > max {
+        return Err(AppError::FileTooLarge {
+            max_bytes: max,
+            actual_bytes: meta.len(),
+        });
+    }
+    let modified_ms = modified_ms(&meta);
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| AppError::Io(e.to_string()))?;
@@ -355,6 +367,29 @@ pub fn read_file(dir: &Path, name: &str, max: u64) -> Result<Option<FileRead>, A
     }))
 }
 
+/// Opens for reading without following a final symlink (`O_NOFOLLOW` on
+/// unix), so a file swapped for a symlink after the `symlink_metadata`
+/// check fails instead of being read through.
+fn open_no_follow(path: &Path) -> Result<fs::File, AppError> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return AppError::PathEscape(format!(
+                "Refusing to follow a symlink: {}",
+                display_rel(path)
+            ));
+        }
+        AppError::Io(e.to_string())
+    })
+}
+
 /// Atomically replaces (or creates) `<dir>/<name>`. Refuses a symlink
 /// target (dangling included) or a folder, and more than `max` bytes.
 pub fn write_file(dir: &Path, name: &str, bytes: &[u8], max: u64) -> Result<(), AppError> {
@@ -366,7 +401,22 @@ pub fn write_file(dir: &Path, name: &str, bytes: &[u8], max: u64) -> Result<(), 
     }
     // Errors for symlinks and non-files.
     stat_file(dir, name)?;
-    atomic_replace(&dir.join(name), bytes)
+    atomic_replace(&dir.join(name), bytes)?;
+    // `dir` was canonical when resolved. If it was swapped for a symlink in
+    // between, the rename went elsewhere: report it. Residual window (as for
+    // the workspace save): a swap between this check and the rename itself
+    // cannot be detected without openat/renameat on a directory handle.
+    let still = fs::symlink_metadata(dir)
+        .map(|m| m.is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+        && fs::canonicalize(dir).ok().as_deref() == Some(dir);
+    if !still {
+        return Err(AppError::PathEscape(format!(
+            "{} changed while saving; check the folder before retrying",
+            display_rel(dir)
+        )));
+    }
+    Ok(())
 }
 
 /// Creates a new spec folder (fails if it exists).

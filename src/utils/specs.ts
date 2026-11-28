@@ -101,6 +101,25 @@ export function requirementRows(detail: Pick<SpecDetail, 'requirements' | 'accep
   return rows;
 }
 
+export type LineEnding = 'lf' | 'crlf';
+
+/** Line ending of loaded text: CRLF when most line breaks are CRLF. */
+export function detectLineEnding(text: string): LineEnding {
+  const crlf = text.split('\r\n').length - 1;
+  const lf = text.split('\n').length - 1 - crlf;
+  return crlf > 0 && crlf >= lf ? 'crlf' : 'lf';
+}
+
+/** What a textarea shows for `text` (browsers normalise line breaks to LF). */
+export function toEditorText(text: string): string {
+  return text.replace(/\r\n?/g, '\n');
+}
+
+/** Mirror of the Rust conversion applied for the `lineEnding` hint. */
+export function applyLineEnding(text: string, ending: LineEnding): string {
+  return ending === 'crlf' ? text.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n') : text;
+}
+
 export function isArtifactConflict(err: unknown): err is AppErrorPayload {
   return typeof err === 'object' && err !== null && (err as Partial<AppErrorPayload>).code === 'ARTIFACT_CONFLICT';
 }

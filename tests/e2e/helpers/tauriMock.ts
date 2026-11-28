@@ -733,7 +733,8 @@ export async function installTauriMock(
             if (args.expectedHash !== sp.hash) {
               throw { code: 'ARTIFACT_CONFLICT', message: 'spec.md changed on disk since it was loaded', currentHash: sp.hash };
             }
-            const content = String(args.content);
+            let content = String(args.content);
+            if (args.lineEnding === 'crlf') content = content.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
             if (content !== sp.content) {
               sp.content = content;
               sp.hash = specHash(content);

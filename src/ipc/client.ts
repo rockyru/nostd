@@ -1551,8 +1551,9 @@ export async function saveSpecFile(
   file: SpecFileKind,
   content: string,
   expectedHash: string | null,
+  lineEnding: 'lf' | 'crlf' | null = null,
 ): Promise<SpecDetail> {
-  return invoke<SpecDetail>('spec_save_file', { workspaceId, specId, file, content, expectedHash });
+  return invoke<SpecDetail>('spec_save_file', { workspaceId, specId, file, content, expectedHash, lineEnding });
 }
 
 export async function transitionSpec(
