@@ -647,7 +647,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   display: grid;
   place-items: center;
   border: 1px solid var(--border-subtle);
-  border-radius: 7px;
+  border-radius: 5px;
   background: var(--bg-surface);
   color: var(--text-secondary);
   cursor: pointer;
@@ -793,7 +793,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 
 .session-row {
   padding: 10px 10px 10px 9px;
-  border-radius: 10px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: color-mix(in srgb, var(--bg-surface) 55%, transparent);
   cursor: pointer;
@@ -836,7 +836,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   height: 34px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
 }
@@ -1025,7 +1025,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   display: flex;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
 }
@@ -1142,7 +1142,7 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
   justify-content: center;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 6px;
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border-subtle));
   background: color-mix(in srgb, var(--accent) 9%, var(--bg-surface));
   color: var(--text-primary);
