@@ -172,6 +172,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div v-if="active" class="q-title">{{ active.question }}</div>
+      <ul v-if="active?.details?.length" class="q-details">
+        <li v-for="(d, i) in active.details" :key="i">{{ d }}</li>
+      </ul>
       <div v-if="active?.multiSelect" class="q-subtitle">Select all that apply</div>
     </div>
 
@@ -221,7 +224,8 @@ onBeforeUnmount(() => {
           v-model="activeAnswer.other"
           type="text"
           class="q-other-input"
-          placeholder="Other"
+          :placeholder="active.options.length > 0 ? 'Other' : 'Type your answer'"
+          :aria-label="active.options.length > 0 ? 'Other answer' : 'Your answer'"
           :disabled="locked"
           @input="onOtherInput"
           @keydown.enter.prevent="primaryAction"
@@ -330,6 +334,15 @@ onBeforeUnmount(() => {
   font-weight: 500;
   color: var(--text-primary);
   line-height: 1.45;
+}
+
+.q-details {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .q-subtitle {

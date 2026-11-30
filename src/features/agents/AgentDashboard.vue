@@ -65,6 +65,7 @@ import AttachmentViewer from './AttachmentViewer.vue';
 import QuestionCard from './QuestionCard.vue';
 import {
   extractQuestions,
+  extractQuestionWizard,
   extractQuickReplyPanel,
   type AgentQuestion,
 } from '../../utils/agentQuestions';
@@ -394,6 +395,9 @@ const latestQuickReplyPrompt = computed<{
   if (last.kind !== 'assistant' || last.id === dismissedQuickReplyItemId.value) {
     return null;
   }
+  // Several questions: one wizard step each, answered together.
+  const wizard = extractQuestionWizard(last.text);
+  if (wizard) return { itemId: last.id, questions: wizard, replyMap: {} };
   const panel = extractQuickReplyPanel(last.text);
   if (!panel) return null;
   const replyMap: Record<string, string> = {};

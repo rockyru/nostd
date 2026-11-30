@@ -14,6 +14,8 @@ export interface AgentQuestionOption {
 export interface AgentQuestion {
   question: string;
   header?: string;
+  /** Context lines shown under the question (e.g. the steps it asks about). */
+  details?: string[];
   multiSelect: boolean;
   options: AgentQuestionOption[];
 }
@@ -158,6 +160,49 @@ export function isOpenQuestion(paragraph: string): boolean {
   const questions = questionSentences(paragraph);
   if (questions.length > 1) return true;
   return questions.length === 1 && isOpenSentence(questions[0]);
+}
+
+const LIST_MARKER_RE = /^\s*(?:[-*+]|\d+[.)])\s+/;
+
+/**
+ * Turns a closing paragraph that asks several questions into one wizard step
+ * per question: Yes/No options for yes/no questions, a typed answer for open
+ * ones. List items after a question become its details. Returns null for
+ * zero or one question.
+ */
+export function extractQuestionWizard(assistantText: string): AgentQuestion[] | null {
+  const paragraphs = assistantText
+    .trim()
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const lastPara = paragraphs[paragraphs.length - 1] ?? '';
+  if (!lastPara || lastPara.startsWith('```')) return null;
+
+  const steps: AgentQuestion[] = [];
+  for (const rawLine of lastPara.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const questions = questionSentences(line);
+    if (questions.length === 0) {
+      const prev = steps[steps.length - 1];
+      if (prev && LIST_MARKER_RE.test(line)) {
+        prev.details = [
+          ...(prev.details ?? []),
+          line.replace(LIST_MARKER_RE, '').replace(/`/g, '').replace(/\*\*/g, '').trim(),
+        ];
+      }
+      continue;
+    }
+    for (const q of questions) {
+      steps.push({
+        question: q,
+        multiSelect: false,
+        options: isOpenSentence(q) ? [] : [{ label: 'Yes' }, { label: 'No' }],
+      });
+    }
+  }
+  return steps.length > 1 ? steps.slice(0, 8) : null;
 }
 
 export function extractQuickReplies(assistantText: string): QuickReplyOption[] {
