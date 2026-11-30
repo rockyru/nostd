@@ -4,6 +4,7 @@ import {
   extractQuestions,
   extractQuickReplies,
   extractQuickReplyPanel,
+  extractQuestionWizard,
   formatAnswers,
 } from '../utils/agentQuestions';
 
@@ -137,5 +138,50 @@ describe('extractQuickReplies', () => {
     const yn = extractQuickReplies('Should I proceed with updating the schema?');
     expect(yn.map((r) => r.label)).toEqual(['Yes, go ahead', 'No, hold off']);
     expect(extractQuickReplies('All tests passed cleanly.')).toEqual([]);
+  });
+});
+
+describe('extractQuestionWizard', () => {
+  const msg = [
+    'Here is the plan.',
+    '',
+    'Before I start:',
+    '1. Which data centre is your KVM 2 in?',
+    '2. Do I have your OK for these steps?',
+    '- Minting a longer-lived temporary role to run the dump.',
+    '- Changing the Hyperdrive config at cutover. That is the **production** switch.',
+  ].join('\n');
+
+  it('makes one step per question with typed or Yes/No answers and details', () => {
+    const steps = extractQuestionWizard(msg);
+    expect(steps).toHaveLength(2);
+    expect(steps?.[0]).toMatchObject({
+      question: 'Which data centre is your KVM 2 in?',
+      options: [],
+    });
+    expect(steps?.[1]?.question).toBe('Do I have your OK for these steps?');
+    expect(steps?.[1]?.options.map((o) => o.label)).toEqual(['Yes', 'No']);
+    expect(steps?.[1]?.details).toEqual([
+      'Minting a longer-lived temporary role to run the dump.',
+      'Changing the Hyperdrive config at cutover. That is the production switch.',
+    ]);
+  });
+
+  it('formats every answer with its question', () => {
+    const steps = extractQuestionWizard(msg) ?? [];
+    expect(
+      formatAnswers(steps, [
+        { selected: [], other: 'Frankfurt' },
+        { selected: ['No'], other: '' },
+      ]),
+    ).toBe(
+      'Here are my answers to your questions:\n- Which data centre is your KVM 2 in?\n  → Frankfurt\n- Do I have your OK for these steps?\n  → No',
+    );
+  });
+
+  it('returns null for zero or one question and for code blocks', () => {
+    expect(extractQuestionWizard('Should I proceed?')).toBeNull();
+    expect(extractQuestionWizard('All done.')).toBeNull();
+    expect(extractQuestionWizard('```\nA? B?\n```')).toBeNull();
   });
 });
