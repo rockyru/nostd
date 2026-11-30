@@ -129,31 +129,35 @@ export function extractQuickReplyPanel(assistantText: string): QuickReplyPanel |
  * Detects when an assistant message ends by asking the user a question and
  * returns contextual quick-answer options.
  */
-/** The last sentence ending in `?`, without Markdown emphasis or code ticks. */
-function lastQuestionSentence(paragraph: string): string {
+/** Every sentence ending in `?`, without Markdown emphasis, code ticks or list markers. */
+function questionSentences(paragraph: string): string[] {
   const text = paragraph.replace(/`/g, '').replace(/\*\*/g, '');
-  const end = text.lastIndexOf('?');
-  if (end < 0) return '';
-  const head = text.slice(0, end + 1);
-  // Start after the previous sentence break (". ", "! ", "? ", ": " or a newline).
-  const breaks = [...head.slice(0, -1).matchAll(/[.!?:]\s+|\n/g)];
-  const last = breaks[breaks.length - 1];
-  const start = last ? (last.index ?? 0) + last[0].length : 0;
-  return head.slice(start).trim();
+  const out: string[] = [];
+  // A question runs from the previous sentence break, list item or line start to its `?`.
+  for (const m of text.matchAll(/[^.!?:\n]*\?/g)) {
+    const q = m[0].replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').trim();
+    if (q.length > 1) out.push(q);
+  }
+  return out;
 }
 
-/**
- * True when the closing question asks for information or a choice between
- * named alternatives rather than a yes/no confirmation.
- */
-export function isOpenQuestion(paragraph: string): boolean {
-  const q = lastQuestionSentence(paragraph)
-    .toLowerCase()
-    .replace(/^(so|and|then|ok|okay|also|now|but)\b[,\s]*/, '');
+function isOpenSentence(sentence: string): boolean {
+  const q = sentence.toLowerCase().replace(/^(so|and|then|ok|okay|also|now|but)\b[,\s]*/, '');
   if (!q) return false;
   if (/^(who|whom|whose|what|which|where|when|why|how)\b/.test(q)) return true;
   // "Postgres or SQLite?" offers named alternatives, not a yes/no.
   return /\w\s+or\s+\w/.test(q) && !/\bor not\b/.test(q);
+}
+
+/**
+ * True when the closing paragraph needs a typed answer: it asks for
+ * information or a choice between named alternatives, or asks more than one
+ * question (a single Yes/No would answer only one of them).
+ */
+export function isOpenQuestion(paragraph: string): boolean {
+  const questions = questionSentences(paragraph);
+  if (questions.length > 1) return true;
+  return questions.length === 1 && isOpenSentence(questions[0]);
 }
 
 export function extractQuickReplies(assistantText: string): QuickReplyOption[] {

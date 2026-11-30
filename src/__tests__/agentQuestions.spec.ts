@@ -3,6 +3,7 @@ import {
   answerIsComplete,
   extractQuestions,
   extractQuickReplies,
+  extractQuickReplyPanel,
   formatAnswers,
 } from '../utils/agentQuestions';
 
@@ -116,6 +117,20 @@ describe('extractQuickReplies', () => {
     );
     expect(extractQuickReplies('Want me to rebuild nostd.app?')[0]?.label).toBe('Rebuild nostd.app');
     expect(extractQuickReplies('How does it look now?')[0]?.label).toBe('Looks great');
+  });
+
+  it('offers no quick replies when the closing paragraph asks several questions', () => {
+    const msg = [
+      'Before I start:',
+      '1. Which data centre is your KVM 2 in?',
+      '2. Do I have your OK for these steps?',
+      '- Minting a longer-lived temporary role to run the dump.',
+      '- Changing the Hyperdrive config at cutover. That is the production switch.',
+    ].join('\n');
+    expect(extractQuickReplies(msg)).toEqual([]);
+    expect(extractQuickReplyPanel(msg)).toBeNull();
+    expect(extractQuickReplies('Should I deploy? Should I also tag it?')).toEqual([]);
+    expect(extractQuickReplies('1. Should I proceed?')[0]?.label).toBe('Yes, go ahead');
   });
 
   it('suggests Yes/No for confirmation questions and returns empty for statements', () => {
