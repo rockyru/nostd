@@ -242,6 +242,7 @@ pub fn git_worktrees(root: &Path) -> Result<Vec<GitWorktreeInfo>, AppError> {
     let text = String::from_utf8_lossy(&out.stdout);
     let mut worktrees = Vec::new();
     let mut current: Option<GitWorktreeInfo> = None;
+    let mut prunable = std::collections::HashSet::new();
 
     for raw_line in text.lines() {
         let line = raw_line.trim_end();
@@ -277,6 +278,8 @@ pub fn git_worktrees(root: &Path) -> Result<Vec<GitWorktreeInfo>, AppError> {
                 wt.branch = Some(short);
             } else if line == "detached" {
                 wt.is_detached = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                prunable.insert(wt.path.clone());
             }
         }
     }
@@ -285,8 +288,14 @@ pub fn git_worktrees(root: &Path) -> Result<Vec<GitWorktreeInfo>, AppError> {
         worktrees.push(wt);
     }
 
+    // Stale entries (folder deleted or its `.git` link gone) are not usable
+    // worktrees; `git status` fails in them, so leave them out.
+    worktrees.retain(|w| w.is_main || !prunable.contains(&w.path));
+
     for wt in &mut worktrees {
-        wt.is_dirty = check_worktree_dirty(Path::new(&wt.path))?;
+        // One broken worktree must not fail the whole listing (and with it
+        // every agent session start in this repository).
+        wt.is_dirty = check_worktree_dirty(Path::new(&wt.path)).unwrap_or(false);
     }
 
     Ok(worktrees)
@@ -355,13 +364,27 @@ pub fn git_worktree_create(
     }
 
     run_git(&canonical_root, &args)?;
-    let target_canon = fs::canonicalize(&target).unwrap_or(target);
+    let target_canon = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
     let target_canon_str = target_canon.to_string_lossy().to_string();
-
-    let all = git_worktrees(&canonical_root)?;
-    all.into_iter()
-        .find(|w| w.path == target_canon_str)
-        .ok_or_else(|| AppError::GitError("Created worktree not found in git worktree list".into()))
+    let found = git_worktrees(&canonical_root).and_then(|all| {
+        all.into_iter()
+            .find(|w| w.path == target_canon_str)
+            .ok_or_else(|| {
+                AppError::GitError("Created worktree not found in git worktree list".into())
+            })
+    });
+    if found.is_err() {
+        // Undo the just-created checkout (and branch) so a failed create
+        // leaves nothing behind. Nothing has been written into it yet.
+        let _ = run_git(
+            &canonical_root,
+            &["worktree", "remove", "--force", "--", &target_str],
+        );
+        if create_branch {
+            let _ = run_git(&canonical_root, &["branch", "-D", "--", branch_name]);
+        }
+    }
+    found
 }
 
 /// Creates an isolated worktree for an agent session on a fresh
@@ -1115,6 +1138,52 @@ mod tests {
         assert!(!summary.is_repo);
         assert!(git_branches(dir.path()).expect("branches").is_empty());
         assert!(git_worktrees(dir.path()).expect("worktrees").is_empty());
+    }
+
+    #[test]
+    fn stale_worktree_with_missing_git_link_does_not_block_new_sessions() {
+        let container = tempdir().expect("container");
+        let repo = container.path().join("stale-repo");
+        fs::create_dir_all(&repo).expect("create repo dir");
+        git_cmd(&repo, &["init", "-b", "main"]);
+        fs::write(repo.join("README.md"), "hello\n").expect("write README");
+        git_cmd(&repo, &["add", "README.md"]);
+        git_cmd(&repo, &["commit", "-m", "initial commit"]);
+
+        // A worktree whose folder survives but whose `.git` link was deleted
+        // (e.g. a cleaned-up scratch checkout): `git status` fails inside it.
+        let stale = container.path().join("stale-wt");
+        git_cmd(
+            &repo,
+            &["worktree", "add", "-b", "stale", stale.to_str().unwrap()],
+        );
+        fs::remove_file(stale.join(".git")).expect("remove .git link");
+
+        let listed = git_worktrees(&repo).expect("listing tolerates stale worktree");
+        assert!(listed.iter().all(|w| !w.path.ends_with("stale-wt")));
+
+        let wt = create_agent_session_worktree(&repo, "stale001").expect("agent worktree");
+        assert_eq!(wt.branch.as_deref(), Some("nostd/agent-stale001"));
+    }
+
+    #[test]
+    fn fresh_agent_worktree_is_undone_when_its_session_fails_to_start() {
+        let container = tempdir().expect("container");
+        let repo = container.path().join("undo-repo");
+        fs::create_dir_all(&repo).expect("create repo dir");
+        git_cmd(&repo, &["init", "-b", "main"]);
+        fs::write(repo.join("README.md"), "hello\n").expect("write README");
+        git_cmd(&repo, &["add", "README.md"]);
+        git_cmd(&repo, &["commit", "-m", "initial commit"]);
+
+        let wt = create_agent_session_worktree(&repo, "undo0001").expect("agent worktree");
+        // What agent_start_acp_session does when the agent process fails.
+        assert!(prune_merged_agent_worktree(&repo, &wt.path, &[]).expect("prune"));
+        assert!(!Path::new(&wt.path).exists());
+        assert!(git_branches(&repo)
+            .expect("branches")
+            .iter()
+            .all(|b| b.name != "nostd/agent-undo0001"));
     }
 
     #[test]
