@@ -992,6 +992,21 @@ const concurrentSharedSessions = computed(() => {
   ).length;
 });
 
+/** The repository the open chat runs in, which can differ from the focused workspace. */
+const sessionRepo = computed(() => {
+  const env = sessionEnv.value?.sessionId === agents.activeSessionId ? sessionEnv.value : null;
+  if (!env) return null;
+  const match = workspace.workspaceGroups
+    .flatMap((g) => g.repos)
+    .find((r) => r.canonicalPath === env.workspaceRoot);
+  const parts = env.workspaceRoot.split(/[\\/]/).filter(Boolean);
+  return {
+    name: match?.name ?? parts[parts.length - 1] ?? env.workspaceRoot,
+    path: env.workspaceRoot,
+    elsewhere: Boolean(workspace.workspace) && env.workspaceRoot !== workspace.workspace?.canonicalPath,
+  };
+});
+
 const sessionWorkdirLabel = computed(() => {
   const env = sessionEnv.value;
   if (!env) return '';
@@ -3496,7 +3511,11 @@ const orchestrationRunning = computed(
                 Session environment
               </span>
             </div>
-            <div v-if="workspace.workspace" class="insp-row">
+            <div v-if="sessionRepo" class="insp-row" data-testid="session-env-repo">
+              <span class="insp-key">Repository</span>
+              <span class="insp-val" :title="sessionRepo.path">{{ sessionRepo.name }}</span>
+            </div>
+            <div v-else-if="workspace.workspace" class="insp-row">
               <span class="insp-key">Workspace</span>
               <span class="insp-val" :title="workspace.workspace.canonicalPath">
                 {{ workspace.workspace.name }}
@@ -3535,6 +3554,10 @@ const orchestrationRunning = computed(
             <div class="insp-row">
               <span class="insp-key">Host</span>
               <span class="insp-val">Local machine</span>
+            </div>
+            <div v-if="sessionRepo?.elsewhere" class="session-env-note muted" data-testid="session-env-elsewhere">
+              This chat was started in {{ sessionRepo.name }}. To work in {{ workspace.workspace?.name }}, start a new
+              session.
             </div>
             <div v-if="sessionEnv?.isolated" class="session-env-note ok">
               <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
