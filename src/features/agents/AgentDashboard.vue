@@ -22,7 +22,12 @@ import type { ReviewFinding } from '../../ipc/types';
 import { findingMemoryBody } from '../../utils/memory';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
-import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
+import {
+  attachmentSrc,
+  isImageAttachment,
+  splitAttachedFiles,
+  type InlineFile,
+} from '../../utils/attachments';
 import { MarkdownHtmlCache } from '../../utils/markdownCache';
 import { renderMermaidIn } from '../../utils/mermaid';
 import { fileOpenKind } from '../../utils/fileKind';
@@ -129,6 +134,8 @@ interface ChatTimelineItem {
   noticeTone?: 'warn' | 'compact' | 'stopped';
   raw?: unknown;
   attachments?: PromptAttachment[];
+  /** Text files inlined into a user prompt, shown as chips. */
+  textFiles?: InlineFile[];
   diffs?: ToolDiff[];
   questions?: AgentQuestion[];
 }
@@ -680,11 +687,13 @@ const chatTimeline = computed<ChatTimelineItem[]>(() => {
   const flushPromptsUpTo = (seq: number) => {
     while (promptIdx < prompts.length && prompts[promptIdx].afterSequence <= seq) {
       const p = prompts[promptIdx];
+      const split = splitAttachedFiles(p.text);
       items.push({
         id: p.id,
         kind: 'user',
-        text: p.text,
+        text: split.text,
         attachments: p.attachments,
+        textFiles: split.files,
       });
       promptIdx += 1;
     }
@@ -1404,6 +1413,7 @@ function sessionTabLabel(sessionId: string, provider: AgentProviderId, idx: numb
 }
 
 const viewingAttachment = ref<PromptAttachment | null>(null);
+const viewingTextFile = ref<InlineFile | null>(null);
 
 /** Question cards followed by any later user message count as answered. */
 const answeredQuestionIds = computed(() => {
@@ -2940,6 +2950,18 @@ const orchestrationRunning = computed(
               <template v-else>
               <template v-for="item in [block.item]" :key="item.id">
               <div v-if="item.kind === 'user'" class="user-bubble">
+                <div v-if="item.textFiles?.length" class="bubble-images">
+                  <button
+                    v-for="(file, idx) in item.textFiles"
+                    :key="`t${idx}`"
+                    type="button"
+                    class="bubble-att-btn"
+                    :title="`View ${file.name}`"
+                    @click="viewingTextFile = file"
+                  >
+                    <span class="bubble-file">FILE · {{ file.name }}</span>
+                  </button>
+                </div>
                 <div v-if="item.attachments?.length" class="bubble-images">
                   <button
                     v-for="(att, idx) in item.attachments"
@@ -2958,7 +2980,7 @@ const orchestrationRunning = computed(
                     <span v-else class="bubble-file">PDF · {{ att.name }}</span>
                   </button>
                 </div>
-                <div class="bubble-text">{{ item.text }}</div>
+                <div v-if="item.text" class="bubble-text">{{ item.text }}</div>
               </div>
 
               <div
@@ -3240,6 +3262,7 @@ const orchestrationRunning = computed(
             @jump-to-bottom="scrollToBottom(true)"
             @open-file="openFileInSplit"
             @view-attachment="viewingAttachment = $event"
+            @view-text-file="viewingTextFile = $event"
             @approval-mode-change="onApprovalModeChange"
             @choose-ai="chooseAiOption"
             @open-terminal="openTerminalInspector"
@@ -3751,7 +3774,14 @@ const orchestrationRunning = computed(
         </div>
       </Teleport>
     </div>
-    <AttachmentViewer :attachment="viewingAttachment" @close="viewingAttachment = null" />
+    <AttachmentViewer
+      :attachment="viewingAttachment"
+      :text-file="viewingTextFile"
+      @close="
+        viewingAttachment = null;
+        viewingTextFile = null;
+      "
+    />
   </div>
 </template>
 

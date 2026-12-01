@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { PromptAttachment } from '../../ipc/types';
-import { attachmentSrc, isImageAttachment } from '../../utils/attachments';
+import { attachmentSrc, isImageAttachment, type InlineFile } from '../../utils/attachments';
 
-/** Full-size viewer for image / PDF prompt attachments. */
+/** Full-size viewer for image / PDF / text prompt attachments. */
 
 const props = defineProps<{
   attachment: PromptAttachment | null;
+  textFile?: InlineFile | null;
 }>();
 
 const emit = defineEmits<{
@@ -46,7 +47,7 @@ watch(
 );
 
 function onKey(ev: KeyboardEvent): void {
-  if (ev.key === 'Escape' && props.attachment) {
+  if (ev.key === 'Escape' && (props.attachment || props.textFile)) {
     ev.stopPropagation();
     emit('close');
   }
@@ -85,6 +86,26 @@ onBeforeUnmount(() => {
             :title="attachment.name"
           />
           <div v-else class="av-error">Unable to display this file.</div>
+        </div>
+      </div>
+    </div>
+    <div
+      v-else-if="textFile"
+      class="av-backdrop"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="`Preview ${textFile.name}`"
+      @click.self="emit('close')"
+    >
+      <div class="av-panel pdf">
+        <div class="av-head">
+          <span class="av-name" :title="textFile.name">{{ textFile.name }}</span>
+          <button type="button" class="av-close" aria-label="Close preview" @click="emit('close')">
+            ×
+          </button>
+        </div>
+        <div class="av-body">
+          <pre class="av-text">{{ textFile.content }}</pre>
         </div>
       </div>
     </div>
@@ -175,6 +196,21 @@ onBeforeUnmount(() => {
   height: 100%;
   border: none;
   background: #fff;
+}
+
+.av-text {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
 }
 
 .av-error {

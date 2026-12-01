@@ -1,5 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { extractDocxText, extractXlsxText, readAttachmentFile, wordXmlToText } from '../utils/attachments';
+import {
+  extractDocxText,
+  extractXlsxText,
+  readAttachmentFile,
+  splitAttachedFiles,
+  wordXmlToText,
+} from '../utils/attachments';
+
+describe('splitAttachedFiles', () => {
+  it('separates inlined files from the typed text', () => {
+    const text =
+      '<attached_file name="a.csv">\nx,y\n1,2\n</attached_file>\n\n' +
+      '<attached_file name="notes.md">\n# Hi\n</attached_file>\n\nsummarise these';
+    expect(splitAttachedFiles(text)).toEqual({
+      text: 'summarise these',
+      files: [
+        { name: 'a.csv', content: 'x,y\n1,2' },
+        { name: 'notes.md', content: '# Hi' },
+      ],
+    });
+  });
+
+  it('leaves plain prompts and mid-text tags alone', () => {
+    expect(splitAttachedFiles('hello')).toEqual({ text: 'hello', files: [] });
+    const mid = 'see <attached_file name="x">\nhi\n</attached_file>';
+    expect(splitAttachedFiles(mid)).toEqual({ text: mid, files: [] });
+  });
+});
 
 /** Builds a minimal ZIP archive with "stored" (uncompressed) entries. */
 function buildStoredZip(entries: Record<string, string>): Uint8Array<ArrayBuffer> {
