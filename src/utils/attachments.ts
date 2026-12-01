@@ -15,13 +15,13 @@ export type ChatAttachment =
   | { id: string; kind: 'text'; name: string; content: string }
   | { id: string; kind: 'binary'; name: string; file: PromptAttachment };
 
-export const MAX_TEXT_ATTACHMENT_BYTES = 512 * 1024;
+export const MAX_TEXT_ATTACHMENT_BYTES = 30 * 1024 * 1024;
 export const MAX_IMAGE_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 export const MAX_PDF_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-export const MAX_DOCX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-export const MAX_XLSX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_DOCX_ATTACHMENT_BYTES = 30 * 1024 * 1024;
+export const MAX_XLSX_ATTACHMENT_BYTES = 30 * 1024 * 1024;
 /** Largest unpacked workbook part read into memory. */
-const MAX_XLSX_PART_BYTES = 64 * 1024 * 1024;
+const MAX_XLSX_PART_BYTES = 256 * 1024 * 1024;
 export const MAX_BINARY_ATTACHMENTS = 10;
 
 const EXT_MIME: Record<string, PromptAttachmentMime> = {
@@ -328,21 +328,21 @@ export async function readAttachmentFile(
   }
 
   if (isDocx(file)) {
-    if (file.size > MAX_DOCX_ATTACHMENT_BYTES) return { ok: false, reason: 'over 10 MB' };
+    if (file.size > MAX_DOCX_ATTACHMENT_BYTES) return { ok: false, reason: 'over 30 MB' };
     const text = await extractDocxText(file);
     if (!text) return { ok: false, reason: 'no readable text in document' };
     if (text.length > MAX_TEXT_ATTACHMENT_BYTES) {
-      return { ok: false, reason: 'document text over 512 KB' };
+      return { ok: false, reason: 'document text over 30 MB' };
     }
     return { ok: true, attachment: { id, kind: 'text', name: file.name, content: text } };
   }
 
   if (isXlsx(file)) {
-    if (file.size > MAX_XLSX_ATTACHMENT_BYTES) return { ok: false, reason: 'over 10 MB' };
+    if (file.size > MAX_XLSX_ATTACHMENT_BYTES) return { ok: false, reason: 'over 30 MB' };
     const text = await extractXlsxText(file);
     if (!text) return { ok: false, reason: 'no cell values in workbook' };
     if (text.length > MAX_TEXT_ATTACHMENT_BYTES) {
-      return { ok: false, reason: 'sheet text over 512 KB; attach a smaller range or one sheet as CSV' };
+      return { ok: false, reason: 'sheet text over 30 MB; attach a smaller range or one sheet as CSV' };
     }
     return { ok: true, attachment: { id, kind: 'text', name: file.name, content: text } };
   }
@@ -351,7 +351,7 @@ export async function readAttachmentFile(
     return { ok: false, reason: `.${ext} not supported; save as .xlsx, .docx, PDF, or CSV` };
   }
 
-  if (file.size > MAX_TEXT_ATTACHMENT_BYTES) return { ok: false, reason: 'over 512 KB' };
+  if (file.size > MAX_TEXT_ATTACHMENT_BYTES) return { ok: false, reason: 'over 30 MB' };
   const content = await file.text();
   // NUL bytes mean binary content; it would render as garbage and can't be sent.
   if (content.includes('\0')) {
