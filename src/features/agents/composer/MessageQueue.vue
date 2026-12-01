@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import type { PromptAttachment } from '../../../ipc/types';
 import type { QueuedPrompt } from '../../../stores/agents';
-import { attachmentSrc, isImageAttachment } from '../../../utils/attachments';
+import {
+  attachmentSrc,
+  isImageAttachment,
+  splitAttachedFiles,
+  type InlineFile,
+} from '../../../utils/attachments';
 
 defineProps<{ queuedPrompts: QueuedPrompt[] }>();
 
 const emit = defineEmits<{
   (e: 'view-attachment', attachment: PromptAttachment): void;
+  (e: 'view-text-file', file: InlineFile): void;
   (e: 'remove', id: string): void;
 }>();
 </script>
@@ -16,8 +22,22 @@ const emit = defineEmits<{
     <li v-for="(q, idx) in queuedPrompts" :key="q.id" class="queued-item">
       <span class="queued-badge">{{ idx === 0 ? 'Next' : `#${idx + 1}` }}</span>
       <div class="queued-body">
-        <span class="queued-text">{{ q.text }}</span>
-        <div v-if="q.attachments.length > 0" class="queued-attachments">
+        <span class="queued-text">{{ splitAttachedFiles(q.text).text }}</span>
+        <div
+          v-if="q.attachments.length > 0 || splitAttachedFiles(q.text).files.length > 0"
+          class="queued-attachments"
+        >
+          <button
+            v-for="(file, fIdx) in splitAttachedFiles(q.text).files"
+            :key="`t${fIdx}`"
+            type="button"
+            class="queued-att"
+            :title="`View ${file.name}`"
+            @click="emit('view-text-file', file)"
+          >
+            <span class="queued-att-badge">FILE</span>
+            <span class="queued-att-label">{{ file.name }}</span>
+          </button>
           <button
             v-for="(att, aIdx) in q.attachments"
             :key="aIdx"

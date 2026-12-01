@@ -5,6 +5,7 @@ import { DEFAULT_STREAM_BATCH_MS, StreamBatcher } from '../utils/streamBatcher';
 import { isBusyState } from '../utils/sessionStatus';
 import { isHttpChatProvider } from '../features/agents/providerInstall';
 import { useWorkspaceStore } from './workspace';
+import { splitAttachedFiles } from '../utils/attachments';
 import {
   agentBuildDiagnosticPrompt,
   agentCloseSession,
@@ -280,7 +281,7 @@ export const useAgentsStore = defineStore('agents', () => {
     if (custom && custom.trim()) return custom.trim();
     const firstPrompt = userPrompts.value.find((p) => p.sessionId === sessionId)?.text;
     if (firstPrompt) {
-      const clean = firstPrompt.replace(/\s+/g, ' ').trim();
+      const clean = splitAttachedFiles(firstPrompt).text.replace(/\s+/g, ' ').trim();
       if (clean) return clean;
     }
     const saved = savedConversations.value.find((c) => c.id === sessionId)?.title;
@@ -678,7 +679,7 @@ export const useAgentsStore = defineStore('agents', () => {
     const customTitle = sessionTitles.value[sessionId]?.trim();
     const title =
       customTitle ||
-      prompts[0].text.replace(/\s+/g, ' ').trim().slice(0, 120) ||
+      splitAttachedFiles(prompts[0].text).text.replace(/\s+/g, ' ').trim().slice(0, 120) ||
       'Conversation';
     try {
       const saved = await agentSaveConversation(

@@ -359,3 +359,25 @@ export async function readAttachmentFile(
   }
   return { ok: true, attachment: { id, kind: 'text', name: file.name, content } };
 }
+
+/** A text attachment that was inlined into the prompt text. */
+export interface InlineFile {
+  name: string;
+  content: string;
+}
+
+const ATTACHED_FILE_BLOCK = /^<attached_file name="([^"\n]*)">\n([\s\S]*?)\n<\/attached_file>(?:\n\n|$)/;
+
+/**
+ * Splits the `<attached_file>` blocks that `buildPrompt` puts at the start of
+ * a prompt from the text the user typed, so the chat can show them as files.
+ */
+export function splitAttachedFiles(text: string): { text: string; files: InlineFile[] } {
+  const files: InlineFile[] = [];
+  let rest = text;
+  for (let m = ATTACHED_FILE_BLOCK.exec(rest); m; m = ATTACHED_FILE_BLOCK.exec(rest)) {
+    files.push({ name: m[1], content: m[2] });
+    rest = rest.slice(m[0].length);
+  }
+  return { text: rest, files };
+}
