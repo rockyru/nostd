@@ -242,6 +242,7 @@ pub fn git_worktrees(root: &Path) -> Result<Vec<GitWorktreeInfo>, AppError> {
     let text = String::from_utf8_lossy(&out.stdout);
     let mut worktrees = Vec::new();
     let mut current: Option<GitWorktreeInfo> = None;
+    let mut prunable = std::collections::HashSet::new();
 
     for raw_line in text.lines() {
         let line = raw_line.trim_end();
@@ -277,6 +278,8 @@ pub fn git_worktrees(root: &Path) -> Result<Vec<GitWorktreeInfo>, AppError> {
                 wt.branch = Some(short);
             } else if line == "detached" {
                 wt.is_detached = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                prunable.insert(wt.path.clone());
             }
         }
     }
@@ -285,8 +288,14 @@ pub fn git_worktrees(root: &Path) -> Result<Vec<GitWorktreeInfo>, AppError> {
         worktrees.push(wt);
     }
 
+    // Stale entries (folder deleted or its `.git` link gone) are not usable
+    // worktrees; `git status` fails in them, so leave them out.
+    worktrees.retain(|w| w.is_main || !prunable.contains(&w.path));
+
     for wt in &mut worktrees {
-        wt.is_dirty = check_worktree_dirty(Path::new(&wt.path))?;
+        // One broken worktree must not fail the whole listing (and with it
+        // every agent session start in this repository).
+        wt.is_dirty = check_worktree_dirty(Path::new(&wt.path)).unwrap_or(false);
     }
 
     Ok(worktrees)
@@ -1115,6 +1124,32 @@ mod tests {
         assert!(!summary.is_repo);
         assert!(git_branches(dir.path()).expect("branches").is_empty());
         assert!(git_worktrees(dir.path()).expect("worktrees").is_empty());
+    }
+
+    #[test]
+    fn stale_worktree_with_missing_git_link_does_not_block_new_sessions() {
+        let container = tempdir().expect("container");
+        let repo = container.path().join("stale-repo");
+        fs::create_dir_all(&repo).expect("create repo dir");
+        git_cmd(&repo, &["init", "-b", "main"]);
+        fs::write(repo.join("README.md"), "hello\n").expect("write README");
+        git_cmd(&repo, &["add", "README.md"]);
+        git_cmd(&repo, &["commit", "-m", "initial commit"]);
+
+        // A worktree whose folder survives but whose `.git` link was deleted
+        // (e.g. a cleaned-up scratch checkout): `git status` fails inside it.
+        let stale = container.path().join("stale-wt");
+        git_cmd(
+            &repo,
+            &["worktree", "add", "-b", "stale", stale.to_str().unwrap()],
+        );
+        fs::remove_file(stale.join(".git")).expect("remove .git link");
+
+        let listed = git_worktrees(&repo).expect("listing tolerates stale worktree");
+        assert!(listed.iter().all(|w| !w.path.ends_with("stale-wt")));
+
+        let wt = create_agent_session_worktree(&repo, "stale001").expect("agent worktree");
+        assert_eq!(wt.branch.as_deref(), Some("nostd/agent-stale001"));
     }
 
     #[test]
