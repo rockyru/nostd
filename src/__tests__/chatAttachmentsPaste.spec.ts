@@ -18,6 +18,25 @@ function pasteEvent(data: DataTransfer): ClipboardEvent {
 
 const png = () => new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' });
 
+describe('attachments of a composer shared by several chats', () => {
+  it('keeps files and the skipped notice with the chat they were added to', async () => {
+    let chat: string | null = 'a';
+    const { attachments, notice, addFiles, clear } = useChatAttachments(() => chat);
+    const pending = addFiles([png(), new File(['x'], 'old.xls')]);
+    chat = 'b'; // switched chats while the files were still being read
+    await pending;
+    expect(attachments.value).toHaveLength(0);
+    expect(notice.value).toBeNull();
+    clear();
+    chat = 'a';
+    expect(attachments.value).toHaveLength(1);
+    expect(notice.value).toContain('old.xls');
+    clear();
+    expect(attachments.value).toHaveLength(0);
+    expect(notice.value).toBeNull();
+  });
+});
+
 describe('pasting into the prompt box', () => {
   it('names a pasted screenshot so several pastes stay distinct', () => {
     const at = new Date(2026, 10, 28, 9, 5, 7);
