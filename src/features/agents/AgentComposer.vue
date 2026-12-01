@@ -85,8 +85,41 @@ const {
   onPaste: onComposerPaste,
   remove: removeAttachmentChip,
   clear: clearAttachments,
+  moveTo: moveAttachmentsTo,
   buildPrompt,
-} = useChatAttachments();
+} = useChatAttachments(() => agents.activeSessionId);
+
+// One composer serves every chat: each chat keeps its own unsent draft.
+const drafts = new Map<string, string>();
+// Chats that existed before the current switch. A chat that is not in here
+// when it becomes active was just started from the new-chat view.
+const knownSessionIds = new Set<string>();
+watch(
+  () => agents.sessions.map((s) => s.id),
+  (ids) => {
+    for (const id of ids) knownSessionIds.add(id);
+    for (const id of [...drafts.keys()]) if (id && !ids.includes(id)) drafts.delete(id);
+  },
+  { immediate: true },
+);
+watch(
+  () => agents.activeSessionId,
+  (next, prev) => {
+    const text = promptText.value;
+    // What was typed or attached in the new-chat view belongs to the chat it starts.
+    if (prev === null && next && !knownSessionIds.has(next)) {
+      knownSessionIds.add(next);
+      moveAttachmentsTo('', next);
+      return;
+    }
+    if (text) drafts.set(prev ?? '', text);
+    else drafts.delete(prev ?? '');
+    promptText.value = drafts.get(next ?? '') ?? '';
+    showSlashMenu.value = promptText.value.startsWith('/');
+    slashSelectedIndex.value = 0;
+  },
+  { flush: 'sync' },
+);
 
 let resizeRafId: number | null = null;
 watch(promptText, () => {

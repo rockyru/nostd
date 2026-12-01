@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import type { PromptAttachment } from '../../ipc/types';
 import { readAttachmentFile, type ChatAttachment } from '../../utils/attachments';
 
@@ -29,21 +29,48 @@ export function pastedFiles(data: DataTransfer, now: Date = new Date()): File[] 
 /**
  * Shared attachment state + drag-and-drop handlers for agent prompt inputs
  * (centered chat composer and the sidebar prompt box).
+ *
+ * `scope` names the chat the input currently belongs to (its session id).
+ * Attachments and the skipped-files notice are kept per scope, so one
+ * composer shared by several chats never shows or sends another chat's files.
  */
-export function useChatAttachments() {
-  const attachments = ref<ChatAttachment[]>([]);
-  const notice = ref<string | null>(null);
+export function useChatAttachments(scope: () => string | null | undefined = () => null) {
+  interface Bucket {
+    attachments: ChatAttachment[];
+    notice: string | null;
+  }
+  const buckets = ref<Record<string, Bucket>>({});
+  const scopeKey = (): string => scope() ?? '';
+  const bucketOf = (key: string): Bucket => buckets.value[key] ?? { attachments: [], notice: null };
+  function patch(key: string, change: Partial<Bucket>): void {
+    const next = { ...bucketOf(key), ...change };
+    const rest = { ...buckets.value };
+    if (next.attachments.length === 0 && next.notice === null) delete rest[key];
+    else rest[key] = next;
+    buckets.value = rest;
+  }
+  const attachments = computed<ChatAttachment[]>({
+    get: () => bucketOf(scopeKey()).attachments,
+    set: (v) => patch(scopeKey(), { attachments: v }),
+  });
+  const notice = computed<string | null>({
+    get: () => bucketOf(scopeKey()).notice,
+    set: (v) => patch(scopeKey(), { notice: v }),
+  });
   const dragDepth = ref(0);
 
   async function addFiles(files: File[]): Promise<void> {
+    // Reading is async: results go to the chat the files were dropped on,
+    // even if another chat is open by the time they are read.
+    const key = scopeKey();
     const skipped: string[] = [];
-    notice.value = null;
+    patch(key, { notice: null });
     for (const file of files) {
-      const binaryCount = attachments.value.filter((a) => a.kind === 'binary').length;
+      const binaryCount = bucketOf(key).attachments.filter((a) => a.kind === 'binary').length;
       try {
         const res = await readAttachmentFile(file, binaryCount);
         if (res.ok) {
-          attachments.value = [...attachments.value, res.attachment];
+          patch(key, { attachments: [...bucketOf(key).attachments, res.attachment] });
         } else {
           skipped.push(`${file.name} (${res.reason})`);
         }
@@ -52,7 +79,7 @@ export function useChatAttachments() {
       }
     }
     if (skipped.length > 0) {
-      notice.value = `Skipped: ${skipped.join(', ')}`;
+      patch(key, { notice: `Skipped: ${skipped.join(', ')}` });
     }
   }
 
@@ -114,8 +141,18 @@ export function useChatAttachments() {
   }
 
   function clear(): void {
-    attachments.value = [];
-    notice.value = null;
+    patch(scopeKey(), { attachments: [], notice: null });
+  }
+
+  /** Hands one chat's pending attachments and notice to another (a chat started from the new-chat view). */
+  function moveTo(from: string, to: string): void {
+    const src = buckets.value[from];
+    if (!src || from === to) return;
+    const dst = bucketOf(to);
+    const rest = { ...buckets.value };
+    delete rest[from];
+    rest[to] = { attachments: [...dst.attachments, ...src.attachments], notice: dst.notice ?? src.notice };
+    buckets.value = rest;
   }
 
   /** Inlines text attachments into the prompt and collects binary ones. */
@@ -143,6 +180,7 @@ export function useChatAttachments() {
     onPaste,
     remove,
     clear,
+    moveTo,
     buildPrompt,
   };
 }

@@ -98,6 +98,17 @@
   --status-warning: var(--warn);
   --status-error: var(--danger);
   --status-info: var(--info);
+  /* Error panels: a solid red-tinted fill with plain high-contrast text
+     (white in dark, black in light). Red text on a faint fill is unreadable. */
+  --danger-surface: color-mix(in srgb, var(--danger) 38%, var(--bg-surface));
+  --danger-surface-border: color-mix(in srgb, var(--danger) 80%, var(--text-primary));
+  --on-danger-surface: #ffffff;
+}
+
+:root[data-theme='light'] {
+  --danger-surface: color-mix(in srgb, var(--danger) 16%, var(--bg-surface));
+  --danger-surface-border: color-mix(in srgb, var(--danger) 55%, var(--bg-surface));
+  --on-danger-surface: #000000;
 }
 
 *,

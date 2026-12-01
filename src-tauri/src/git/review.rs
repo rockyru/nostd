@@ -32,6 +32,9 @@ pub struct ReviewDiff {
     pub branch: Option<String>,
     pub files: Vec<String>,
     pub diff: String,
+    /// Changed files that are part of the change set (and of a commit of it)
+    /// but not in `diff`: excluded by pattern, or untracked past the cap.
+    pub unreviewed_files: Vec<String>,
 }
 
 const MAX_UNTRACKED_REVIEW_FILES: usize = 30;
@@ -137,14 +140,30 @@ pub fn git_review_diff(
         .map(str::to_string)
         .collect();
 
+    // Everything the change set holds, to name what the excludes hid.
+    let mut unreviewed: Vec<String> = Vec::new();
+    if specs.len() > 1 {
+        let mut all_args: Vec<&str> = base.clone();
+        all_args.extend(["--name-only", "-z", "--", "."]);
+        let all_out = run_git(root, &all_args)?;
+        unreviewed.extend(
+            String::from_utf8_lossy(&all_out.stdout)
+                .split('\0')
+                .filter(|s| !s.is_empty() && !files.iter().any(|f| f == s))
+                .map(str::to_string),
+        );
+    }
+
     if scope == ReviewDiffScope::WorkingTree {
         let untracked_out = run_git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-        let untracked: Vec<String> = String::from_utf8_lossy(&untracked_out.stdout)
-            .split('\0')
-            .filter(|s| !s.is_empty())
-            .filter(|p| !excludes.iter().any(|g| glob_matches(g, p)))
-            .map(str::to_string)
-            .collect();
+        let (untracked, hidden): (Vec<String>, Vec<String>) =
+            String::from_utf8_lossy(&untracked_out.stdout)
+                .split('\0')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .partition(|p| !excludes.iter().any(|g| glob_matches(g, p)));
+        unreviewed.extend(hidden);
+        unreviewed.extend(untracked.iter().skip(MAX_UNTRACKED_REVIEW_FILES).cloned());
         for rel in untracked.iter().take(MAX_UNTRACKED_REVIEW_FILES) {
             let Ok(norm) = normalize_relative(rel) else {
                 continue;
@@ -181,6 +200,7 @@ pub fn git_review_diff(
         branch,
         files,
         diff,
+        unreviewed_files: unreviewed,
     })
 }
 
@@ -536,6 +556,8 @@ mod tests {
         let wt =
             git_review_diff(repo, ReviewDiffScope::WorkingTree, &excludes, None).expect("diff");
         assert_eq!(wt.branch.as_deref(), Some("main"));
+        // Excluded files are still part of the change set a commit takes.
+        assert_eq!(wt.unreviewed_files, vec!["Cargo.lock", "pnpm-lock.yaml"]);
         assert!(wt.files.contains(&"a.txt".to_string()));
         assert!(wt.files.contains(&"staged.txt".to_string()));
         assert!(wt.files.contains(&"new.rs".to_string()));

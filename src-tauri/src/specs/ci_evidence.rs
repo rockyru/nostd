@@ -93,7 +93,7 @@ pub fn record_ci_result<T: GitHubTransport>(
     let spec_id = task.spec_id.clone().ok_or_else(|| {
         AppError::InvalidInput("CI evidence belongs to a spec; link one to the task".into())
     })?;
-    let sha = links
+    let commit = links
         .iter()
         .find(|l| {
             l.kind == TaskLinkKind::Commit
@@ -101,15 +101,29 @@ pub fn record_ci_result<T: GitHubTransport>(
                 && l.review_run_id.is_some()
                 && l.review_run_id == pr.review_run_id
         })
-        .map(|l| l.url.clone())
         .ok_or_else(|| AppError::NotFound("Approved commit of this pull request".into()))?;
+    let sha = commit.url.clone();
     let (slug, number) = pull_slug(pull_url)?;
     let all = client.list_workflow_runs_for_sha(&slug, &sha, MAX_CI_PAGES)?;
     let runs: Vec<&GitHubWorkflowRun> = all.iter().filter(|r| r.head_sha == sha).collect();
     let result = ci_verdict(&runs)?;
-    let (spec_hash, _) = crate::specs::workflow::fresh_hashes(storage, workspace_id, &spec_id)?;
-    let spec_hash = spec_hash
-        .ok_or_else(|| AppError::Conflict("The spec file of this task is missing".into()))?;
+    // CI ran on the approved commit, so it is evidence for the spec revision
+    // that approval was bound to; a spec edited since must not inherit it.
+    // Approvals without a bound spec revision fall back to the current one.
+    let approved_spec = match commit.review_run_id.as_deref() {
+        Some(run) => storage
+            .list_review_approvals(run)?
+            .into_iter()
+            .filter(|a| a.consumed_ms.is_some() && a.target_ref.as_deref() == Some(sha.as_str()))
+            .find_map(|a| a.spec_revision_hash),
+        None => None,
+    };
+    let spec_hash = match approved_spec {
+        Some(h) => h,
+        None => crate::specs::workflow::fresh_hashes(storage, workspace_id, &spec_id)?
+            .0
+            .ok_or_else(|| AppError::Conflict("The spec file of this task is missing".into()))?,
+    };
     let root = scope::resolve_scope(
         storage,
         &RepoScope {

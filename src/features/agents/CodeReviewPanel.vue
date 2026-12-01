@@ -643,6 +643,17 @@ function runPrimary(id: ReviewActionId): void {
         </div>
       </div>
 
+      <p
+        v-if="showCommitForm && run?.unreviewedFiles?.length"
+        class="rv-muted"
+        data-testid="review-unreviewed"
+        :title="run.unreviewedFiles.join('\n')"
+      >
+        {{ run.unreviewedFiles.length }} changed file{{ run.unreviewedFiles.length === 1 ? ' was' : 's were' }}
+        excluded from this review and will be committed too:
+        <span class="mono">{{ run.unreviewedFiles.slice(0, 5).join(', ') }}</span
+        ><template v-if="run.unreviewedFiles.length > 5"> and {{ run.unreviewedFiles.length - 5 }} more</template>.
+      </p>
       <label v-if="showCommitForm" class="rv-field">
         <span>Commit message</span>
         <textarea v-model="commitMessage" rows="4" aria-label="Commit message" />

@@ -1093,28 +1093,26 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
     try {
       clearError();
+      // The user can keep typing while the write is in flight: only what was
+      // sent counts as saved; later edits stay dirty and keep their backup.
+      const written = tab.content;
       const result = await writeFile(
         tab.relativePath,
-        tab.content,
+        written,
         tab.modifiedMs,
         force,
       );
-      tab.savedContent = tab.content;
-      tab.dirty = false;
+      tab.savedContent = written;
+      tab.dirty = tab.content !== written;
       tab.modifiedMs = result.modifiedMs;
       tab.recoveredFromBackup = false;
       tab.externalChangeDetected = false;
       tab.diffOriginalContent = null;
       tab.diffLabel = null;
 
-      const pendingTimer = dirtyTimers.get(tab.relativePath);
-      if (pendingTimer) {
-        clearTimeout(pendingTimer);
-        dirtyTimers.delete(tab.relativePath);
-      }
-      if (workspaceId.value) {
-        void clearDirtyBuffer(workspaceId.value, tab.relativePath).catch(() => {});
-      }
+      // Clean: drops the pending timer and the backup. Still dirty: backs up
+      // the newer text against the new on-disk timestamp.
+      scheduleDirtyPersist(tab);
 
       statusMessage.value = `Saved ${result.relativePath} (${result.sizeBytes} B)`;
       saveCount.value += 1;

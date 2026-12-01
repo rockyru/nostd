@@ -785,9 +785,9 @@ function onLaunchProvider(desc: ProviderDescriptor): void {
 .error-box {
   padding: 8px 10px;
   border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  color: var(--text-primary);
+  border: 1px solid var(--danger-surface-border);
+  background: var(--danger-surface);
+  color: var(--on-danger-surface);
   font-size: 11.5px;
   line-height: 1.4;
 }

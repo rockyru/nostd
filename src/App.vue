@@ -1453,14 +1453,15 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   padding: 6px 12px;
-  background: rgba(224, 108, 117, 0.14);
-  border-bottom: 1px solid var(--danger);
-  color: var(--danger);
+  background: var(--danger-surface);
+  border-bottom: 1px solid var(--danger-surface-border);
+  color: var(--on-danger-surface);
   font-size: 12px;
 }
 
 .dismiss-btn {
-  border: 1px solid var(--danger);
+  border: 1px solid var(--danger-surface-border);
+  color: inherit;
   background: transparent;
   border-radius: 4px;
   padding: 2px 8px;

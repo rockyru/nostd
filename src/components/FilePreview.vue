@@ -384,9 +384,10 @@ const csvTable = computed(() => {
 
 .json-error {
   padding: 10px 12px;
-  border: 1px solid var(--danger);
+  border: 1px solid var(--danger-surface-border);
   border-radius: 6px;
-  color: var(--danger);
+  background: var(--danger-surface);
+  color: var(--on-danger-surface);
   font-size: 12px;
 }
 

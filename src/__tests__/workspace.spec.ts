@@ -112,6 +112,18 @@ describe('workspace store', () => {
     expect(store.activeTab?.dirty).toBe(false);
     expect(store.activeTab?.savedContent).toBe('# Hello world\n');
 
+    // Typing while a save is in flight: only the written text counts as saved.
+    store.updateTabContent('README.md', 'one');
+    let finish: (v: { relativePath: string; sizeBytes: number; modifiedMs: number }) => void = () => {};
+    vi.mocked(ipcClient.writeFile).mockReturnValueOnce(new Promise((r) => (finish = r)));
+    const pending = store.saveActiveTab();
+    store.updateTabContent('README.md', 'one two');
+    finish({ relativePath: 'README.md', sizeBytes: 3, modifiedMs: 3000 });
+    expect(await pending).toBe(true);
+    expect(store.activeTab?.savedContent).toBe('one');
+    expect(store.activeTab?.content).toBe('one two');
+    expect(store.activeTab?.dirty).toBe(true);
+
     store.closeTab('README.md');
     expect(store.openTabs).toHaveLength(0);
     expect(store.activeTabPath).toBeNull();

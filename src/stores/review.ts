@@ -77,6 +77,8 @@ export interface ReviewRun {
   pull?: { number: number; title: string; baseRef: string; headRef: string } | null;
   /** Working directory of the reviewed session (null = workspace root). */
   workdir?: string | null;
+  /** Changed files the reviewer was not shown (excluded paths); a commit still includes them. */
+  unreviewedFiles?: string[];
   /** Fingerprint of the reviewed change set; a commit is refused if it changed. */
   treeId: string | null;
   /** Set once the user approved and the commit succeeded. */
@@ -378,6 +380,7 @@ export const useReviewStore = defineStore('review', () => {
         branch: request.branch,
         files: request.files,
         truncated: request.truncated,
+        unreviewedFiles: request.unreviewedFiles ?? [],
         status: 'running',
         startedAt: Date.now(),
         finishedAt: null,
@@ -613,6 +616,7 @@ export const useReviewStore = defineStore('review', () => {
         branch: request.branch,
         files: request.files,
         truncated: request.truncated,
+        unreviewedFiles: request.unreviewedFiles ?? [],
         status: 'running',
         startedAt: Date.now(),
         finishedAt: null,

@@ -186,8 +186,8 @@ onBeforeUnmount(() => {
 .preview-error {
   padding: 6px 10px;
   font-size: 11px;
-  color: #f87171;
-  background: rgba(239, 68, 68, 0.12);
+  color: var(--on-danger-surface);
+  background: var(--danger-surface);
 }
 
 .preview-empty {

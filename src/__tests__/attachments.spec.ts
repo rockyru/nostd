@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractDocxText, readAttachmentFile, wordXmlToText } from '../utils/attachments';
+import { extractDocxText, extractXlsxText, readAttachmentFile, wordXmlToText } from '../utils/attachments';
 
 /** Builds a minimal ZIP archive with "stored" (uncompressed) entries. */
 function buildStoredZip(entries: Record<string, string>): Uint8Array<ArrayBuffer> {
@@ -70,6 +70,33 @@ describe('attachments', () => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     const text = await extractDocxText(new Blob([bytes]));
     expect(text).toBe('Deflated paragraph\nDeflated paragraph\nDeflated paragraph');
+  });
+
+  it('converts an .xlsx workbook to one CSV block per sheet', async () => {
+    const zip = buildStoredZip({
+      'xl/workbook.xml':
+        '<workbook><sheets><sheet name="Q1 &amp; Q2" sheetId="1" r:id="rId2"/><sheet name="Empty" sheetId="2" r:id="rId1"/></sheets></workbook>',
+      'xl/_rels/workbook.xml.rels':
+        '<Relationships><Relationship Id="rId1" Type="x" Target="worksheets/sheet2.xml"/><Relationship Target="worksheets/sheet1.xml" Id="rId2" Type="x"/></Relationships>',
+      'xl/sharedStrings.xml':
+        '<sst><si><t>Name</t></si><si><r><t>Ana, </t></r><r><t xml:space="preserve">"B"</t></r><rPh><t>x</t></rPh></si><si><t>Due</t></si></sst>',
+      'xl/styles.xml':
+        '<styleSheet><numFmts><numFmt numFmtId="164" formatCode="#,##0.00 &quot;hrs&quot;"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14"><alignment/></xf><xf numFmtId="164"/></cellXfs></styleSheet>',
+      'xl/worksheets/sheet1.xml':
+        '<worksheet><cols><col min="1" max="1"/></cols><sheetData>' +
+        '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>2</v></c><c r="D1" t="inlineStr"><is><t>Note</t></is></c></row>' +
+        '<row r="2"><c r="A2" s="1"/></row>' +
+        '<row r="3"><c r="A3" t="s"><v>1</v></c><c r="B3" s="1"><v>45658</v></c><c r="C3" s="2"><v>7.5</v></c><c r="D3" t="b"><v>1</v></c><c r="E3" t="str"><f>A1</f><v>a&lt;b</v></c></row>' +
+        '</sheetData></worksheet>',
+      'xl/worksheets/sheet2.xml': '<worksheet><sheetData/></worksheet>',
+    });
+    const text = await extractXlsxText(new Blob([zip]));
+    expect(text).toBe('## Sheet: Q1 & Q2\nName,Due,,Note\n"Ana, ""B""",2025-01-01,7.5,TRUE,a<b');
+
+    const res = await readAttachmentFile(new File([zip], 'Monitoring 2025.xlsx'), 0);
+    expect(res.ok && res.attachment.kind === 'text' && res.attachment.content).toBe(text);
+    const legacy = await readAttachmentFile(new File(['x'], 'old.xls'), 0);
+    expect(legacy.ok).toBe(false);
   });
 
   it('classifies CSV and JSON as text attachments', async () => {

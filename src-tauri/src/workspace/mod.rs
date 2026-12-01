@@ -263,6 +263,21 @@ impl WorkspaceService {
                 "Cannot delete workspace root".to_string(),
             ));
         }
+        // A symlink is removed itself; its target is never followed or deleted.
+        let candidate = root.join(&norm);
+        if fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink()) {
+            let parent = candidate
+                .parent()
+                .ok_or_else(|| AppError::InvalidPath("Missing parent directory".into()))?;
+            let parent = fs::canonicalize(parent).map_err(|e| AppError::Io(e.to_string()))?;
+            if !parent.starts_with(&root) {
+                return Err(AppError::PathEscape(norm.display().to_string()));
+            }
+            let name = candidate
+                .file_name()
+                .ok_or_else(|| AppError::InvalidPath("Missing file name".into()))?;
+            return fs::remove_file(parent.join(name)).map_err(|e| AppError::Io(e.to_string()));
+        }
         let target = resolve_existing_path(&root, &path_to_slash(&norm))?;
         if target == root {
             return Err(AppError::InvalidPath(
@@ -323,7 +338,8 @@ impl WorkspaceService {
 }
 
 /// Replaces `final_target` atomically: writes a temporary file in the same
-/// directory, `sync_all`s it and renames it over the target. The caller has
+/// directory, `sync_all`s it and renames it over the target. An existing
+/// target keeps its permissions (e.g. the executable bit). The caller has
 /// already validated `final_target` (scope, symlinks).
 pub(crate) fn atomic_replace(final_target: &Path, bytes: &[u8]) -> Result<(), AppError> {
     let parent = final_target
@@ -337,6 +353,9 @@ pub(crate) fn atomic_replace(final_target: &Path, bytes: &[u8]) -> Result<(), Ap
             .create_new(true)
             .open(&tmp_path)?;
         file.write_all(bytes)?;
+        if let Ok(existing) = fs::metadata(final_target) {
+            file.set_permissions(existing.permissions())?;
+        }
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp_path, final_target)?;
@@ -653,6 +672,53 @@ mod tests {
         let missing = dir.path().join("does-not-exist");
         let err = svc.open_workspace(&missing).expect_err("missing must fail");
         assert_eq!(err.code(), "NOT_FOUND");
+    }
+
+    #[test]
+    fn deleting_a_symlink_keeps_its_target() {
+        let root = tempdir().expect("root");
+        let outside = tempdir().expect("outside");
+        fs::write(root.path().join("real.txt"), "keep").expect("write");
+        fs::create_dir(root.path().join("real_dir")).expect("mkdir");
+        fs::write(root.path().join("real_dir/in.txt"), "keep").expect("write");
+        fs::write(outside.path().join("out.txt"), "keep").expect("write");
+        symlink(root.path().join("real.txt"), root.path().join("link.txt")).expect("link");
+        symlink(root.path().join("real_dir"), root.path().join("link_dir")).expect("link");
+        symlink(outside.path().join("out.txt"), root.path().join("out_link")).expect("link");
+        symlink(root.path().join("gone"), root.path().join("dangling")).expect("link");
+        symlink(outside.path(), root.path().join("out_dir")).expect("link");
+
+        let svc = WorkspaceService::new();
+        svc.open_workspace(root.path()).expect("open");
+        for link in ["link.txt", "link_dir", "out_link", "dangling"] {
+            svc.delete_entry(link).expect("delete link");
+            assert!(fs::symlink_metadata(root.path().join(link)).is_err());
+        }
+        assert!(root.path().join("real.txt").exists());
+        assert!(root.path().join("real_dir/in.txt").exists());
+        assert!(outside.path().join("out.txt").exists());
+
+        // A link reached through a directory link that leaves the workspace is refused.
+        symlink(outside.path().join("out.txt"), outside.path().join("inner")).expect("link");
+        let err = svc.delete_entry("out_dir/inner").expect_err("escape");
+        assert_eq!(err.code(), "PATH_ESCAPE");
+        assert!(fs::symlink_metadata(outside.path().join("inner")).is_ok());
+    }
+
+    #[test]
+    fn saving_keeps_the_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempdir().expect("root");
+        let script = root.path().join("run.sh");
+        fs::write(&script, "#!/bin/sh\n").expect("write");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let svc = WorkspaceService::new();
+        svc.open_workspace(root.path()).expect("open");
+        svc.write_file("run.sh", "#!/bin/sh\necho hi\n")
+            .expect("save");
+        let mode = fs::metadata(&script).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 
     #[test]

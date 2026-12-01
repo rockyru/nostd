@@ -359,6 +359,24 @@ fn record_ci_refuses_without_links_spec_finished_runs_or_scope() {
     ));
 }
 
+#[test]
+fn ci_evidence_is_bound_to_the_spec_revision_the_commit_was_approved_against() {
+    let f = fx(true);
+    publish(&f);
+    let client = || gh(&[(&f.sha, "completed", Some("success"))]);
+    // No spec revision on the approval: the current one is used.
+    let res = record_ci_result(&f.svc, &client(), &f.ws, &f.task.id, PR).unwrap();
+    let current = res.evidence[0].spec_revision_hash.clone();
+    // A task-bound approval: the evidence carries its revision, not today's.
+    let approved = "ab".repeat(32);
+    assert_ne!(current, approved);
+    f.svc.exec_batch_for_tests(&format!(
+        "UPDATE review_approvals SET spec_revision_hash = '{approved}' WHERE run_id = 'rev-1';"
+    ));
+    let res = record_ci_result(&f.svc, &client(), &f.ws, &f.task.id, PR).unwrap();
+    assert_eq!(res.evidence[0].spec_revision_hash, approved);
+}
+
 impl Fx {
     fn task_spec(&self) -> String {
         self.svc

@@ -6134,8 +6134,9 @@ const orchestrationRunning = computed(
 }
 
 .danger-banner {
-  border: 1px solid var(--danger);
-  color: var(--danger);
+  border: 1px solid var(--danger-surface-border);
+  background: var(--danger-surface);
+  color: var(--on-danger-surface);
 }
 
 .approval-inline-card {
