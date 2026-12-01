@@ -396,8 +396,9 @@ async function onRollback(): Promise<void> {
 }
 
 .danger-banner {
-  border: 1px solid var(--danger);
-  color: var(--danger);
+  border: 1px solid var(--danger-surface-border);
+  background: var(--danger-surface);
+  color: var(--on-danger-surface);
 }
 
 .tab-content {

@@ -195,8 +195,8 @@ const subtitle = computed(() => {
 }
 
 .banner.danger {
-  color: var(--status-failed);
-  background: color-mix(in srgb, var(--status-failed) 10%, transparent);
+  color: var(--on-danger-surface);
+  background: var(--danger-surface);
 }
 
 .ops-body {
