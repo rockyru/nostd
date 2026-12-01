@@ -1173,6 +1173,8 @@ export interface ReviewRequest {
   files: string[];
   diffBytes: number;
   truncated: boolean;
+  /** Changed files the reviewer was not shown; a commit still includes them. */
+  unreviewedFiles?: string[];
   /** Git tree id of the full change set; binds an approval to what was reviewed. */
   treeId: string | null;
   /** Set when the session's task has an approved linked spec (SC-11). */

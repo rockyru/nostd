@@ -603,10 +603,73 @@ fn content_already_in_head(root: &Path, commit: &str) -> bool {
     merged.lines().next() == Some(head_tree.as_str())
 }
 
+/// Directory and file names that only hold rebuildable output (dependencies,
+/// build products, caches). Ignored files anywhere else may be the only copy
+/// of something (`.env.local`, a local database).
+const REBUILDABLE_IGNORED: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "coverage",
+    ".next",
+    ".nuxt",
+    ".output",
+    ".svelte-kit",
+    ".astro",
+    ".vite",
+    ".turbo",
+    ".cache",
+    ".parcel-cache",
+    ".gradle",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".DS_Store",
+];
+
+fn is_rebuildable_ignored(path: &str) -> bool {
+    path.split('/').any(|part| {
+        REBUILDABLE_IGNORED.contains(&part)
+            || part.ends_with(".pyc")
+            || part.ends_with(".tsbuildinfo")
+    })
+}
+
+/// True when the worktree holds git-ignored files outside rebuildable output.
+/// `git status` does not report them and `git worktree remove` deletes them.
+/// A failed listing counts as true, so the worktree is kept.
+fn has_ignored_local_files(wt_path: &Path) -> bool {
+    let Ok(out) = run_git(
+        wt_path,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    ) else {
+        return true;
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .any(|p| !is_rebuildable_ignored(p))
+}
+
 /// Removes an agent worktree of `root` when nothing in it can be lost: it
 /// belongs to nostd (`<repo>-wt-*`), no live session uses it, it has no
-/// uncommitted changes, and its branch's content is already in `root`'s
-/// current HEAD (ancestor, or squash/rebase-merged). The branch ref is then
+/// uncommitted changes and no git-ignored files other than rebuildable output
+/// (dependencies, build products, caches), and its branch's content is
+/// already in `root`'s current HEAD (ancestor, or squash/rebase-merged). The
+/// branch ref is then
 /// deleted only if it still points at the checked tip.
 /// Returns `Ok(true)` when removed, `Ok(false)` when kept or not an agent
 /// worktree of `root`.
@@ -649,6 +712,10 @@ pub fn prune_merged_agent_worktree(
     // Squash or rebase merges: the branch's content is already in HEAD when
     // merging it would leave HEAD's tree unchanged.
     if !ancestor && !content_already_in_head(root, &tip) {
+        return Ok(false);
+    }
+    // `git worktree remove` deletes ignored files without asking.
+    if has_ignored_local_files(&canon) {
         return Ok(false);
     }
     git_worktree_remove(root, &canon_str)?;
@@ -1487,6 +1554,21 @@ mod tests {
         fs::write(repo.join("other.txt"), "later\n").expect("write");
         git_cmd(&repo, &["add", "other.txt"]);
         git_cmd(&repo, &["commit", "-m", "later work"]);
+
+        // Ignored local files would be deleted with the worktree -> kept;
+        // rebuildable output alone does not hold it back.
+        fs::write(repo.join(".gitignore"), ".env.local\nnode_modules/\n").expect("write");
+        git_cmd(&repo, &["add", ".gitignore"]);
+        git_cmd(&repo, &["commit", "-m", "ignore"]);
+        fs::write(wt_path.join(".gitignore"), ".env.local\nnode_modules/\n").expect("write");
+        git_cmd(wt_path, &["add", ".gitignore"]);
+        git_cmd(wt_path, &["commit", "-m", "ignore"]);
+        fs::create_dir(wt_path.join("node_modules")).expect("mkdir");
+        fs::write(wt_path.join("node_modules/x.js"), "x\n").expect("write");
+        fs::write(wt_path.join(".env.local"), "SECRET=1\n").expect("write");
+        assert!(!prune_merged_agent_worktree(&repo, &wt.path, &[]).expect("ignored kept"));
+        assert!(wt_path.join(".env.local").exists());
+        fs::remove_file(wt_path.join(".env.local")).expect("rm");
 
         assert!(prune_merged_agent_worktree(&repo, &wt.path, &[]).expect("squashed"));
         assert!(!wt_path.exists());

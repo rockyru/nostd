@@ -144,6 +144,9 @@ pub struct ReviewRunDoc {
     pub files: Vec<String>,
     #[serde(default)]
     pub truncated: bool,
+    /// Changed files the reviewer was not shown; a commit still includes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreviewed_files: Vec<String>,
     pub status: String,
     pub started_at: u64,
     #[serde(default)]
@@ -499,6 +502,10 @@ impl ReviewRunDoc {
         for f in &mut self.files {
             *f = clean_line(f, MAX_PATH_LEN);
         }
+        self.unreviewed_files.truncate(MAX_FILES);
+        for f in &mut self.unreviewed_files {
+            *f = clean_line(f, MAX_PATH_LEN);
+        }
         if let Some(report) = self.report.as_mut() {
             validate_report(report)?;
         }
@@ -595,8 +602,9 @@ impl ReviewRunDoc {
     /// requirements, then a long summary. Marks the run `storageTruncated`.
     fn shrink_step(&mut self, step: usize) -> bool {
         let changed = match step {
-            0 if !self.files.is_empty() => {
+            0 if !self.files.is_empty() || !self.unreviewed_files.is_empty() => {
                 self.files.clear();
+                self.unreviewed_files.clear();
                 self.truncated = true;
                 true
             }

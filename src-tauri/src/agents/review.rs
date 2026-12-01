@@ -133,6 +133,10 @@ pub struct ReviewRequest {
     pub files: Vec<String>,
     pub diff_bytes: usize,
     pub truncated: bool,
+    /// Changed files the reviewer was not shown (excluded by pattern, or
+    /// untracked past the cap); a commit of the change set still includes them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreviewed_files: Vec<String>,
     /// Fingerprint of the full change set (git tree id); an approval to
     /// commit is only honoured while the tree still matches.
     pub tree_id: Option<String>,
@@ -424,6 +428,7 @@ pub fn build_review_request_with(
         files: diff.files.clone(),
         diff_bytes: bounded.len(),
         truncated,
+        unreviewed_files: diff.unreviewed_files.clone(),
         tree_id: None,
         task_link: None,
     }
@@ -714,6 +719,7 @@ mod tests {
             branch: Some("feat/x".into()),
             files: vec!["src/a.rs".into()],
             diff: text.into(),
+            unreviewed_files: Vec::new(),
         }
     }
 
