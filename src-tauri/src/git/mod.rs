@@ -364,13 +364,27 @@ pub fn git_worktree_create(
     }
 
     run_git(&canonical_root, &args)?;
-    let target_canon = fs::canonicalize(&target).unwrap_or(target);
+    let target_canon = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
     let target_canon_str = target_canon.to_string_lossy().to_string();
-
-    let all = git_worktrees(&canonical_root)?;
-    all.into_iter()
-        .find(|w| w.path == target_canon_str)
-        .ok_or_else(|| AppError::GitError("Created worktree not found in git worktree list".into()))
+    let found = git_worktrees(&canonical_root).and_then(|all| {
+        all.into_iter()
+            .find(|w| w.path == target_canon_str)
+            .ok_or_else(|| {
+                AppError::GitError("Created worktree not found in git worktree list".into())
+            })
+    });
+    if found.is_err() {
+        // Undo the just-created checkout (and branch) so a failed create
+        // leaves nothing behind. Nothing has been written into it yet.
+        let _ = run_git(
+            &canonical_root,
+            &["worktree", "remove", "--force", "--", &target_str],
+        );
+        if create_branch {
+            let _ = run_git(&canonical_root, &["branch", "-D", "--", branch_name]);
+        }
+    }
+    found
 }
 
 /// Creates an isolated worktree for an agent session on a fresh
@@ -1150,6 +1164,26 @@ mod tests {
 
         let wt = create_agent_session_worktree(&repo, "stale001").expect("agent worktree");
         assert_eq!(wt.branch.as_deref(), Some("nostd/agent-stale001"));
+    }
+
+    #[test]
+    fn fresh_agent_worktree_is_undone_when_its_session_fails_to_start() {
+        let container = tempdir().expect("container");
+        let repo = container.path().join("undo-repo");
+        fs::create_dir_all(&repo).expect("create repo dir");
+        git_cmd(&repo, &["init", "-b", "main"]);
+        fs::write(repo.join("README.md"), "hello\n").expect("write README");
+        git_cmd(&repo, &["add", "README.md"]);
+        git_cmd(&repo, &["commit", "-m", "initial commit"]);
+
+        let wt = create_agent_session_worktree(&repo, "undo0001").expect("agent worktree");
+        // What agent_start_acp_session does when the agent process fails.
+        assert!(prune_merged_agent_worktree(&repo, &wt.path, &[]).expect("prune"));
+        assert!(!Path::new(&wt.path).exists());
+        assert!(git_branches(&repo)
+            .expect("branches")
+            .iter()
+            .all(|b| b.name != "nostd/agent-undo0001"));
     }
 
     #[test]

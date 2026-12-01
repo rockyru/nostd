@@ -2008,6 +2008,9 @@ pub async fn agent_start_acp_session(
         Some(id) => grouped_repo_root(&state, id)?,
         None => state.workspace.current_root()?,
     };
+    // Set only when this call creates the worktree, so it can be undone if
+    // the session fails to start.
+    let mut created_worktree: Option<String> = None;
     let cwd = if let Some(wd) = workdir {
         // The workspace root (e.g. a reviewer of a non-isolated session) or an
         // existing linked worktree (e.g. a PR checkout); never an arbitrary directory.
@@ -2019,15 +2022,16 @@ pub async fn agent_start_acp_session(
         // agents never write into the main working tree or each other's.
         let short = uuid::Uuid::new_v4().simple().to_string();
         let wt = git::create_agent_session_worktree(&root, &short[..8])?;
+        created_worktree = Some(wt.path.clone());
         std::path::PathBuf::from(wt.path)
     } else {
-        root
+        root.clone()
     };
     let agents = Arc::clone(&state.agents);
     let app_perm = app.clone();
     let app_state = app;
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         agents.start_acp_session_with_profile(
             provider,
             &cwd,
@@ -2041,7 +2045,16 @@ pub async fn agent_start_acp_session(
         )
     })
     .await
-    .map_err(|e| AppError::AgentError(format!("Agent start task failed: {e}")))?
+    .map_err(|e| AppError::AgentError(format!("Agent start task failed: {e}")))
+    .and_then(|r| r);
+    if result.is_err() {
+        if let Some(path) = created_worktree {
+            // Unused, clean and on HEAD's commit, so the merged-worktree prune
+            // removes it and its branch; it keeps it if anything was written.
+            let _ = git::prune_merged_agent_worktree(&root, &path, &[]);
+        }
+    }
+    result
 }
 
 #[tauri::command]
