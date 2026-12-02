@@ -61,6 +61,21 @@ pnpm --version
 
 If `corepack enable` fails with a permissions error, run `npm install -g pnpm@11` instead.
 
+#### Already have Node.js and npm, but not pnpm
+
+Install pnpm with npm:
+
+```powershell
+npm install -g pnpm@11.17.0
+```
+
+Reopen PowerShell, then check `pnpm --version` prints `11.17.0`. If it says `pnpm` is not recognized, npm's global folder isn't on your `PATH`. Run `npm config get prefix` and add that folder (normally `%APPDATA%\npm`) to your user `Path`.
+
+Don't use `npm install` or `npx pnpm` in place of a real pnpm install:
+
+- `npm install` ignores `pnpm-lock.yaml`, so you get different dependency versions.
+- `pnpm tauri dev` starts the frontend with `pnpm dev`, so `pnpm` itself has to be on your `PATH`.
+
 ### 1.5 Git for Windows
 
 ```powershell
@@ -187,6 +202,8 @@ rustup default stable-x86_64-pc-windows-msvc
 3. If it says `cargo` is not recognized, check whether `%USERPROFILE%\.cargo\bin\cargo.exe` exists:
    - **It doesn't exist:** Rust isn't installed. Do [1.1](#11-microsoft-c-build-tools) and [1.3](#13-rust) (`pnpm install` does not install Rust).
    - **It exists:** add it to `PATH` for this session with `$env:Path += ";$env:USERPROFILE\.cargo\bin"`, then run `pnpm tauri dev`. To fix it permanently, add `%USERPROFILE%\.cargo\bin` to your user `Path` under **Settings → System → About → Advanced system settings → Environment Variables**.
+
+If it's `pnpm` that isn't recognized and you only have npm, see [Already have Node.js and npm, but not pnpm](#already-have-nodejs-and-npm-but-not-pnpm).
 
 ### `running scripts is disabled on this system`
 
