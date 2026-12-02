@@ -153,6 +153,20 @@ export async function agentReadFile(workdir: string, relativePath: string): Prom
   return invoke<FileContent>('agent_read_file', { workdir, relativePath });
 }
 
+/** Git status of an agent session's folder (repository or worktree). */
+export async function agentGitStatus(workdir: string): Promise<GitStatusSummary> {
+  return invoke<GitStatusSummary>('agent_git_status', { workdir });
+}
+
+/** Diff of one file in an agent session's folder. */
+export async function agentGitFileDiff(
+  workdir: string,
+  relativePath: string,
+  staged: boolean,
+): Promise<GitFileDiff> {
+  return invoke<GitFileDiff>('agent_git_file_diff', { workdir, relativePath, staged });
+}
+
 export async function agentReadMediaFile(workdir: string, relativePath: string): Promise<MediaFile> {
   return invoke<MediaFile>('agent_read_media_file', { workdir, relativePath });
 }
@@ -695,8 +709,13 @@ export async function sftpUploadFromWorkspace(
   });
 }
 
-export async function ptySpawn(cols: number, rows: number): Promise<string> {
-  return invoke<string>('pty_spawn', { cols, rows });
+/** Shell in `workdir` (an agent session's folder), or the workspace root when null. */
+export async function ptySpawn(
+  cols: number,
+  rows: number,
+  workdir: string | null = null,
+): Promise<string> {
+  return invoke<string>('pty_spawn', { cols, rows, workdir });
 }
 
 export async function ptySpawnSsh(
@@ -886,12 +905,14 @@ export async function ptySpawnProvider(
   cols: number,
   rows: number,
   profileId?: string | null,
+  workdir: string | null = null,
 ): Promise<string> {
   return invoke<string>('pty_spawn_provider', {
     provider,
     profileId: profileId ?? null,
     cols,
     rows,
+    workdir,
   });
 }
 

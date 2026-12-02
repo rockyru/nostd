@@ -1571,7 +1571,9 @@ export async function installTauriMock(
               workdir:
                 typeof args.workdir === 'string' && args.workdir
                   ? args.workdir
-                  : (workspaceGroups
+                  : args.isolate && !args.repoId
+                    ? `${workspacePath}-worktrees/${id}`
+                    : (workspaceGroups
                       .flatMap((g) => g.repos)
                       .find((r) => r.workspaceId === args.repoId)?.canonicalPath ?? workspacePath),
             };
@@ -1582,16 +1584,39 @@ export async function installTauriMock(
             sessions.set(id, { summary, events, pendingPromptResolve: null });
             return summary;
           }
-          case 'agent_session_environment':
+          case 'agent_session_environment': {
+            const envWorkdir = sessions.get(String(args.sessionId ?? ''))?.summary.workdir ?? workspacePath;
             return {
               sessionId: String(args.sessionId ?? ''),
               workspaceRoot: workspacePath,
-              workdir: workspacePath,
-              isolated: false,
+              workdir: envWorkdir,
+              isolated: envWorkdir.startsWith(`${workspacePath}-worktrees/`),
               isRepo: true,
               branch: 'feat/e2e-demo',
               changedFiles: 2,
               host: 'localhost',
+            };
+          }
+          case 'agent_git_status':
+            return {
+              isRepo: true,
+              branch: 'nostd/agent-e2e',
+              headSha: 'f00dbab',
+              dirty: true,
+              ahead: 0,
+              behind: 0,
+              entries: [
+                { relativePath: 'src/worktree-only.ts', indexStatus: ' ', worktreeStatus: 'M', staged: false, unstaged: true, untracked: false },
+              ],
+            };
+          case 'agent_git_file_diff':
+            return {
+              relativePath: String(args.relativePath ?? ''),
+              staged: Boolean(args.staged),
+              originalContent: 'export const before = 1;\n',
+              modifiedContent: 'export const inWorktree = 2;\n',
+              isNewFile: false,
+              isDeleted: false,
             };
           case 'agent_get_session': {
             const sid = String(args.sessionId ?? '');

@@ -34,6 +34,7 @@ import {
   pickWorkspaceFolder,
   agentOpenHtmlInBrowser,
   agentReadFile,
+  agentGitFileDiff,
   agentReadMediaFile,
   ipcErrorCode,
   openHtmlInBrowser,
@@ -1345,6 +1346,46 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  /**
+   * Diff of a file the agent changed, read from the session's own folder. In
+   * the open folder this is `openGitDiff`; in a worktree or another repository
+   * it opens a read-only tab for that folder's copy.
+   */
+  async function openAgentGitDiff(
+    workdir: string | null | undefined,
+    relativePath: string,
+    staged: boolean,
+  ): Promise<void> {
+    if (isOpenFolder(workdir)) {
+      await openGitDiff(relativePath, staged);
+      return;
+    }
+    const folder = workdir!;
+    try {
+      clearError();
+      const diff = await agentGitFileDiff(folder, relativePath, staged);
+      const key = `${folder}/${relativePath}`;
+      const label = `${relativePath.split('/').pop() ?? relativePath} · ${folder.split('/').pop() ?? folder}`;
+      const tab: EditorTab = {
+        ...makeViewerTab(key, 'unsupported'),
+        view: 'text',
+        content: diff.modifiedContent,
+        savedContent: diff.modifiedContent,
+        language: detectLanguage(relativePath),
+      };
+      tab.name = label;
+      tab.agentSource = { workdir: folder, relativePath };
+      tab.diffOriginalContent = diff.originalContent;
+      tab.diffLabel = staged ? 'HEAD vs Staged' : 'Index vs Working Tree';
+      openTabs.value = [...openTabs.value.filter((t) => t.relativePath !== key), tab];
+      activeTabPath.value = key;
+      diffMode.value = true;
+      statusMessage.value = `Diff: ${relativePath} in ${folder.split('/').pop() ?? folder}`;
+    } catch (err) {
+      setError(err);
+    }
+  }
+
   async function createWorktree(
     branchName: string,
     createBranch: boolean,
@@ -1473,6 +1514,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     closeTab,
     setActiveTab,
     setSecondaryTab,
+    openAgentGitDiff,
     toggleSplitEditor,
     toggleDiffMode,
     setCursorPosition,

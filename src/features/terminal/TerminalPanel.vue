@@ -29,6 +29,13 @@ interface TerminalTabMeta {
   sshServerId: string | null;
   providerId: AgentProviderId | null;
   profileId: string | null;
+  /**
+   * Folder the shell runs in (an agent session's folder, or null for the
+   * workspace root). SSH tabs have none and show in every folder.
+   */
+  workdir: string | null;
+  /** Folder group this tab belongs to; null for SSH tabs. */
+  contextKey: string | null;
 }
 
 interface TerminalRuntime {
@@ -44,6 +51,11 @@ interface TerminalRuntime {
 
 const props = defineProps<{
   workspacePath: string | null;
+  /**
+   * The selected agent session's folder (repository or worktree). Shells
+   * open there, and each folder keeps its own tabs. Null → workspace root.
+   */
+  workdir?: string | null;
   visible: boolean;
   theme: ThemeMode;
   fontSize: number;
@@ -98,6 +110,24 @@ const activeTab = computed(
   () => tabs.value.find((t) => t.id === activeTabId.value) ?? null,
 );
 
+/** The folder new shells open in; null means the workspace root. */
+const currentWorkdir = computed(() => {
+  const dir = props.workdir?.trim();
+  return dir && dir !== props.workspacePath ? dir : null;
+});
+const currentContextKey = computed(() => currentWorkdir.value ?? props.workspacePath ?? '');
+/** Tabs for the current folder, plus SSH tabs (not tied to a folder). */
+const visibleTabs = computed(() =>
+  tabs.value.filter((t) => t.contextKey === null || t.contextKey === currentContextKey.value),
+);
+/** Last active tab per folder, restored when switching back. */
+const lastActiveByContext = new Map<string, string>();
+const folderLabel = computed(() => {
+  const dir = currentWorkdir.value;
+  if (!dir) return null;
+  return dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
+});
+
 
 function emitSummaryState(): void {
   const runningCount = tabs.value.filter((t) => t.sessionId !== null).length;
@@ -142,8 +172,8 @@ async function startSessionForTab(tabId: string): Promise<void> {
     const sid = tab.sshServerId
       ? await ptySpawnSsh(tab.sshServerId, cols, rows)
       : tab.providerId
-        ? await ptySpawnProvider(tab.providerId, cols, rows, tab.profileId)
-        : await ptySpawn(cols, rows);
+        ? await ptySpawnProvider(tab.providerId, cols, rows, tab.profileId, tab.workdir)
+        : await ptySpawn(cols, rows, tab.workdir);
     tab.sessionId = sid;
     tab.status = 'running';
     emitSummaryState();
@@ -275,6 +305,8 @@ async function createTerminalTab(options?: {
       sshServerId: options?.serverId ?? null,
       providerId: options?.providerId ?? null,
       profileId: options?.profileId ?? null,
+      workdir: options?.serverId ? null : currentWorkdir.value,
+      contextKey: options?.serverId ? null : currentContextKey.value,
     },
   ];
   activeTabId.value = tabId;
@@ -303,11 +335,15 @@ async function closeTerminalTab(tabId: string): Promise<void> {
     runtimes.delete(tabId);
   }
 
-  const next = tabs.value.filter((t) => t.id !== tabId);
-  tabs.value = next;
+  const visibleIdx = visibleTabs.value.findIndex((t) => t.id === tabId);
+  tabs.value = tabs.value.filter((t) => t.id !== tabId);
+  for (const [key, id] of lastActiveByContext) {
+    if (id === tabId) lastActiveByContext.delete(key);
+  }
 
   if (activeTabId.value === tabId) {
-    const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+    const remaining = visibleTabs.value;
+    const fallback = remaining[Math.min(Math.max(visibleIdx, 0), remaining.length - 1)] ?? null;
     activeTabId.value = fallback ? fallback.id : null;
   }
   emitSummaryState();
@@ -322,6 +358,7 @@ async function closeAllTabs(): Promise<void> {
 
 function selectTab(tabId: string): void {
   activeTabId.value = tabId;
+  lastActiveByContext.set(currentContextKey.value, tabId);
   window.setTimeout(() => resizeTab(tabId), 20);
 }
 
@@ -390,12 +427,30 @@ onMounted(async () => {
   }
 });
 
+// A different workspace closes every shell. A different session folder in
+// the same workspace keeps the old shells running in the background and
+// shows (or opens) the shells for the new folder.
 watch(
-  () => props.workspacePath,
-  async (nextPath) => {
-    await closeAllTabs();
-    if (nextPath && props.visible) {
-      await createTerminalTab();
+  () => [props.workspacePath, currentContextKey.value] as const,
+  async ([nextPath, nextKey], [prevPath, prevKey]) => {
+    if (nextPath !== prevPath) {
+      lastActiveByContext.clear();
+      await closeAllTabs();
+      if (nextPath && props.visible) await createTerminalTab();
+      return;
+    }
+    if (nextKey === prevKey) return;
+    if (activeTabId.value && prevKey) lastActiveByContext.set(prevKey, activeTabId.value);
+    const remembered = lastActiveByContext.get(nextKey);
+    const target =
+      visibleTabs.value.find((t) => t.id === remembered) ??
+      visibleTabs.value.find((t) => t.contextKey !== null) ??
+      null;
+    if (target) {
+      selectTab(target.id);
+    } else {
+      activeTabId.value = visibleTabs.value[0]?.id ?? null;
+      if (nextPath && props.visible) await createTerminalTab();
     }
   },
 );
@@ -404,7 +459,7 @@ watch(
   () => props.visible,
   (isVisible) => {
     if (!isVisible) return;
-    if (tabs.value.length === 0 && props.workspacePath) {
+    if (visibleTabs.value.length === 0 && props.workspacePath) {
       void createTerminalTab();
       return;
     }
@@ -490,8 +545,16 @@ onBeforeUnmount(() => {
       <span v-if="!embedded" class="title">TERMINAL</span>
 
       <div class="term-tabs">
+        <span
+          v-if="folderLabel"
+          class="term-folder"
+          data-testid="terminal-folder"
+          :title="`Shells open in ${currentWorkdir}`"
+        >
+          {{ folderLabel }}
+        </span>
         <div
-          v-for="tab in tabs"
+          v-for="tab in visibleTabs"
           :key="tab.id"
           class="term-tab"
           :class="{ active: tab.id === activeTabId }"
@@ -548,7 +611,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="terminal-hosts">
-      <div v-if="tabs.length === 0" class="empty-terminal">
+      <div v-if="visibleTabs.length === 0" class="empty-terminal">
         {{ workspacePath ? 'Click + New to open a terminal session.' : 'Open a workspace to launch a terminal.' }}
       </div>
       <div
@@ -617,6 +680,19 @@ onBeforeUnmount(() => {
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--text-muted);
+}
+
+.term-folder {
+  flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
 }
 
 .term-tabs {

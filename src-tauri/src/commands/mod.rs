@@ -957,6 +957,29 @@ pub fn agent_read_file(
     crate::workspace::read_text_file_in(&dir, &relative_path)
 }
 
+/// Git status of an agent session's folder (repository or its worktree).
+/// Read-only; the folder must pass `agent_working_dir`.
+#[tauri::command]
+pub fn agent_git_status(
+    state: State<'_, AppState>,
+    workdir: String,
+) -> Result<GitStatusSummary, AppError> {
+    let dir = agent_working_dir(&state, &workdir)?;
+    git::git_status(&dir)
+}
+
+/// Diff of one file in an agent session's folder (see `git_file_diff`).
+#[tauri::command]
+pub fn agent_git_file_diff(
+    state: State<'_, AppState>,
+    workdir: String,
+    relative_path: String,
+    staged: bool,
+) -> Result<GitFileDiff, AppError> {
+    let dir = agent_working_dir(&state, &workdir)?;
+    git::git_file_diff(&dir, &relative_path, staged)
+}
+
 /// Image or PDF from an agent session's folder (see `read_media_file`).
 #[tauri::command]
 pub fn agent_read_media_file(
@@ -1520,8 +1543,9 @@ pub async fn pty_spawn(
     state: State<'_, AppState>,
     cols: u16,
     rows: u16,
+    workdir: Option<String>,
 ) -> Result<String, AppError> {
-    let cwd = state.workspace.current_root()?;
+    let cwd = terminal_cwd(&state, workdir.as_deref())?;
     let pty = Arc::clone(&state.pty);
     tauri::async_runtime::spawn_blocking(move || {
         let (on_data, on_exit) = pty_emitters(app);
@@ -1555,6 +1579,7 @@ pub fn pty_spawn_provider(
     profile_id: Option<String>,
     cols: u16,
     rows: u16,
+    workdir: Option<String>,
 ) -> Result<String, AppError> {
     if !matches!(
         provider,
@@ -1572,7 +1597,7 @@ pub fn pty_spawn_provider(
         ))
     })?;
     let extra_env = crate::agents::profiles::profile_env(provider, profile_id.as_deref())?;
-    let cwd = state.workspace.current_root()?;
+    let cwd = terminal_cwd(&state, workdir.as_deref())?;
     let (on_data, on_exit) = pty_emitters(app);
     state.pty.spawn_program_session_with_env(
         &bin,
@@ -1584,6 +1609,16 @@ pub fn pty_spawn_provider(
         on_data,
         on_exit,
     )
+}
+
+/// Folder a terminal starts in: the selected agent session's folder when one
+/// is given (only the workspace's repositories and their registered
+/// worktrees are accepted, see `agent_working_dir`), else the workspace root.
+fn terminal_cwd(state: &AppState, workdir: Option<&str>) -> Result<PathBuf, AppError> {
+    match workdir.map(str::trim).filter(|w| !w.is_empty()) {
+        Some(dir) => agent_working_dir(state, dir),
+        None => state.workspace.current_root(),
+    }
 }
 
 fn pty_emitters(
