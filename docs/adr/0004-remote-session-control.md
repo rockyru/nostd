@@ -1,0 +1,57 @@
+# ADR 0004: Remote Session Control from a Phone
+
+- **Status:** Accepted (owner-approved, 2026-12-02)
+- **Date:** 2026-12-02
+- **Inputs:** [MASTER_PLAN.md](../MASTER_PLAN.md) §15 (remote development: loopback by default, no public exposure without an explicit decision), [ADR 0003](0003-spec-and-context-engines-foundation.md) decision 8 (no new event bus)
+
+## Context
+
+The owner wants to keep working with agent sessions from an iPhone while away from the laptop: watch a turn, send the next prompt, stop it, and answer approval requests. Sessions run inside the desktop app (`AgentManager`), which already exposes everything needed through typed methods (`get_session_detail_since`, `send_prompt_with_options`, `cancel_prompt`, `respond_permission`). The hard parts are reachability from outside the home network, a trusted HTTPS origin on iOS, authentication and the blast radius of a stolen phone.
+
+## Decisions
+
+1. **Embedded server, off by default.** A `RemoteControlService` in `src-tauri/src/remote/` runs an HTTP server only after the user enables it in Settings. It binds to `127.0.0.1` only. There is no LAN or `0.0.0.0` option in RC-1–RC-3.
+
+2. **Reachability through Tailscale, not a hosted service.** The user publishes the loopback port to their own tailnet with `tailscale serve` (shown in Settings, never run by nostd). This gives a real HTTPS certificate on `<mac>.<tailnet>.ts.net`, which iOS needs for an installable web app, service workers and Web Push. nostd may read `tailscale status --json` (argument array, no shell) to prefill the public URL. A self-signed certificate is rejected: iOS Safari does not install PWAs or register service workers on untrusted origins.
+
+3. **Client is a PWA served by the same server.** A separate Vite entry (`remote.html`), installed with Add to Home Screen. No native iOS app, no App Store, no Apple developer account.
+
+4. **Pairing with a one-time code; per-device tokens.** Settings shows a QR code holding the public URL and a 6-digit one-time code. The code expires after 2 minutes, is single use and is invalidated after 5 wrong attempts. Pairing returns a 256-bit random device token; only its SHA-256 is stored (`remote_devices`, migration v23) with the device name, scope, creation and last-seen time. Devices can be revoked one by one; revocation takes effect on the next request. The token lives in the phone's local storage and is sent as a `Bearer` header (no cookies, so DNS rebinding and CSRF cannot ride an ambient credential).
+
+5. **Two scopes.** `view` reads session lists and transcripts. `control` (RC-2) adds prompt, stop and approve/deny. A device is paired as `view`; the owner upgrades it to `control` on the desktop.
+
+6. **Typed allowlist, not a pipe.** The HTTP API maps one-to-one onto `AgentManager` methods. Never exposed remotely: terminals, file reads or writes, git, starting sessions in arbitrary folders, `set_approval_mode(Auto)`, provider keys or settings. Event payloads pass through `redact_json_strings`; `stderr_preview` is not sent.
+
+7. **Polling, not WebSockets.** In line with ADR 0003 decision 8 the phone polls `GET /api/sessions/{id}?since=N` (about 1.5 s while visible, paused when hidden). Polling survives iOS suspending background tabs without reconnect logic.
+
+8. **User prompts recorded in the backend.** Prompts are not in the agent event log (the desktop store tracks them). `AgentManager` keeps a bounded per-session prompt log (text plus the sequence it followed), seeded from the saved conversation on resume, so the phone can show both sides of the chat.
+
+9. **Approvals: first answer wins (RC-2).** Desktop and phone both see a pending approval; whichever answers first resolves it and the other side clears it. Every remote action is audited with the device id. While a `control` device is connected the permission wait grows from 5 to 30 minutes.
+
+10. **Notifications through Web Push from the Mac (RC-3).** The desktop signs VAPID pushes and sends them straight to Apple's push service: no nostd server. Push subscriptions are stored per device and removed on revoke.
+
+11. **The Mac must be awake.** While remote control is enabled and a turn is running, nostd holds a macOS idle-sleep assertion (RC-3). A closed lid on battery still sleeps; Settings says so.
+
+## Slices
+
+| Slice | Scope |
+|---|---|
+| RC-1 | Server (loopback), pairing, `remote_devices`, prompt log, read-only PWA (sessions, transcript, pending approvals shown), Settings card with `tailscale serve` instructions |
+| RC-2 | `control` scope: prompt, stop, approve/deny, first-answer-wins, audit, longer permission wait |
+| RC-3 | Web Push (approval needed, turn finished), sleep assertion |
+| RC-4 (optional, needs its own ADR) | End-to-end encrypted relay for use without Tailscale |
+
+## Consequences
+
+- No new hosted service, no new account, and no inbound port on any network interface other than loopback.
+- Remote access is only as strong as the user's tailnet plus the device token. A stolen unlocked phone can read transcripts (and, with `control`, approve tool calls) until the device is revoked.
+- New dependencies: `axum` (HTTP server) and `qrcode` (SVG QR codes); tokio gains the `net` feature.
+- The phone UI duplicates a small part of the desktop transcript rendering; shared logic should move into `src/utils/` when it is touched.
+
+## Rejected alternatives
+
+- *Self-signed TLS with certificate pinning:* iOS will not install a PWA or run a service worker on it.
+- *LAN binding:* the owner's use case is away from home; LAN exposure adds risk without serving it.
+- *Hosted relay now:* a hosted service is out of MVP scope and changes the provider-eligibility analysis (MASTER_PLAN §3); kept as optional RC-4.
+- *Claude Code's own remote control:* covers only Claude sessions and bypasses nostd's approvals and audit.
+- *Native iOS app:* signing, review and APNs credentials for no capability the PWA lacks.

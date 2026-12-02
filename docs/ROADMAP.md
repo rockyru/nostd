@@ -17,3 +17,4 @@ Per owner-approved split of Phase 0 ([ADR 0001](adr/0001-control-plane-wedge-and
 | 9 | Open-source distribution, signed macOS builds, contributor docs, extension design | License inventory, SBOM, security policy, signed releases; other OSes after stability |
 | W1–W12 | Multi-repository workspaces (MASTER_PLAN §21) | Implemented; see STATUS |
 | SC-00–SC-18 | Specification and Context Engines (MASTER_PLAN §22, [audit](architecture/sdd-ce-00-audit.md), [ADR 0003](adr/0003-spec-and-context-engines-foundation.md)) | Per-slice acceptance criteria in the audit §4; Direct mode unchanged; no SDD bypass of approvals; no unverified requirement shown as passed |
+| RC-1–RC-4 | Remote session control from a phone ([ADR 0004](adr/0004-remote-session-control.md)) | RC-1 read-only PWA over loopback + `tailscale serve`; RC-2 control scope; RC-3 Web Push; RC-4 optional relay (own ADR) |

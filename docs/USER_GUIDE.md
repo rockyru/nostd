@@ -77,6 +77,27 @@ repository in `nostd.yaml` (see [§7](#7-project-configuration-nostdyaml)).
 **Reviews:** start a review of a session, branch or PR. Findings can be
 fixed or dismissed, and commit or PR steps always need your approval.
 
+### Following chats from your phone
+
+You can watch open chats from an iPhone (or any phone) while you're away
+from the Mac. It's off until you turn it on, and in this version the phone
+can only view: approvals still happen on the Mac.
+
+1. Install [Tailscale](https://tailscale.com) on the Mac and the phone and
+   sign in to both with the same account.
+2. In **Settings → Remote control**, turn on **Allow paired phones to
+   follow chats**. Press **Find Tailscale name** and **Save**.
+3. Copy the `tailscale serve` command shown there and run it once in a
+   terminal. It publishes nostd only to your own devices, over HTTPS.
+4. Press **Pair a phone** and scan the QR code with the phone camera (or
+   open the address and type the 6-digit code; it expires after 2 minutes).
+5. In Safari, tap Share → **Add to Home Screen** to open it like an app.
+
+nostd only listens on `127.0.0.1`; Tailscale carries the traffic. The Mac
+has to be awake, and a closed lid on battery puts it to sleep. Remove a
+phone under **Paired devices** to cut it off at once. Design:
+[ADR 0004](adr/0004-remote-session-control.md).
+
 ## 4. Tasks, specs and spec-driven work (optional)
 
 Tasks in **Direct** mode just run an agent. If you want more structure,
@@ -172,7 +193,9 @@ private keys and credential URLs are removed first.
 - No telemetry and no account.
 - Provider logins stay with the official CLIs. API keys go in the Keychain.
 - `nostd.db` (workspaces, tasks, specs, audit) and `context.db` (index,
-  memory) stay on your machine. Delete them from Settings or remove the app
+  memory) stay on your machine.
+- Remote control is off by default. When on, a paired phone can read your
+  open chats (secrets redacted); only a hash of each phone's key is stored. Delete them from Settings or remove the app
   data directory.
 
 ## Known limitations

@@ -2,6 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  RemoteDevice,
+  RemotePairingTicket,
+  RemoteStatus,
   ApprovalRecord,
   PlanView,
   StageRun,
@@ -1987,4 +1990,37 @@ export async function snapshotCreate(workspaceId: string, taskId: string, nextSt
 
 export async function snapshotRestore(workspaceId: string, taskId: string): Promise<SnapshotRestore> {
   return invoke<SnapshotRestore>('context_snapshot_restore', { workspaceId, taskId });
+}
+
+// Remote session control (ADR 0004)
+export async function remoteGetStatus(): Promise<RemoteStatus> {
+  return invoke<RemoteStatus>('remote_get_status');
+}
+
+export async function remoteSetEnabled(enabled: boolean): Promise<RemoteStatus> {
+  return invoke<RemoteStatus>('remote_set_enabled', { enabled });
+}
+
+export async function remoteUpdateSettings(port: number, publicUrl: string | null): Promise<RemoteStatus> {
+  return invoke<RemoteStatus>('remote_update_settings', { input: { port, publicUrl } });
+}
+
+export async function remoteStartPairing(): Promise<RemotePairingTicket> {
+  return invoke<RemotePairingTicket>('remote_start_pairing');
+}
+
+export async function remoteCancelPairing(): Promise<void> {
+  return invoke<void>('remote_cancel_pairing');
+}
+
+export async function remoteRevokeDevice(deviceId: string): Promise<RemoteStatus> {
+  return invoke<RemoteStatus>('remote_revoke_device', { deviceId });
+}
+
+export async function remoteDetectTailscale(): Promise<string | null> {
+  return invoke<string | null>('remote_detect_tailscale');
+}
+
+export async function onRemotePaired(handler: (device: RemoteDevice) => void): Promise<UnlistenFn> {
+  return listen<RemoteDevice>('remote:paired', (event) => handler(event.payload));
 }

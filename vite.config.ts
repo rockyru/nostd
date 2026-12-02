@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import vue from '@vitejs/plugin-vue';
+import { fileURLToPath } from 'node:url';
 
 export default defineConfig({
   plugins: [vue()],
@@ -14,6 +15,11 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
+      // remote.html: the phone client for remote session control (ADR 0004).
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        remote: fileURLToPath(new URL('./remote.html', import.meta.url)),
+      },
       output: {
         manualChunks: {
           monaco: ['monaco-editor'],

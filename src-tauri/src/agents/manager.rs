@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -121,6 +121,15 @@ impl SessionBackend {
         }
     }
 
+    /// Sequence of the newest event, or 0 when there is none.
+    fn last_sequence(&self) -> u64 {
+        self.events_and_stderr()
+            .0
+            .last()
+            .map(|e| e.sequence)
+            .unwrap_or(0)
+    }
+
     fn push_local_event(&self, method: &str, payload: Value) {
         match self {
             Self::Acp(c) => c.push_local_event(method, payload),
@@ -154,6 +163,51 @@ struct ManagedSessionInner {
     /// A `send_prompt` call is running (as opposed to a turn the agent
     /// started by itself, e.g. a Claude background agent reporting back).
     prompt_in_flight: bool,
+    /// The user's prompts (not part of the agent event log), so clients other
+    /// than the desktop UI, e.g. a paired phone (ADR 0004), can show them.
+    prompt_log: PromptLog,
+}
+
+/// Prompts kept per session for remote clients; older ones are dropped.
+const MAX_PROMPT_LOG: usize = 200;
+/// Per-prompt cap (attached file contents can make prompts very long).
+const MAX_PROMPT_LOG_CHARS: usize = 4_000;
+
+/// A user prompt and the last event sequence before it was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptLogEntry {
+    /// Increases by one per prompt in this session; clients page by it.
+    pub id: u64,
+    pub after_sequence: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Default)]
+struct PromptLog {
+    entries: VecDeque<PromptLogEntry>,
+    next_id: u64,
+}
+
+impl PromptLog {
+    fn push(&mut self, after_sequence: u64, text: &str) {
+        let text: String = if text.chars().count() > MAX_PROMPT_LOG_CHARS {
+            let mut t: String = text.chars().take(MAX_PROMPT_LOG_CHARS).collect();
+            t.push('…');
+            t
+        } else {
+            text.to_string()
+        };
+        self.next_id += 1;
+        self.entries.push_back(PromptLogEntry {
+            id: self.next_id,
+            after_sequence,
+            text,
+        });
+        while self.entries.len() > MAX_PROMPT_LOG {
+            self.entries.pop_front();
+        }
+    }
 }
 
 pub struct ManagedAcpSession {
@@ -575,6 +629,7 @@ impl AgentManager {
                 last_error: None,
                 pending_permissions: Vec::new(),
                 prompt_in_flight: false,
+                prompt_log: PromptLog::default(),
             }),
         });
         let summary = session.summary();
@@ -633,6 +688,7 @@ impl AgentManager {
                 last_error: None,
                 pending_permissions: Vec::new(),
                 prompt_in_flight: false,
+                prompt_log: PromptLog::default(),
             }),
         });
         // Turns Claude starts by itself (a background agent reporting back)
@@ -762,6 +818,7 @@ impl AgentManager {
                 last_error: None,
                 pending_permissions: Vec::new(),
                 prompt_in_flight: false,
+                prompt_log: PromptLog::default(),
             }),
         });
 
@@ -934,6 +991,7 @@ impl AgentManager {
                 last_error: None,
                 pending_permissions: Vec::new(),
                 prompt_in_flight: false,
+                prompt_log: PromptLog::default(),
             }),
         });
         let on_state = Arc::new(on_state);
@@ -1105,6 +1163,8 @@ impl AgentManager {
             inner.state = SessionState::Running;
             inner.last_error = None;
             inner.prompt_in_flight = true;
+            let after = backend.last_sequence();
+            inner.prompt_log.push(after, text);
             (backend, remote_id, inner.approval_mode)
         };
 
@@ -1343,6 +1403,44 @@ impl AgentManager {
         Ok(())
     }
 
+    /// Summaries of every live session, newest id order not guaranteed.
+    pub fn list_summaries(&self) -> Vec<AgentSessionSummary> {
+        let sessions: Vec<Arc<ManagedAcpSession>> = self
+            .sessions
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        sessions.iter().map(|s| s.summary()).collect()
+    }
+
+    /// The session's recorded user prompts, oldest first.
+    pub fn prompt_log(&self, session_id: &str) -> Result<Vec<PromptLogEntry>, AppError> {
+        let session = self.get_arc(session_id)?;
+        let inner = session
+            .inner
+            .lock()
+            .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+        Ok(inner.prompt_log.entries.iter().cloned().collect())
+    }
+
+    /// Seeds the prompt log of a resumed session from its saved prompts.
+    pub fn seed_prompt_log(
+        &self,
+        session_id: &str,
+        prompts: &[(u64, String)],
+    ) -> Result<(), AppError> {
+        let session = self.get_arc(session_id)?;
+        let mut inner = session
+            .inner
+            .lock()
+            .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+        inner.prompt_log = PromptLog::default();
+        for (after, text) in prompts {
+            inner.prompt_log.push(*after, text);
+        }
+        Ok(())
+    }
+
     /// Working directories of every live session (worktree in-use checks).
     pub fn active_workdirs(&self) -> Vec<String> {
         self.sessions
@@ -1475,6 +1573,66 @@ mod tests {
             SessionState::Ready
         );
         manager.shutdown_all();
+    }
+
+    #[test]
+    fn prompt_log_records_prompts_after_the_last_event_and_lists_sessions() {
+        let manager = AgentManager::new();
+        let args = vec![
+            fake_agent_script().to_string_lossy().to_string(),
+            "--mode".to_string(),
+            "streaming-keepalive".to_string(),
+        ];
+        let summary = manager
+            .start_acp_with_program(
+                Provider::Antigravity,
+                &resolve_node(),
+                &args,
+                &repo_root(),
+                |_| {},
+                |_| {},
+            )
+            .expect("start session");
+        let sid = summary.id.clone();
+        assert_eq!(manager.list_summaries().len(), 1);
+        assert!(manager.prompt_log(&sid).unwrap().is_empty());
+
+        let before = manager
+            .get_session_detail(&sid)
+            .unwrap()
+            .events
+            .last()
+            .map(|e| e.sequence)
+            .unwrap_or(0);
+        manager.send_prompt(&sid, "first").expect("prompt");
+        manager.send_prompt(&sid, "second").expect("prompt");
+        let log = manager.prompt_log(&sid).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!((log[0].id, log[0].text.as_str()), (1, "first"));
+        assert_eq!(log[0].after_sequence, before);
+        assert!(log[1].after_sequence > log[0].after_sequence);
+        assert_eq!(log[1].id, 2);
+
+        manager
+            .seed_prompt_log(&sid, &[(3, "saved".to_string())])
+            .unwrap();
+        let log = manager.prompt_log(&sid).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!((log[0].id, log[0].after_sequence), (1, 3));
+        manager.close_session(&sid).unwrap();
+    }
+
+    #[test]
+    fn prompt_log_is_bounded() {
+        let mut log = PromptLog::default();
+        for i in 0..(MAX_PROMPT_LOG + 5) {
+            log.push(i as u64, "p");
+        }
+        assert_eq!(log.entries.len(), MAX_PROMPT_LOG);
+        assert_eq!(log.entries.front().unwrap().id, 6);
+        log.push(0, &"x".repeat(MAX_PROMPT_LOG_CHARS + 10));
+        let last = &log.entries.back().unwrap().text;
+        assert_eq!(last.chars().count(), MAX_PROMPT_LOG_CHARS + 1);
     }
 
     #[test]

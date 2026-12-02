@@ -6,6 +6,7 @@ import AiProvidersCard from './AiProvidersCard.vue';
 import RuntimeBudgetCard from './RuntimeBudgetCard.vue';
 import ExtensionsCard from './ExtensionsCard.vue';
 import ContextIndexCard from './ContextIndexCard.vue';
+import RemoteControlCard from './RemoteControlCard.vue';
 
 const store = useWorkspaceStore();
 
@@ -120,6 +121,7 @@ function onShowTerminalChange(ev: Event): void {
       <AiProvidersCard />
       <RuntimeBudgetCard />
       <ContextIndexCard />
+      <RemoteControlCard />
       <ExtensionsCard />
     </div>
   </aside>

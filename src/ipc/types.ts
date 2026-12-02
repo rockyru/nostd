@@ -2015,3 +2015,35 @@ export interface SnapshotRestore {
   checkpoint: MemoryRecord | null;
   staleItems: string[];
 }
+
+// Remote session control (ADR 0004)
+export type RemoteScope = 'view' | 'control';
+
+export interface RemoteDevice {
+  id: string;
+  name: string;
+  scope: RemoteScope;
+  createdMs: number;
+  lastSeenMs: number | null;
+}
+
+export interface RemoteSettings {
+  enabled: boolean;
+  port: number;
+  publicUrl: string | null;
+}
+
+export interface RemoteStatus {
+  settings: RemoteSettings;
+  listeningPort: number | null;
+  serveCommand: string;
+  devices: RemoteDevice[];
+  pairingActive: boolean;
+}
+
+export interface RemotePairingTicket {
+  code: string;
+  url: string;
+  qrSvg: string;
+  expiresInMs: number;
+}
