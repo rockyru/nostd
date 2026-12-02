@@ -360,6 +360,15 @@ function selectEditorTab(relativePath: string): void {
   store.setActiveTab(relativePath);
 }
 
+/**
+ * In Agents mode the terminal follows the selected chat: its shells open in
+ * that session's folder (repository or worktree). Elsewhere it uses the
+ * workspace root.
+ */
+const terminalWorkdir = computed(() =>
+  currentMode.value === 'agents' ? (agentsStore.activeSession?.workdir ?? null) : null,
+);
+
 const availableEditors = computed(() =>
   store.externalEditors.filter((editor) => editor.available),
 );
@@ -1223,6 +1232,7 @@ onBeforeUnmount(() => {
 
         <TerminalPanel
           :workspace-path="store.workspace?.canonicalPath ?? null"
+          :workdir="terminalWorkdir"
           :visible="store.settings.showTerminal"
           :theme="resolveTerminalTheme(store.settings.terminalTheme, store.settings.theme)"
           :font-size="store.settings.terminalFontSize"

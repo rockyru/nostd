@@ -94,6 +94,8 @@ pub fn run() {
             commands::open_html_in_browser,
             commands::agent_read_file,
             commands::agent_read_media_file,
+            commands::agent_git_status,
+            commands::agent_git_file_diff,
             commands::agent_open_html_in_browser,
             commands::write_file,
             commands::create_directory,

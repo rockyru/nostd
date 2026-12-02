@@ -17,8 +17,14 @@ import type {
   AgentSessionEnvironment,
   PromptAttachment,
 } from '../../ipc/types';
-import { agentSessionEnvironment, formatIpcError, memoryCreate, openGithubUrl } from '../../ipc/client';
-import type { ReviewFinding } from '../../ipc/types';
+import {
+  agentGitStatus,
+  agentSessionEnvironment,
+  formatIpcError,
+  memoryCreate,
+  openGithubUrl,
+} from '../../ipc/client';
+import type { GitStatusSummary, ReviewFinding } from '../../ipc/types';
 import { findingMemoryBody } from '../../utils/memory';
 import { useAgentsStore } from '../../stores/agents';
 import { useWorkspaceStore } from '../../stores/workspace';
@@ -253,10 +259,10 @@ function toggleAllDiffEntries(entries: ChangesEntry[]): void {
 }
 
 async function reviewChangesCard(entries: ChangesEntry[]): Promise<void> {
-  await workspace.refreshGit();
+  await refreshSessionChanges();
   const first = entries[0];
   if (!first) return;
-  const gitEntry = workspace.gitSummary?.entries.find((e) => e.relativePath === first.openPath);
+  const gitEntry = sessionGitSummary.value?.entries.find((e) => e.relativePath === first.openPath);
   if (gitEntry) {
     await openChangeDiffInSplit(gitEntry.relativePath, gitEntry.staged, gitEntry.unstaged);
   } else {
@@ -976,10 +982,45 @@ async function refreshSessionEnvironment(): Promise<void> {
   }
 }
 
+/**
+ * Git status of the open session's own folder. Sessions in the open folder
+ * use the workspace's status; worktrees and other repositories are read
+ * separately so their changes aren't mixed up with the open folder's.
+ */
+const sessionOwnGit = ref<{ workdir: string; summary: GitStatusSummary } | null>(null);
+let sessionGitGen = 0;
+const sessionGitSummary = computed<GitStatusSummary | null>(() => {
+  const dir = agents.activeSession?.workdir;
+  if (!dir || dir === workspace.workspace?.canonicalPath) return workspace.gitSummary;
+  return sessionOwnGit.value?.workdir === dir ? sessionOwnGit.value.summary : null;
+});
+
+async function refreshSessionGit(): Promise<void> {
+  const dir = agents.activeSession?.workdir;
+  const gen = ++sessionGitGen;
+  if (!dir || dir === workspace.workspace?.canonicalPath) {
+    sessionOwnGit.value = null;
+    return;
+  }
+  try {
+    const summary = await agentGitStatus(dir);
+    if (gen === sessionGitGen) sessionOwnGit.value = { workdir: dir, summary };
+  } catch {
+    if (gen === sessionGitGen) sessionOwnGit.value = null;
+  }
+}
+
+/** Refreshes the git status shown for the open session (its own folder). */
+async function refreshSessionChanges(): Promise<void> {
+  await workspace.refreshGit();
+  await refreshSessionGit();
+}
+
 watch(
   () => [agents.activeSessionId, agents.loading, workspace.gitSummary] as const,
   () => {
     void refreshSessionEnvironment();
+    void refreshSessionGit();
   },
   { immediate: true },
 );
@@ -2151,7 +2192,11 @@ async function openChangeDiffInSplit(
   if (!props.compact) {
     agents.splitEditor = true;
   }
-  await workspace.openGitDiff(relativePath, staged && !unstaged);
+  await workspace.openAgentGitDiff(
+    agents.activeSession?.workdir ?? null,
+    relativePath,
+    staged && !unstaged,
+  );
 }
 
 const activeContextPct = computed<number | null>(() => {
@@ -2294,7 +2339,8 @@ function onOpenReviewUrl(url: string): void {
 
 function onOpenReviewFile(file: string, line: number | null): void {
   workspace.setMode('editor');
-  void workspace.openFile(file, line ?? undefined);
+  // Findings are relative to the reviewed session's folder (may be a worktree).
+  void workspace.openAgentFile(reviewRun.value?.workdir ?? null, file, line ?? undefined);
 }
 
 function onFixReviewFindings(): void {
@@ -3547,7 +3593,7 @@ const orchestrationRunning = computed(
                 </span>
               </div>
             </template>
-            <div v-else-if="workspace.gitSummary?.isRepo" class="insp-row">
+            <div v-else-if="!agents.activeSessionId && workspace.gitSummary?.isRepo" class="insp-row">
               <span class="insp-key">Branch</span>
               <span class="insp-val mono">{{ workspace.gitSummary.branch ?? 'detached' }}</span>
             </div>
@@ -3642,11 +3688,11 @@ const orchestrationRunning = computed(
               </span>
               <span
                 class="insp-wt-count"
-                :class="{ dirty: (workspace.gitSummary?.entries.length ?? 0) > 0 }"
+                :class="{ dirty: (sessionGitSummary?.entries.length ?? 0) > 0 }"
               >
                 {{
-                  (workspace.gitSummary?.entries.length ?? 0) > 0
-                    ? `${workspace.gitSummary?.entries.length} ${workspace.gitSummary?.entries.length === 1 ? 'change' : 'changes'}`
+                  (sessionGitSummary?.entries.length ?? 0) > 0
+                    ? `${sessionGitSummary?.entries.length} ${sessionGitSummary?.entries.length === 1 ? 'change' : 'changes'}`
                     : 'Clean'
                 }}
                 <svg class="insp-wt-chev" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
@@ -3665,7 +3711,7 @@ const orchestrationRunning = computed(
               <div class="insp-wt-toolbar">
                 <span class="insp-empty">
                   {{
-                    workspace.gitSummary?.entries.length
+                    sessionGitSummary?.entries.length
                       ? 'Click a file to inspect diff'
                       : 'Working tree clean.'
                   }}
@@ -3675,13 +3721,13 @@ const orchestrationRunning = computed(
                   class="mini-refresh"
                   :disabled="!workspace.workspace || workspace.gitLoading"
                   title="Refresh git changes"
-                  @click="workspace.refreshGit()"
+                  @click="refreshSessionChanges()"
                 >
                   ↻
                 </button>
               </div>
               <button
-                v-for="entry in workspace.gitSummary?.entries ?? []"
+                v-for="entry in sessionGitSummary?.entries ?? []"
                 :key="entry.relativePath"
                 type="button"
                 class="insp-link"
@@ -3766,6 +3812,7 @@ const orchestrationRunning = computed(
           <TerminalPanel
             v-else
             :workspace-path="workspace.workspace.canonicalPath"
+            :workdir="agents.activeSession?.workdir ?? null"
             :visible="inspectorTab === 'terminal'"
             :theme="resolveTerminalTheme(workspace.settings.terminalTheme, workspace.settings.theme)"
             :font-size="workspace.settings.terminalFontSize"

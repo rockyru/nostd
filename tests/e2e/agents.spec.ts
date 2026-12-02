@@ -507,3 +507,65 @@ test.describe('file panel beside the agent chat', () => {
     tracker.assertClean();
   });
 });
+
+test.describe('session-aware terminal and changes', () => {
+  test('terminal, changes list and diffs follow the selected chat folder', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    const calls = (cmd: string) =>
+      page.evaluate(
+        (name) =>
+          (
+            window as unknown as {
+              __NOSTD_E2E__: { invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }> };
+            }
+          ).__NOSTD_E2E__.invokedCommands
+            .filter((c) => c.cmd === name)
+            .map((c) => c.args),
+        cmd,
+      );
+    const worktree = '/Users/e2e/demo-repo-worktrees/sess-e2e-1';
+
+    // Start a chat in its own worktree.
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    await page.getByLabel('Start new session in an isolated Git worktree').check();
+    const composer = page.getByPlaceholder('Ask anything about this project...');
+    await composer.fill('hello');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.locator('.assistant-msg')).toContainText('Mocked reply to: hello');
+
+    // The terminal opens in the chat's worktree.
+    await page.getByRole('button', { name: 'Toggle Terminal' }).click();
+    const drawer = page.locator('.terminal-panel:not(.embedded)');
+    const folder = drawer.getByTestId('terminal-folder');
+    await expect(folder).toHaveText('sess-e2e-1');
+    await expect.poll(async () => (await calls('pty_spawn')).map((a) => a.workdir)).toEqual([worktree]);
+
+    // A new chat (no session yet) uses the workspace root, in its own shell.
+    await page.getByRole('button', { name: 'New agent session' }).first().click();
+    await expect(folder).toBeHidden();
+    await expect.poll(async () => (await calls('pty_spawn')).map((a) => a.workdir)).toEqual([worktree, null]);
+
+    // Picking the chat again brings back its shell instead of starting another.
+    await page.locator('.session-row').first().click();
+    await expect(folder).toHaveText('sess-e2e-1');
+    await expect(drawer.locator('.term-tab')).toHaveCount(1);
+    expect(await calls('pty_spawn')).toHaveLength(2);
+
+    // The inspector lists the worktree's changes, not the workspace root's.
+    const changes = page.locator('.insp-working-tree');
+    await changes.locator('summary').click();
+    await expect(changes).toContainText('Worktree changes');
+    await expect(changes).toContainText('src/worktree-only.ts');
+    await expect(changes).not.toContainText('README.md');
+
+    // Its diff is read from the worktree.
+    await changes.getByRole('button', { name: /worktree-only\.ts/ }).click();
+    await expect.poll(async () => (await calls('agent_git_file_diff')).map((a) => a.workdir)).toEqual([worktree]);
+    await expect(page.getByTestId('split-agent-tabstrip')).toContainText('worktree-only.ts · sess-e2e-1');
+
+    tracker.assertClean();
+  });
+});
