@@ -28,26 +28,39 @@ test.describe('ops workspace and settings panel', () => {
     await inspector.getByRole('button', { name: /Review changed files/ }).click();
     await expect(inspector).toContainText('src/App.vue');
 
-    // Open Settings sidebar and verify Appearance, AI Providers, Runtime Budget, Extensions
+    // Settings opens as a dialog with a tab per category.
     await page.getByRole('button', { name: 'Settings' }).click();
-    await expect(page.locator('.panel-header', { hasText: 'SETTINGS' })).toBeVisible();
-    await expect(page.getByText('APPEARANCE')).toBeVisible();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await expect(settings).toBeVisible();
+    await expect(settings.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true');
+    await expect(settings.getByText('Appearance')).toBeVisible();
 
-    const aiWorkflow = page.getByRole('region', { name: 'AI Workflow' });
+    await settings.getByRole('tab', { name: 'AI' }).click();
+    const aiWorkflow = settings.getByRole('region', { name: 'AI Workflow' });
     await expect(aiWorkflow).toBeVisible();
     await expect(aiWorkflow.locator('.badge')).toHaveText('Active');
     await aiWorkflow.getByLabel('Workflow preset').selectOption('economy');
     await expect(aiWorkflow.getByLabel('Max HTTP history messages')).toHaveValue('12');
     await expect(aiWorkflow.getByLabel('Suggest compact threshold percent')).toHaveValue('60');
 
-    const aiProviders = page.getByRole('region', { name: 'AI Providers' });
+    const aiProviders = settings.getByRole('region', { name: 'AI Providers' });
     await expect(aiProviders).toBeVisible();
     await expect(aiProviders).toContainText('Reachable · 1 model');
     await expect(aiProviders).toContainText('Opt-in metered API billing');
     await expect(aiProviders).toContainText('Keychain');
 
-    await expect(page.getByText('RUNTIME BUDGET & LSP')).toBeVisible();
-    await expect(page.getByText('EXTENSIONS (CAPABILITY-SCOPED)')).toBeVisible();
+    // Arrow keys move between tabs.
+    await settings.getByRole('tab', { name: 'AI' }).press('ArrowRight');
+    await expect(settings.getByRole('tab', { name: 'Context' })).toBeFocused();
+    await expect(settings.locator('.section-title', { hasText: 'Context index' })).toBeVisible();
+
+    await settings.getByRole('tab', { name: 'System' }).click();
+    await expect(settings.getByText('Runtime budget & language servers')).toBeVisible();
+    await settings.getByRole('tab', { name: 'Extensions' }).click();
+    await expect(settings.locator('.section-title', { hasText: 'Extensions' })).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeHidden();
 
     tracker.assertClean();
   });

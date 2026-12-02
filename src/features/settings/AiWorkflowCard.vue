@@ -137,7 +137,7 @@ async function copyProjectYaml(): Promise<void> {
 <template>
   <section class="section" aria-label="AI Workflow">
     <div class="section-head">
-      <div class="section-title">AI WORKFLOW</div>
+      <div class="section-title">AI workflow</div>
       <div class="head-actions">
         <span class="badge" :class="{ ok: wf.enabled }">
           {{ wf.enabled ? 'Active' : 'Off' }}

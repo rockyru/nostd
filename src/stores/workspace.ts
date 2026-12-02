@@ -268,6 +268,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       const loaded = await getAppSettings();
       settings.value = {
         ...loaded,
+        // Settings is a dialog now, not a sidebar panel.
+        sidebarPanel: loaded.sidebarPanel === 'settings' ? 'explorer' : loaded.sidebarPanel,
         agentWorkflow: normalizeAgentWorkflowConfig(loaded.agentWorkflow),
       };
       applyTheme(loaded.theme);

@@ -138,7 +138,7 @@ describe('agentWorkflow utilities and Settings card', () => {
     const { default: AiWorkflowCard } = await import('../features/settings/AiWorkflowCard.vue');
     const wrapper = mount(AiWorkflowCard);
 
-    expect(wrapper.text()).toContain('AI WORKFLOW');
+    expect(wrapper.text()).toContain('AI workflow');
     expect(wrapper.find('.badge').text()).toBe('Active');
 
     const presetSelect = wrapper.get('select[aria-label="Workflow preset"]');

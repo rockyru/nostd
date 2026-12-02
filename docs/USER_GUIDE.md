@@ -25,7 +25,11 @@ section links to a more detailed guide where one exists.
 | **Ops** | `⌘3` | GitHub, Actions, deployments, SSH servers, diagnostics |
 
 Other useful shortcuts: `⌘K` / `⌘⇧P` command palette, `⌘S` save,
-`⌘\` split editor, `` ⌃` `` toggle the terminal drawer.
+`⌘\` split editor, `` ⌃` `` toggle the terminal drawer, `⌘,` settings.
+
+**Settings** (the gear at the bottom of the left rail, or `⌘,`) opens as a
+dialog with one tab per category: General, AI, Context, Remote, Extensions
+and System. Use the arrow keys to move between tabs and `Esc` to close.
 
 nostd does not need an account and sends no telemetry. Data lives in the
 app data directory (macOS: `~/Library/Application Support/io.github.rockyru.nostd/`).
@@ -59,7 +63,7 @@ never switches from a subscription to a paid API without asking you.
 | Codex | The official `codex` CLI, logged in with `codex` itself |
 | Antigravity | `agy` on your `PATH` (ACP over `agy acp --stdio`) |
 | Ollama | A local `ollama` server on `127.0.0.1:11434` |
-| OpenRouter / OpenAI API / Anthropic API | An API key in **Settings → AI Providers**. These are metered, opt-in and stored only in the macOS Keychain or an environment variable |
+| OpenRouter / OpenAI API / Anthropic API | An API key in **Settings → AI**. These are metered, opt-in and stored only in the macOS Keychain or an environment variable |
 
 Starting a session:
 
@@ -71,7 +75,7 @@ Starting a session:
 4. Review proposed diffs inline, answer question cards, and press **Stop**
    to cancel a turn.
 
-**Token and effort defaults** are in **Settings → AI Workflow**, or per
+**Token and effort defaults** are in **Settings → AI**, or per
 repository in `nostd.yaml` (see [§7](#7-project-configuration-nostdyaml)).
 
 **Reviews:** start a review of a session, branch or PR. Findings can be
@@ -86,7 +90,7 @@ on the Mac whether it may also send messages, stop turns and approve.
 
 1. Install [Tailscale](https://tailscale.com) on the Mac and the phone and
    sign in to both with the same account.
-2. In **Settings → Remote control**, turn on **Allow paired phones to
+2. In **Settings → Remote**, turn on **Allow paired phones to
    follow chats**. Press **Find Tailscale name** and **Save**.
 3. Copy the `tailscale serve` command shown there and run it once in a
    terminal. It publishes nostd only to your own devices, over HTTPS.
@@ -127,7 +131,7 @@ Full guide: [docs/specs/README.md](specs/README.md).
 
 ## 5. Context index (optional)
 
-Turn on indexing per repository in **Settings → Context index**. nostd then
+Turn on indexing per repository in **Settings → Context**. nostd then
 builds local, budgeted context packages for agent prompts. Secret-like files
 (`.env*`, keys, credentials) are never indexed or sent. Nothing is uploaded
 unless you attach a package to a prompt yourself.

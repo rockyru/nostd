@@ -8,7 +8,8 @@ import AgentsPanel from './features/agents/AgentsPanel.vue';
 import AgentDashboard from './features/agents/AgentDashboard.vue';
 import OpsPanel from './features/ops/OpsPanel.vue';
 import OpsWorkspace from './features/ops/OpsWorkspace.vue';
-import SettingsPanel from './features/settings/SettingsPanel.vue';
+import SettingsDialog from './features/settings/SettingsDialog.vue';
+import { openSettings, settingsOpen } from './utils/settingsDialog';
 import LocalPreviewPane from './features/preview/LocalPreviewPane.vue';
 import MonacoEditor from './features/editor/MonacoEditor.vue';
 import TerminalPanel from './features/terminal/TerminalPanel.vue';
@@ -173,7 +174,9 @@ function recallSidebarForMode(mode: AppMode): {
 } {
   const all = loadWorkspaceLayouts();
   const entry = all[layoutWorkspaceKey()];
-  const remembered = entry?.sidebarByMode?.[mode];
+  // Settings moved to a dialog; an old remembered 'settings' panel falls back.
+  const saved = entry?.sidebarByMode?.[mode];
+  const remembered = saved === 'settings' ? undefined : saved;
   const collapsed = entry?.collapsedByMode?.[mode] ?? false;
   return {
     panel: remembered ?? defaultSidebarForMode(mode),
@@ -397,6 +400,13 @@ function toggleTerminalDrawer(): void {
 const paletteCommands = computed<PaletteCommand[]>(() => {
   const cmds: PaletteCommand[] = [
     {
+      id: 'app.settings',
+      category: 'App',
+      label: 'Open Settings',
+      shortcut: '⌘,',
+      run: () => openSettings(),
+    },
+    {
       id: 'mode.editor',
       category: 'Mode',
       label: 'Switch to Editor Mode',
@@ -528,6 +538,11 @@ function onGlobalKeydown(ev: KeyboardEvent): void {
   if ((mod && !ev.shiftKey && key === 'k') || (mod && ev.shiftKey && key === 'p')) {
     ev.preventDefault();
     showCommandPalette.value = !showCommandPalette.value;
+    return;
+  }
+  if (mod && !ev.shiftKey && ev.key === ',') {
+    ev.preventDefault();
+    openSettings();
     return;
   }
   if (mod && !ev.shiftKey && ev.key === '1') {
@@ -794,14 +809,16 @@ onBeforeUnmount(() => {
           class="rail-btn"
           :class="{
             active:
-              !sidebarCollapsed &&
-              (store.settings.sidebarPanel === item.id ||
-                (item.id === 'servers' && store.settings.sidebarPanel === 'github')),
+              item.id === 'settings'
+                ? settingsOpen
+                : !sidebarCollapsed &&
+                  (store.settings.sidebarPanel === item.id ||
+                    (item.id === 'servers' && store.settings.sidebarPanel === 'github')),
             'rail-bottom': item.id === 'settings',
           }"
           :title="item.label"
           :aria-label="item.label"
-          @click="toggleSidebarPanel(item.id)"
+          @click="item.id === 'settings' ? openSettings() : toggleSidebarPanel(item.id)"
         >
           <RailIcon :name="item.id" />
         </button>
@@ -809,14 +826,13 @@ onBeforeUnmount(() => {
 
       <template v-if="!sidebarCollapsed">
         <div class="sidebar-shell" :style="{ width: `${sidebarWidth}px` }">
-          <FileTree v-if="store.settings.sidebarPanel === 'explorer'" />
-          <SearchPanel v-else-if="store.settings.sidebarPanel === 'search'" />
+          <SearchPanel v-if="store.settings.sidebarPanel === 'search'" />
           <GitPanel v-else-if="store.settings.sidebarPanel === 'git'" />
           <AgentsPanel v-else-if="store.settings.sidebarPanel === 'agents'" />
           <OpsPanel
             v-else-if="store.settings.sidebarPanel === 'servers' || store.settings.sidebarPanel === 'github'"
           />
-          <SettingsPanel v-else />
+          <FileTree v-else />
         </div>
         <div
           class="v-resizer"
@@ -1158,10 +1174,7 @@ onBeforeUnmount(() => {
                             <button
                               type="button"
                               class="walk-card"
-                              @click="
-                                sidebarCollapsed = false;
-                                store.setSidebarPanel('settings');
-                              "
+                              @click="openSettings()"
                             >
                               <div class="walk-title">Customize nostd.</div>
                               <div class="walk-desc">
@@ -1277,6 +1290,7 @@ onBeforeUnmount(() => {
       <span>PTY: {{ terminalState }}</span>
     </footer>
 
+    <SettingsDialog />
     <ConfirmDialog />
     <CommandPalette
       :open="showCommandPalette"
