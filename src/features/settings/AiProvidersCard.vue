@@ -109,7 +109,7 @@ onMounted(() => {
 <template>
   <section class="section" aria-label="AI Providers">
     <div class="section-head">
-      <div class="section-title">AI PROVIDERS</div>
+      <div class="section-title">AI providers</div>
       <button type="button" class="mini-btn" :disabled="saving" @click="refreshAll">Refresh</button>
     </div>
 

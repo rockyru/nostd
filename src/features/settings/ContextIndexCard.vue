@@ -180,7 +180,7 @@ watch(
 <template>
   <section class="section" aria-labelledby="context-index-title">
     <div class="header-row">
-      <div id="context-index-title" class="section-title">CONTEXT INDEX</div>
+      <div id="context-index-title" class="section-title">Context index</div>
       <button
         type="button"
         class="mini-btn"

@@ -67,7 +67,7 @@ onMounted(() => {
 <template>
   <section class="section">
     <div class="section-head">
-      <div class="section-title">RUNTIME BUDGET &amp; LSP</div>
+      <div class="section-title">Runtime budget &amp; language servers</div>
       <button type="button" class="mini-btn" @click="refreshRuntime">Refresh</button>
     </div>
 

@@ -50,7 +50,7 @@ watch(
 <template>
   <section class="section">
     <div class="header-row">
-      <div class="section-title">EXTENSIONS (CAPABILITY-SCOPED)</div>
+      <div class="section-title">Extensions</div>
       <button type="button" class="mini-btn" :disabled="loading" @click="refresh">Refresh</button>
     </div>
 

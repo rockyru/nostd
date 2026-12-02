@@ -180,7 +180,7 @@ onUnmounted(() => {
 <template>
   <section class="section" data-testid="remote-control-card">
     <div class="header-row">
-      <span class="section-title">REMOTE CONTROL</span>
+      <span class="section-title">Remote control</span>
       <span class="state" :class="{ on: running }">{{ running ? 'on' : 'off' }}</span>
     </div>
     <p class="muted">
