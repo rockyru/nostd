@@ -4,7 +4,8 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const CANDIDATES: &[&str] = &[
@@ -19,18 +20,35 @@ const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 /// running and has a MagicDNS name.
 pub fn detect_public_url() -> Option<String> {
     let bin = CANDIDATES.iter().find(|p| Path::new(p).is_file())?;
-    let mut child = Command::new(bin)
-        .args(["status", "--json"])
+    // `--peers=false` keeps the output small (a few KB instead of tens of
+    // KB per tailnet device).
+    let child = Command::new(bin)
+        .args(["status", "--json", "--peers=false"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let out = read_with_timeout(child, TIMEOUT)?;
+    url_from_status(&out)
+}
+
+/// Reads stdout while the process runs. Waiting for exit first deadlocks
+/// once the output outgrows the pipe buffer (64 KB on macOS): the child
+/// blocks on write and never exits.
+fn read_with_timeout(mut child: Child, timeout: Duration) -> Option<String> {
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = String::new();
+        let ok = stdout.take(MAX_OUTPUT).read_to_string(&mut out).is_ok();
+        let _ = tx.send(ok.then_some(out));
+    });
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < TIMEOUT => {
+            Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             _ => {
@@ -40,14 +58,7 @@ pub fn detect_public_url() -> Option<String> {
             }
         }
     }
-    let mut out = String::new();
-    child
-        .stdout
-        .take()?
-        .take(MAX_OUTPUT)
-        .read_to_string(&mut out)
-        .ok()?;
-    url_from_status(&out)
+    rx.recv_timeout(timeout).ok().flatten()
 }
 
 /// Pulls `Self.DNSName` ("mac.tail1234.ts.net.") out of the status JSON.
@@ -76,5 +87,17 @@ mod tests {
         );
         assert_eq!(url_from_status(r#"{"Self":{"DNSName":""}}"#), None);
         assert_eq!(url_from_status("not json"), None);
+    }
+
+    #[test]
+    fn large_output_does_not_deadlock() {
+        // ~200 KB, well past the 64 KB pipe buffer.
+        let child = Command::new("/bin/sh")
+            .args(["-c", "head -c 200000 /dev/zero | tr '\\0' x"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = read_with_timeout(child, Duration::from_secs(4)).unwrap();
+        assert_eq!(out.len(), 200_000);
     }
 }
