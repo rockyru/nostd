@@ -104,6 +104,14 @@ nostd does **not** use your `PATH` to find agent CLIs. It checks only these fold
 
 ## 2. Get the code and run it
 
+In a **new** PowerShell window, check that every prerequisite is on your `PATH`. Each command should print a version. If one doesn't, see [Troubleshooting](#5-troubleshooting).
+
+```powershell
+cargo --version; node --version; pnpm --version; git --version
+```
+
+Then:
+
 ```powershell
 git clone https://github.com/rockyru/nostd.git
 cd nostd
@@ -170,9 +178,15 @@ pnpm tauri dev
 rustup default stable-x86_64-pc-windows-msvc
 ```
 
-### `'pnpm' is not recognized` / `'cargo' is not recognized`
+### `failed to run 'cargo metadata' ... program not found` / `'cargo' is not recognized` / `'pnpm' is not recognized`
 
-The installer updated `PATH` but your terminal was already open. Close **all** terminals (and VS Code, if you use its terminal) and open a new one.
+`pnpm tauri dev` and `pnpm tauri build` call `cargo`, and it isn't on your `PATH`. Either Rust isn't installed, or it was installed after your terminal opened.
+
+1. Close **all** terminals (and VS Code, if you use its terminal) and open a new PowerShell.
+2. Run `cargo --version`. If it prints a version, run `pnpm tauri dev` again.
+3. If it says `cargo` is not recognized, check whether `%USERPROFILE%\.cargo\bin\cargo.exe` exists:
+   - **It doesn't exist:** Rust isn't installed. Do [1.1](#11-microsoft-c-build-tools) and [1.3](#13-rust) (`pnpm install` does not install Rust).
+   - **It exists:** add it to `PATH` for this session with `$env:Path += ";$env:USERPROFILE\.cargo\bin"`, then run `pnpm tauri dev`. To fix it permanently, add `%USERPROFILE%\.cargo\bin` to your user `Path` under **Settings → System → About → Advanced system settings → Environment Variables**.
 
 ### `running scripts is disabled on this system`
 
