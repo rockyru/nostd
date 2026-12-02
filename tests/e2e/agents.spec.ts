@@ -475,3 +475,35 @@ test.describe('engineering memory and Spec Kit agent commands (SC-13, SC-14)', (
     tracker.assertClean();
   });
 });
+
+test.describe('file panel beside the agent chat', () => {
+  test('shows open files with close buttons and can be closed', async ({ page }) => {
+    const tracker = trackPageErrors(page);
+    await installTauriMock(page, { openWorkspace: true });
+    await page.goto('/');
+
+    await page.locator('.tree-row', { hasText: 'README.md' }).click();
+    await expect(page.locator('.tabstrip .tab.active .tab-name')).toHaveText('README.md');
+
+    await page.getByRole('tab', { name: 'Agents' }).click();
+    await page.getByRole('button', { name: 'Split Editor' }).click();
+
+    const strip = page.getByTestId('split-agent-tabstrip');
+    await expect(strip).toBeVisible();
+    await expect(strip.locator('.tab.active .tab-name')).toHaveText('README.md');
+
+    // The close button hides the panel but keeps the file open.
+    await page.getByTestId('split-agent-close').click();
+    await expect(strip).toBeHidden();
+    await expect(page.locator('.editor-column')).toHaveCount(0);
+
+    // Closing the last file also closes the panel.
+    await page.getByRole('button', { name: 'Split Editor' }).click();
+    await expect(strip).toBeVisible();
+    await strip.getByRole('button', { name: 'Close README.md' }).click();
+    await expect(strip).toBeHidden();
+    await expect(page.locator('.editor-column')).toHaveCount(0);
+
+    tracker.assertClean();
+  });
+});
