@@ -2078,4 +2078,6 @@ export interface RemotePairingTicket {
   url: string;
   qrSvg: string;
   expiresInMs: number;
+  /** The phone address the QR points at (saved, or just found via Tailscale). */
+  publicUrl: string;
 }
