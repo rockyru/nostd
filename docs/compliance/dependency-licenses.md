@@ -8,6 +8,7 @@
 Inspected via `cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 --locked`:
 - **Total external packages in graph:** 479 (updated for Phase 1 with `rusqlite` `bundled` + `notify` v7)
 - **SC-07:** `sha2` 0.10.9 (`MIT OR Apache-2.0`) became a direct dependency for context-index content hashes. It was already in `Cargo.lock` transitively, so the package graph and `sbom.cdx.json` are unchanged (`generate_sbom.py --check`: 515 components, 0 disallowed/unknown).
+- **RC-1 (ADR 0004):** direct dependencies `axum` 0.8.9 (`MIT`), `qrcode` 0.14.1 (`MIT OR Apache-2.0`) and `getrandom` 0.3 (`MIT OR Apache-2.0`, already in the graph); tokio gains the `net` feature. `sbom.cdx.json` regenerated (`generate_sbom.py --check`: 524 components, 0 disallowed/unknown).
 - **Unknown / missing SPDX expressions:** **0**
 - **GPL / AGPL / SSPL crates:** **0**
 - **Distribution by SPDX expression:**

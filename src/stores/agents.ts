@@ -25,6 +25,7 @@ import {
   agentSanitizeAttachment,
   agentSendPrompt,
   agentSetApprovalMode,
+  agentSetRemoteShared,
   agentSetModel,
   agentStartAcpSession,
   formatIpcError,
@@ -1190,6 +1191,18 @@ export const useAgentsStore = defineStore('agents', () => {
     }
   }
 
+  /** Shares a chat with paired phones, or stops sharing it (ADR 0004). */
+  async function setRemoteShared(sessionId: string, shared: boolean): Promise<boolean> {
+    try {
+      clearError();
+      upsertSessionSummary(await agentSetRemoteShared(sessionId, shared));
+      return true;
+    } catch (err) {
+      error.value = formatIpcError(err);
+      return false;
+    }
+  }
+
   /**
    * Focus moved to another folder or workspace. Running sessions, their
    * transcripts, queued prompts and pending approvals are kept: switching
@@ -1347,6 +1360,7 @@ export const useAgentsStore = defineStore('agents', () => {
     selectChatProvider,
     approvalMode,
     setApprovalMode,
+    setRemoteShared,
     profilesByProvider,
     activeProfileByProvider,
     getActiveProfileId,

@@ -7,6 +7,7 @@ pub mod git;
 pub mod github;
 pub mod handoff;
 pub mod platform;
+pub mod remote;
 pub mod runtime;
 pub mod specs;
 pub mod ssh;
@@ -38,8 +39,10 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir()?;
             let db_path = app_data_dir.join("nostd.db");
             let known_hosts_path = app_data_dir.join("known_hosts");
-            let storage = StorageService::open_path(&db_path)
-                .map_err(|err| std::io::Error::other(err.to_string()))?;
+            let storage = Arc::new(
+                StorageService::open_path(&db_path)
+                    .map_err(|err| std::io::Error::other(err.to_string()))?,
+            );
 
             let pty = Arc::new(PtyManager::new());
             let github_tracker = Arc::new(GitHubRequestTracker::new());
@@ -83,6 +86,10 @@ pub fn run() {
                 let _ = context.prune(&valid);
             }
             app.manage(context);
+
+            // ADR 0004: loopback server for a paired phone, if left enabled.
+            app.manage(crate::remote::RemoteControlService::new());
+            commands::remote::start_if_enabled(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -211,6 +218,7 @@ pub fn run() {
             commands::agent_send_prompt,
             commands::agent_cancel_prompt,
             commands::agent_respond_permission,
+            commands::agent_set_remote_shared,
             commands::agent_set_approval_mode,
             commands::agent_get_session,
             commands::agent_close_session,
@@ -260,6 +268,14 @@ pub fn run() {
             commands::lsp_request_hover,
             commands::lsp_list_active,
             commands::extensions_list,
+            // ADR 0004 remote session control
+            commands::remote::remote_get_status,
+            commands::remote::remote_set_enabled,
+            commands::remote::remote_update_settings,
+            commands::remote::remote_start_pairing,
+            commands::remote::remote_cancel_pairing,
+            commands::remote::remote_revoke_device,
+            commands::remote::remote_detect_tailscale,
             commands::extensions_set_enabled,
             // SC-07 context index
             commands::context::context_index_status,
@@ -338,6 +354,9 @@ pub fn run() {
                 app_state.github_tracker.cancel_all();
                 app_state.agents.shutdown_all();
                 app_state.lsp.shutdown_all();
+            }
+            if let Some(remote) = app_handle.try_state::<crate::remote::RemoteControlService>() {
+                remote.stop();
             }
             if let Some(context) = app_handle.try_state::<crate::context::ContextService>() {
                 context.shutdown();

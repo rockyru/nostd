@@ -18,6 +18,7 @@ vi.mock('../ipc/client', async (importOriginal) => {
     agentRespondPermission: vi.fn(),
     agentCancelPrompt: vi.fn(),
     agentSetApprovalMode: vi.fn(),
+    agentSetRemoteShared: vi.fn(),
     agentGetSession: vi.fn(),
     agentCloseSession: vi.fn(),
     agentSanitizeAttachment: vi.fn(),
@@ -740,6 +741,33 @@ describe('agents store', () => {
     expect(store.approvalMode).toBe('auto');
     expect(store.activeSession?.approvalMode).toBe('auto');
     expect(store.pendingPermissions).toHaveLength(0);
+  });
+
+  it('shares a chat with paired phones only when asked and reports failures', async () => {
+    const store = useAgentsStore();
+    const base = {
+      id: 'sess-share',
+      provider: 'codex' as const,
+      billingMode: 'subscription' as const,
+      approvalMode: 'ask' as const,
+      state: 'ready' as const,
+      remoteSessionId: 'r',
+      authMethods: [],
+      agentName: null,
+      agentVersion: null,
+      lastError: null,
+      remoteShared: false,
+    };
+    store.sessions = [base];
+    vi.mocked(ipcClient.agentSetRemoteShared).mockResolvedValueOnce({ ...base, remoteShared: true });
+    expect(await store.setRemoteShared('sess-share', true)).toBe(true);
+    expect(ipcClient.agentSetRemoteShared).toHaveBeenCalledWith('sess-share', true);
+    expect(store.sessions[0].remoteShared).toBe(true);
+
+    vi.mocked(ipcClient.agentSetRemoteShared).mockRejectedValueOnce({ code: 'NOT_FOUND', message: 'gone' });
+    expect(await store.setRemoteShared('sess-share', false)).toBe(false);
+    expect(store.sessions[0].remoteShared).toBe(true);
+    expect(store.error).toContain('gone');
   });
 
   const claudeSummary = (id: string) => ({

@@ -45,6 +45,10 @@ pub use plans::{
 mod evidence;
 mod links;
 pub use links::{pull_slug, validate_github_url, TaskLink, TaskLinkKind};
+mod remote;
+pub use remote::{
+    validate_public_url as remote_validate_public_url, RemoteDevice, RemoteScope, RemoteSettings,
+};
 mod templates;
 mod traceability;
 pub use evidence::{
@@ -1895,7 +1899,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 22;
+const LATEST_SCHEMA_VERSION: u32 = 23;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2939,6 +2943,37 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (22, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v23: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 23",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 23 && has_v23.is_none() {
+        // Remote session control (ADR 0004): paired phones. Only the SHA-256
+        // of each device token is stored.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS remote_devices (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                scope TEXT NOT NULL CHECK (scope IN ('view', 'control')),
+                created_ms INTEGER NOT NULL,
+                last_seen_ms INTEGER
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (23, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

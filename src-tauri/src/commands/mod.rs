@@ -1,4 +1,5 @@
 pub mod context;
+pub mod remote;
 pub mod specs;
 
 use std::path::PathBuf;
@@ -81,7 +82,7 @@ use crate::workspace::{
 pub struct AppState {
     pub workspace: WorkspaceService,
     pub watcher: WorkspaceWatcher,
-    pub storage: StorageService,
+    pub storage: Arc<StorageService>,
     pub known_hosts_path: PathBuf,
     pub pty: Arc<PtyManager>,
     pub github_tracker: Arc<GitHubRequestTracker>,
@@ -2129,6 +2130,20 @@ pub async fn agent_cancel_prompt(
         .map_err(|e| AppError::AgentError(format!("Agent cancel task failed: {e}")))?
 }
 
+/// Shares a chat with paired phones or stops sharing it (ADR 0004). Each
+/// chat is hidden from phones until the user shares it.
+#[tauri::command]
+pub fn agent_set_remote_shared(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    shared: bool,
+) -> Result<AgentSessionSummary, AppError> {
+    let summary = state.agents.set_remote_shared(&session_id, shared)?;
+    let _ = app.emit("agent:state-changed", &summary);
+    Ok(summary)
+}
+
 #[tauri::command]
 pub fn agent_respond_permission(
     state: State<'_, AppState>,
@@ -2458,11 +2473,33 @@ pub async fn agent_resume_conversation(
     .await
     .map_err(|e| AppError::AgentError(format!("Agent resume task failed: {e}")))??;
 
+    // Remote clients (ADR 0004) read prompts from the backend log.
+    let _ = state
+        .agents
+        .seed_prompt_log(&summary.id, &saved_prompt_log(&prompts));
+
     Ok(ResumedConversation {
         summary,
         conversation: record.summary,
         prompts,
     })
+}
+
+/// `(afterSequence, text)` pairs from a saved conversation's prompts JSON.
+fn saved_prompt_log(prompts: &serde_json::Value) -> Vec<(u64, String)> {
+    prompts
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|p| {
+                    let text = p.get("text")?.as_str()?.to_string();
+                    let after = p.get("afterSequence").and_then(|v| v.as_u64()).unwrap_or(0);
+                    Some((after, text))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[tauri::command]

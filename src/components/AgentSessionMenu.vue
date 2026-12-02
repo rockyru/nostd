@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useAgentsStore } from '../stores/agents';
+import { remoteGetStatus } from '../ipc/client';
 
 const agents = useAgentsStore();
 const menuOpen = ref(false);
@@ -131,6 +132,35 @@ function exportSession(): void {
   }
 }
 
+const sharedToPhone = computed(() => agents.activeSession?.remoteShared === true);
+
+function flashNotice(text: string): void {
+  exportNotice.value = text;
+  window.setTimeout(() => {
+    if (exportNotice.value === text) exportNotice.value = null;
+  }, 3200);
+}
+
+// ADR 0004: a chat reaches paired phones only after the user shares it.
+async function toggleShareToPhone(): Promise<void> {
+  menuOpen.value = false;
+  const sess = agents.activeSession;
+  if (!sess) return;
+  const share = !sharedToPhone.value;
+  if (!(await agents.setRemoteShared(sess.id, share))) return;
+  if (!share) {
+    flashNotice('Hidden from phone');
+    return;
+  }
+  let running = false;
+  try {
+    running = (await remoteGetStatus()).listeningPort != null;
+  } catch {
+    // Status is only used for the hint below.
+  }
+  flashNotice(running ? 'Shared to phone' : 'Shared. Turn on Settings → Remote control');
+}
+
 async function restartAgent(): Promise<void> {
   menuOpen.value = false;
   if (!agents.activeSession) return;
@@ -167,6 +197,14 @@ onBeforeUnmount(() => {
     </form>
 
     <span v-if="exportNotice" class="export-toast">{{ exportNotice }}</span>
+    <span
+      v-else-if="sharedToPhone"
+      class="phone-chip"
+      title="Paired phones can follow this chat"
+      data-testid="shared-to-phone"
+    >
+      On phone
+    </span>
 
     <button
       type="button"
@@ -200,6 +238,15 @@ onBeforeUnmount(() => {
       </button>
       <button type="button" role="menuitem" class="session-menu-item" @click="restartAgent">
         Restart Agent
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="session-menu-item"
+        data-testid="share-to-phone"
+        @click="toggleShareToPhone"
+      >
+        {{ sharedToPhone ? 'Stop Sharing to Phone' : 'Share to Phone' }}
       </button>
       <div class="session-menu-sep" />
       <button type="button" role="menuitem" class="session-menu-item danger" @click="endSession">
@@ -302,6 +349,14 @@ onBeforeUnmount(() => {
 .export-toast {
   font-size: 11px;
   color: var(--ok);
+  white-space: nowrap;
+}
+.phone-chip {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
   white-space: nowrap;
 }
 </style>

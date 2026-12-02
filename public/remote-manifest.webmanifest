@@ -1,0 +1,13 @@
+{
+  "name": "nostd. remote",
+  "short_name": "nostd.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a0a0a",
+  "theme_color": "#0a0a0a",
+  "icons": [
+    { "src": "/remote-icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/remote-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}
