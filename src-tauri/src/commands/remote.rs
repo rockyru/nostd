@@ -222,22 +222,55 @@ pub struct PairingTicket {
     pub url: String,
     pub qr_svg: String,
     pub expires_in_ms: u64,
+    /// The phone address the QR points at (saved, or just found via Tailscale).
+    pub public_url: String,
+}
+
+const NO_PUBLIC_URL: &str = "Set the phone address first: click Find Tailscale name, or enter \
+     your https://…ts.net address and save. Pairing needs an address the phone can reach.";
+
+/// The address a phone should open. Never loopback: on the phone,
+/// 127.0.0.1 is the phone itself. Without a saved URL, asks Tailscale;
+/// the bool says whether the URL was just found (and should be saved).
+fn resolve_pairing_base(
+    saved: Option<String>,
+    detect: impl FnOnce() -> Option<String>,
+) -> Result<(String, bool), AppError> {
+    if let Some(url) = saved {
+        return Ok((url, false));
+    }
+    detect()
+        .map(|url| (url, true))
+        .ok_or_else(|| AppError::InvalidInput(NO_PUBLIC_URL.into()))
 }
 
 #[tauri::command]
-pub fn remote_start_pairing(
+pub async fn remote_start_pairing(
     state: State<'_, AppState>,
     service: State<'_, RemoteControlService>,
 ) -> Result<PairingTicket, AppError> {
-    let Some(port) = service.listening_port() else {
+    if service.listening_port().is_none() {
         return Err(AppError::InvalidInput(
             "Turn remote control on before pairing".into(),
         ));
+    }
+    let saved = state.storage.get_remote_settings()?.public_url;
+    let detected = if saved.is_none() {
+        tauri::async_runtime::spawn_blocking(tailscale::detect_public_url)
+            .await
+            .map_err(|e| AppError::AgentError(format!("Tailscale check failed: {e}")))?
+    } else {
+        None
     };
-    let settings = state.storage.get_remote_settings()?;
-    let base = settings
-        .public_url
-        .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+    let (base, found) = resolve_pairing_base(saved, || detected)?;
+    if found {
+        // Re-read so a concurrent settings change is not overwritten.
+        let mut settings = state.storage.get_remote_settings()?;
+        if settings.public_url.is_none() {
+            settings.public_url = Some(base.clone());
+            state.storage.set_remote_settings(&settings)?;
+        }
+    }
     let code = service.pairing().start()?;
     let url = pairing_url(&base, &code);
     Ok(PairingTicket {
@@ -245,6 +278,7 @@ pub fn remote_start_pairing(
         code,
         url,
         expires_in_ms: PAIRING_TTL.as_millis() as u64,
+        public_url: base,
     })
 }
 
@@ -284,4 +318,30 @@ pub async fn remote_detect_tailscale() -> Result<Option<String>, AppError> {
     tauri::async_runtime::spawn_blocking(tailscale::detect_public_url)
         .await
         .map_err(|e| AppError::AgentError(format!("Tailscale check failed: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_uses_saved_url_without_asking_tailscale() {
+        let got = resolve_pairing_base(Some("https://mac.ts.net".into()), || {
+            panic!("should not detect")
+        })
+        .unwrap();
+        assert_eq!(got, ("https://mac.ts.net".to_string(), false));
+    }
+
+    #[test]
+    fn pairing_falls_back_to_tailscale_name() {
+        let got = resolve_pairing_base(None, || Some("https://mac.tail1.ts.net".into())).unwrap();
+        assert_eq!(got, ("https://mac.tail1.ts.net".to_string(), true));
+    }
+
+    #[test]
+    fn pairing_refuses_without_a_phone_address() {
+        let err = resolve_pairing_base(None, || None).unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(m) if m.contains("phone address")));
+    }
 }

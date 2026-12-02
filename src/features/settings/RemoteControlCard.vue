@@ -124,6 +124,12 @@ async function startPairing(): Promise<void> {
   await run(async () => {
     const t = await remoteStartPairing();
     ticket.value = t;
+    if (status.value && !status.value.settings.publicUrl) {
+      // The backend found and saved this Mac's Tailscale name.
+      status.value = { ...status.value, settings: { ...status.value.settings, publicUrl: t.publicUrl } };
+      urlInput.value = t.publicUrl;
+      notice.value = `Using your Tailscale name ${t.publicUrl}.`;
+    }
     const deadline = Date.now() + t.expiresInMs;
     remainingMs.value = t.expiresInMs;
     if (countdown) clearInterval(countdown);
@@ -242,11 +248,8 @@ onUnmounted(() => {
           <div class="qr" aria-label="Pairing QR code" v-html="ticket.qrSvg" />
           <div class="code" data-testid="remote-pair-code">{{ ticket.code }}</div>
           <div class="repo-meta">
-            Scan with the phone camera, or open {{ status.settings.publicUrl ?? 'the address' }} and
-            type the code. Expires in {{ formatCountdown(remainingMs) }}.
-          </div>
-          <div v-if="!status.settings.publicUrl" class="warn-line">
-            No phone address saved: this QR only works on this Mac.
+            Scan with the phone camera, or open {{ ticket.publicUrl }} and type the code. Expires in
+            {{ formatCountdown(remainingMs) }}.
           </div>
           <div class="repo-actions">
             <button type="button" class="mini-btn" @click="cancelPairing">Cancel</button>

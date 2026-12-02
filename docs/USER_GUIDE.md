@@ -92,6 +92,8 @@ on the Mac whether it may also send messages, stop turns and approve.
    terminal. It publishes nostd only to your own devices, over HTTPS.
 4. Press **Pair a phone** and scan the QR code with the phone camera (or
    open the address and type the 6-digit code; it expires after 2 minutes).
+   If no address is saved, pairing uses the Mac's Tailscale name; without
+   one it asks you to set the address first.
 5. In Safari, tap Share → **Add to Home Screen** to open it like an app.
 6. Before you leave, open each chat's ⋯ menu and choose **Share to
    Phone**. Shared chats show an **On phone** label; **Stop Sharing to
