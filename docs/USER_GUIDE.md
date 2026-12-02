@@ -79,10 +79,10 @@ fixed or dismissed, and commit or PR steps always need your approval.
 
 ### Following chats from your phone
 
-You can watch chats from an iPhone (or any phone) while you're away from
-the Mac. It's off until you turn it on, each chat stays private until you
-share it, and in this version the phone can only view: approvals still
-happen on the Mac.
+You can follow and drive chats from an iPhone (or any phone) while you're
+away from the Mac. It's off until you turn it on, and each chat stays
+private until you share it. A newly paired phone can only view; you decide
+on the Mac whether it may also send messages, stop turns and approve.
 
 1. Install [Tailscale](https://tailscale.com) on the Mac and the phone and
    sign in to both with the same account.
@@ -96,6 +96,16 @@ happen on the Mac.
 6. Before you leave, open each chat's ⋯ menu and choose **Share to
    Phone**. Shared chats show an **On phone** label; **Stop Sharing to
    Phone** hides one again. Sharing is not kept after nostd restarts.
+7. To work from the phone, tick **Can send messages, stop turns and
+   approve tool calls** under the phone in **Paired devices**. The phone
+   then shows a message box, a **Stop** button while the agent works, and
+   **Allow once** / **Deny** on approval requests. "Always allow" is only on
+   the Mac. Whichever side answers an approval first wins.
+
+Messages from the phone use the chat's last model and effort and appear in
+the chat on the Mac too. Everything a phone does is listed under **Recent
+phone actions**. While a phone that may approve is paired, shared chats
+wait 30 minutes (instead of 5) for an approval before denying it.
 
 nostd only listens on `127.0.0.1`; Tailscale carries the traffic. The Mac
 has to be awake, and a closed lid on battery puts it to sleep. Remove a

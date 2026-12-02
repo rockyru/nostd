@@ -37,6 +37,51 @@ impl RemoteScope {
     }
 }
 
+/// Keeps the audit table small; older rows are dropped on insert.
+const MAX_AUDIT_ROWS: i64 = 500;
+const MAX_AUDIT_DETAIL_CHARS: usize = 140;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RemoteAction {
+    Prompt,
+    Stop,
+    Allow,
+    Deny,
+}
+
+impl RemoteAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::Stop => "stop",
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
+    fn parse(s: &str) -> Self {
+        match s {
+            "prompt" => Self::Prompt,
+            "stop" => Self::Stop,
+            "allow" => Self::Allow,
+            _ => Self::Deny,
+        }
+    }
+}
+
+/// One action a paired phone took.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAuditEntry {
+    pub id: i64,
+    pub created_ms: i64,
+    pub device_id: String,
+    pub device_name: String,
+    pub session_id: String,
+    pub action: RemoteAction,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteDevice {
@@ -240,6 +285,80 @@ impl StorageService {
         Ok(n > 0)
     }
 
+    /// Records a phone action. `detail` must already be redacted; it is
+    /// flattened and cut to a short preview here.
+    pub fn record_remote_action(
+        &self,
+        device: &RemoteDevice,
+        session_id: &str,
+        action: RemoteAction,
+        detail: &str,
+    ) -> Result<(), AppError> {
+        let flat = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut preview: String = flat.chars().take(MAX_AUDIT_DETAIL_CHARS).collect();
+        if flat.chars().count() > MAX_AUDIT_DETAIL_CHARS {
+            preview.push('…');
+        }
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO remote_audit (created_ms, device_id, device_name, session_id, action, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                now_ms() as i64,
+                device.id,
+                device.name,
+                session_id,
+                action.as_str(),
+                preview
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+        conn.execute(
+            "DELETE FROM remote_audit WHERE id <= (SELECT MAX(id) FROM remote_audit) - ?1",
+            params![MAX_AUDIT_ROWS],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub fn list_remote_actions(&self, limit: usize) -> Result<Vec<RemoteAuditEntry>, AppError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, created_ms, device_id, device_name, session_id, action, detail
+                 FROM remote_audit ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(map_sqlite_err)?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok(RemoteAuditEntry {
+                    id: row.get(0)?,
+                    created_ms: row.get(1)?,
+                    device_id: row.get(2)?,
+                    device_name: row.get(3)?,
+                    session_id: row.get(4)?,
+                    action: RemoteAction::parse(&row.get::<_, String>(5)?),
+                    detail: row.get(6)?,
+                })
+            })
+            .map_err(map_sqlite_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite_err)
+    }
+
+    /// A paired device may approve and prompt.
+    pub fn has_control_device(&self) -> Result<bool, AppError> {
+        let conn = self.lock_conn()?;
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM remote_devices WHERE scope = 'control'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite_err)?;
+        Ok(n > 0)
+    }
+
     pub fn set_remote_device_scope(&self, id: &str, scope: RemoteScope) -> Result<(), AppError> {
         let conn = self.lock_conn()?;
         let n = conn
@@ -285,6 +404,38 @@ mod tests {
         assert!(s.delete_remote_device("d1").unwrap());
         assert!(s.touch_remote_device("hash-1").unwrap().is_none());
         assert!(s.set_remote_device_scope("d1", RemoteScope::View).is_err());
+    }
+
+    #[test]
+    fn audit_is_bounded_previewed_and_newest_first() {
+        let (_d, s) = svc();
+        let dev = s
+            .insert_remote_device("d1", "iPhone", "h", RemoteScope::Control)
+            .unwrap();
+        assert!(s.has_control_device().unwrap());
+        s.record_remote_action(
+            &dev,
+            "s1",
+            RemoteAction::Prompt,
+            &format!("fix\n  it {}", "x".repeat(300)),
+        )
+        .unwrap();
+        s.record_remote_action(&dev, "s1", RemoteAction::Allow, "Run tests")
+            .unwrap();
+        let rows = s.list_remote_actions(10).unwrap();
+        assert_eq!(rows[0].action, RemoteAction::Allow);
+        assert_eq!(rows[1].detail.chars().count(), MAX_AUDIT_DETAIL_CHARS + 1);
+        assert!(rows[1].detail.starts_with("fix it x"));
+        for _ in 0..(MAX_AUDIT_ROWS + 10) {
+            s.record_remote_action(&dev, "s1", RemoteAction::Stop, "")
+                .unwrap();
+        }
+        assert_eq!(
+            s.list_remote_actions(10_000).unwrap().len() as i64,
+            MAX_AUDIT_ROWS
+        );
+        s.set_remote_device_scope("d1", RemoteScope::View).unwrap();
+        assert!(!s.has_control_device().unwrap());
     }
 
     #[test]

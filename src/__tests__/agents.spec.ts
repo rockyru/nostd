@@ -743,6 +743,29 @@ describe('agents store', () => {
     expect(store.pendingPermissions).toHaveLength(0);
   });
 
+  it('shows prompts sent from a phone and clears approvals it answered', () => {
+    const store = useAgentsStore();
+    const ev = { sessionId: 's1', promptId: 4, afterSequence: 12, text: 'run tests', deviceName: 'iPhone' };
+    store.addRemotePrompt(ev);
+    store.addRemotePrompt(ev);
+    expect(store.userPrompts).toEqual([
+      { id: 'remote-s1-4', sessionId: 's1', text: 'run tests', attachments: [], afterSequence: 12 },
+    ]);
+    expect(store.lastRemoteAction?.text).toBe('Sent from iPhone');
+
+    store.pendingPermissions = [
+      { sessionId: 's1', requestId: 7, toolName: 'shell.exec', title: 'ls' },
+      { sessionId: 's1', requestId: 8, toolName: 'shell.exec', title: 'pwd' },
+      { sessionId: 's2', requestId: 7, toolName: 'shell.exec', title: 'ls' },
+    ];
+    store.clearRemoteAnswer({ sessionId: 's1', requestId: 7, allowed: false, deviceName: 'iPhone' });
+    expect(store.pendingPermissions.map((p) => `${p.sessionId}:${String(p.requestId)}`)).toEqual([
+      's1:8',
+      's2:7',
+    ]);
+    expect(store.lastRemoteAction?.text).toBe('Denied from iPhone');
+  });
+
   it('shares a chat with paired phones only when asked and reports failures', async () => {
     const store = useAgentsStore();
     const base = {

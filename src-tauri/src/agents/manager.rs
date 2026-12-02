@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -31,6 +32,8 @@ const ACP_PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 /// commands of up to 10 minutes, so wait longer than that before giving up.
 const CLAUDE_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const PERMISSION_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
+/// Approval wait for a chat shared with a phone that may approve (ADR 0004).
+const REMOTE_PERMISSION_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,6 +174,10 @@ struct ManagedSessionInner {
     prompt_log: PromptLog,
     /// Visible to paired phones (ADR 0004); per chat, opt-in.
     remote_shared: bool,
+    /// Model and effort of the last prompt, reused for prompts sent from a
+    /// phone so they run like the desktop's.
+    last_model: Option<String>,
+    last_effort: Option<String>,
 }
 
 /// Prompts kept per session for remote clients; older ones are dropped.
@@ -294,10 +301,21 @@ impl ManagedAcpSession {
 /// Routes an agent's permission request through the session: auto-allows in
 /// Auto mode or for always-allowed tools, otherwise parks it for the UI and
 /// waits (denying on timeout).
+/// How long an approval request waits before it is denied: longer for a
+/// chat shared with a phone that may approve (ADR 0004).
+fn permission_wait(shared: bool, phone_can_approve: bool) -> Duration {
+    if shared && phone_can_approve {
+        REMOTE_PERMISSION_WAIT_TIMEOUT
+    } else {
+        PERMISSION_WAIT_TIMEOUT
+    }
+}
+
 fn permission_handler<FPerm, FState>(
     session: &Arc<ManagedAcpSession>,
     on_permission: FPerm,
     on_state: Arc<FState>,
+    remote_approvals: Arc<AtomicBool>,
 ) -> crate::agents::acp::PermissionCallback
 where
     FPerm: Fn(PendingPermissionItem) + Send + Sync + 'static,
@@ -314,6 +332,7 @@ where
         }
 
         let (tx, rx) = mpsc::channel();
+        let mut wait = PERMISSION_WAIT_TIMEOUT;
         let item = PendingPermissionItem {
             session_id: session_for_perm.id.clone(),
             request_id: req.id.clone(),
@@ -321,6 +340,10 @@ where
             title: req.title.clone(),
         };
         if let Ok(mut inner) = session_for_perm.inner.lock() {
+            wait = permission_wait(
+                inner.remote_shared,
+                remote_approvals.load(Ordering::Relaxed),
+            );
             inner.state = SessionState::AwaitingApproval;
             inner.pending_permissions.push(PendingApprovalEntry {
                 item: item.clone(),
@@ -331,9 +354,7 @@ where
         on_state(session_for_perm.summary());
 
         // Default to Deny on timeout or channel close when in Ask mode.
-        let decision = rx
-            .recv_timeout(PERMISSION_WAIT_TIMEOUT)
-            .unwrap_or(PermissionDecision::Deny);
+        let decision = rx.recv_timeout(wait).unwrap_or(PermissionDecision::Deny);
         if let Ok(mut inner) = session_for_perm.inner.lock() {
             inner
                 .pending_permissions
@@ -351,6 +372,9 @@ where
 pub struct AgentManager {
     sessions: Mutex<HashMap<String, Arc<ManagedAcpSession>>>,
     workflow_config: Mutex<AgentWorkflowConfig>,
+    /// A phone that may approve is paired and the remote server runs
+    /// (ADR 0004): shared chats wait longer for an approval.
+    remote_approvals: Arc<AtomicBool>,
 }
 
 impl AgentManager {
@@ -362,6 +386,7 @@ impl AgentManager {
         Self {
             sessions: Mutex::new(HashMap::new()),
             workflow_config: Mutex::new(cfg.sanitized()),
+            remote_approvals: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -639,6 +664,8 @@ impl AgentManager {
                 prompt_in_flight: false,
                 prompt_log: PromptLog::default(),
                 remote_shared: false,
+                last_model: None,
+                last_effort: None,
             }),
         });
         let summary = session.summary();
@@ -699,6 +726,8 @@ impl AgentManager {
                 prompt_in_flight: false,
                 prompt_log: PromptLog::default(),
                 remote_shared: false,
+                last_model: None,
+                last_effort: None,
             }),
         });
         // Turns Claude starts by itself (a background agent reporting back)
@@ -830,6 +859,8 @@ impl AgentManager {
                 prompt_in_flight: false,
                 prompt_log: PromptLog::default(),
                 remote_shared: false,
+                last_model: None,
+                last_effort: None,
             }),
         });
 
@@ -839,7 +870,12 @@ impl AgentManager {
             args,
             cwd,
             extra_env,
-            permission_handler(&session, on_permission, Arc::clone(&on_state)),
+            permission_handler(
+                &session,
+                on_permission,
+                Arc::clone(&on_state),
+                Arc::clone(&self.remote_approvals),
+            ),
         )?;
 
         let (prior_remote_id, prior_events) = match restore {
@@ -1004,6 +1040,8 @@ impl AgentManager {
                 prompt_in_flight: false,
                 prompt_log: PromptLog::default(),
                 remote_shared: false,
+                last_model: None,
+                last_effort: None,
             }),
         });
         let on_state = Arc::new(on_state);
@@ -1012,7 +1050,12 @@ impl AgentManager {
             args,
             cwd,
             extra_env,
-            permission_handler(&session, on_permission, Arc::clone(&on_state)),
+            permission_handler(
+                &session,
+                on_permission,
+                Arc::clone(&on_state),
+                Arc::clone(&self.remote_approvals),
+            ),
         )?;
         let (prior_thread, prior_events) = match restore {
             Some(spec) => (Some(spec.remote_session_id), spec.events),
@@ -1150,14 +1193,70 @@ impl AgentManager {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<AgentPromptResult, AppError> {
+        self.send_prompt_inner(session_id, text, attachments, model, effort, None)
+    }
+
+    /// Sends a prompt from a paired phone (ADR 0004): only to an idle chat,
+    /// with the chat's last model and effort. `on_started` runs once the
+    /// turn has started, before the call blocks for the reply.
+    pub fn send_remote_prompt(
+        &self,
+        session_id: &str,
+        text: &str,
+        on_started: Box<dyn FnOnce(PromptLogEntry, AgentSessionSummary) + Send>,
+    ) -> Result<AgentPromptResult, AppError> {
+        let (model, effort) = {
+            let session = self.get_arc(session_id)?;
+            let inner = session
+                .inner
+                .lock()
+                .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+            (inner.last_model.clone(), inner.last_effort.clone())
+        };
+        self.send_prompt_inner(
+            session_id,
+            text,
+            &[],
+            model.as_deref(),
+            effort.as_deref(),
+            Some(on_started),
+        )
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn send_prompt_inner(
+        &self,
+        session_id: &str,
+        text: &str,
+        attachments: &[PromptAttachment],
+        model: Option<&str>,
+        effort: Option<&str>,
+        on_started: Option<Box<dyn FnOnce(PromptLogEntry, AgentSessionSummary) + Send>>,
+    ) -> Result<AgentPromptResult, AppError> {
         validate_prompt_text(text)?;
         validate_prompt_attachments(attachments)?;
         let session = self.get_arc(session_id)?;
-        let (backend, remote_id, approval_mode) = {
+        let (backend, remote_id, approval_mode, started) = {
             let mut inner = session
                 .inner
                 .lock()
                 .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+            // A phone must not start a second turn on top of a running one
+            // (checked under the same lock that marks the turn running).
+            if on_started.is_some()
+                && (inner.prompt_in_flight
+                    || matches!(
+                        inner.state,
+                        SessionState::Running
+                            | SessionState::AwaitingApproval
+                            | SessionState::Canceling
+                            | SessionState::Starting
+                    ))
+            {
+                return Err(AppError::InvalidInput(
+                    "The agent is busy; wait for this turn to finish".into(),
+                ));
+            }
             if inner.state == SessionState::AuthRequired {
                 return Err(AppError::AgentError(
                     "Provider authentication required; sign in with the official CLI first. No automatic API billing fallback."
@@ -1177,8 +1276,23 @@ impl AgentManager {
             inner.prompt_in_flight = true;
             let after = backend.last_sequence();
             inner.prompt_log.push(after, text);
-            (backend, remote_id, inner.approval_mode)
+            if let Some(m) = model {
+                inner.last_model = Some(m.to_string());
+            }
+            if let Some(e) = effort {
+                inner.last_effort = Some(e.to_string());
+            }
+            let started = inner
+                .prompt_log
+                .entries
+                .back()
+                .cloned()
+                .map(|entry| (entry, session.summary_locked(&inner)));
+            (backend, remote_id, inner.approval_mode, started)
         };
+        if let (Some(hook), Some((entry, summary))) = (on_started, started) {
+            hook(entry, summary);
+        }
 
         let wf = self.workflow_config();
         let prompt_res = match &backend {
@@ -1435,6 +1549,12 @@ impl AgentManager {
         Ok(inner.prompt_log.entries.iter().cloned().collect())
     }
 
+    /// Shared chats wait 30 minutes instead of 5 for an approval while a
+    /// phone that may approve is paired and the remote server runs.
+    pub fn set_remote_approvals(&self, available: bool) {
+        self.remote_approvals.store(available, Ordering::Relaxed);
+    }
+
     /// Shares the chat with paired phones, or stops sharing it.
     pub fn set_remote_shared(
         &self,
@@ -1640,6 +1760,17 @@ mod tests {
         assert!(log[1].after_sequence > log[0].after_sequence);
         assert_eq!(log[1].id, 2);
 
+        // Phone prompts reuse the model and effort the desktop used last.
+        manager
+            .send_prompt_with_options(&sid, "third", &[], Some("model-a"), Some("high"))
+            .expect("prompt");
+        manager.send_prompt(&sid, "fourth").expect("prompt");
+        {
+            let session = manager.get_arc(&sid).unwrap();
+            let inner = session.inner.lock().unwrap();
+            assert_eq!(inner.last_model.as_deref(), Some("model-a"));
+            assert_eq!(inner.last_effort.as_deref(), Some("high"));
+        }
         assert!(!manager.list_summaries()[0].remote_shared, "opt-in");
         assert!(manager.set_remote_shared(&sid, true).unwrap().remote_shared);
         assert!(
@@ -1658,6 +1789,14 @@ mod tests {
         assert_eq!(log.len(), 1);
         assert_eq!((log[0].id, log[0].after_sequence), (1, 3));
         manager.close_session(&sid).unwrap();
+    }
+
+    #[test]
+    fn approvals_wait_longer_only_for_shared_chats_a_phone_can_answer() {
+        assert_eq!(permission_wait(false, false), PERMISSION_WAIT_TIMEOUT);
+        assert_eq!(permission_wait(true, false), PERMISSION_WAIT_TIMEOUT);
+        assert_eq!(permission_wait(false, true), PERMISSION_WAIT_TIMEOUT);
+        assert_eq!(permission_wait(true, true), REMOTE_PERMISSION_WAIT_TIMEOUT);
     }
 
     #[test]

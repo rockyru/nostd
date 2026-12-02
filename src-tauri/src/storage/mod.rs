@@ -47,7 +47,8 @@ mod links;
 pub use links::{pull_slug, validate_github_url, TaskLink, TaskLinkKind};
 mod remote;
 pub use remote::{
-    validate_public_url as remote_validate_public_url, RemoteDevice, RemoteScope, RemoteSettings,
+    validate_public_url as remote_validate_public_url, RemoteAction, RemoteAuditEntry,
+    RemoteDevice, RemoteScope, RemoteSettings,
 };
 mod templates;
 mod traceability;
@@ -1899,7 +1900,7 @@ impl StorageService {
 }
 
 /// Newest schema version [`apply_migrations`] brings a database to.
-const LATEST_SCHEMA_VERSION: u32 = 23;
+const LATEST_SCHEMA_VERSION: u32 = 24;
 
 fn apply_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
@@ -2974,6 +2975,38 @@ fn apply_migrations_through(conn: &mut Connection, max_version: u32) -> Result<(
 
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (23, ?1)",
+            params![now_ms() as i64],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+
+    let has_v24: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 24",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+
+    if max_version >= 24 && has_v24.is_none() {
+        // Actions a paired phone took (ADR 0004, RC-2). Non-secret metadata
+        // only: a short redacted preview, never the full prompt.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS remote_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_ms INTEGER NOT NULL,
+                device_id TEXT NOT NULL,
+                device_name TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                action TEXT NOT NULL CHECK (action IN ('prompt', 'stop', 'allow', 'deny')),
+                detail TEXT NOT NULL DEFAULT ''
+            );",
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (24, ?1)",
             params![now_ms() as i64],
         )
         .map_err(map_sqlite_err)?;

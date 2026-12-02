@@ -31,6 +31,8 @@ import {
   formatIpcError,
   onAgentPermissionRequest,
   onAgentStateChanged,
+  onRemotePermissionAnswered,
+  onRemotePrompt,
 } from '../ipc/client';
 import type {
   AgentAccountProfile,
@@ -46,6 +48,8 @@ import type {
   PermissionDecision,
   ProposedFixPlan,
   ProviderDescriptor,
+  RemotePermissionAnsweredEvent,
+  RemotePromptEvent,
 } from '../ipc/types';
 
 export interface ProviderTerminalLaunchRequest {
@@ -467,6 +471,42 @@ export const useAgentsStore = defineStore('agents', () => {
   let termSeq = 0;
   let unlistenPerm: UnlistenFn | null = null;
   let unlistenState: UnlistenFn | null = null;
+  let unlistenRemote: UnlistenFn[] = [];
+  /** Latest thing a paired phone did in a chat, for a short notice. */
+  const lastRemoteAction = ref<{ sessionId: string; text: string; at: number } | null>(null);
+
+  /** A phone sent a prompt (ADR 0004): show it in the chat like ours. */
+  function addRemotePrompt(ev: RemotePromptEvent): void {
+    const id = `remote-${ev.sessionId}-${ev.promptId}`;
+    if (userPrompts.value.some((p) => p.id === id)) return;
+    userPrompts.value = [
+      ...userPrompts.value,
+      { id, sessionId: ev.sessionId, text: ev.text, attachments: [], afterSequence: ev.afterSequence },
+    ];
+    lastRemoteAction.value = { sessionId: ev.sessionId, text: `Sent from ${ev.deviceName}`, at: Date.now() };
+  }
+
+  /** A phone answered an approval first: drop it here too. */
+  function clearRemoteAnswer(ev: RemotePermissionAnsweredEvent): void {
+    const key = JSON.stringify(ev.requestId);
+    pendingPermissions.value = pendingPermissions.value.filter(
+      (p) => !(p.sessionId === ev.sessionId && JSON.stringify(p.requestId) === key),
+    );
+    lastRemoteAction.value = {
+      sessionId: ev.sessionId,
+      text: `${ev.allowed ? 'Allowed' : 'Denied'} from ${ev.deviceName}`,
+      at: Date.now(),
+    };
+  }
+
+  async function initRemoteListeners(): Promise<void> {
+    if (unlistenRemote.length > 0) return;
+    try {
+      unlistenRemote = [await onRemotePrompt(addRemotePrompt), await onRemotePermissionAnswered(clearRemoteAnswer)];
+    } catch {
+      // Non-fatal in headless tests
+    }
+  }
 
   const activeSession = computed(
     () => sessions.value.find((s) => s.id === activeSessionId.value) ?? null,
@@ -477,6 +517,7 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   async function initListeners(): Promise<void> {
+    void initRemoteListeners();
     if (!unlistenPerm) {
       try {
         unlistenPerm = await onAgentPermissionRequest((item) => {
@@ -537,6 +578,8 @@ export const useAgentsStore = defineStore('agents', () => {
   }
 
   function disposeListeners(): void {
+    for (const off of unlistenRemote) off();
+    unlistenRemote = [];
     if (backgroundPoll) {
       clearInterval(backgroundPoll);
       backgroundPoll = null;
@@ -1361,6 +1404,9 @@ export const useAgentsStore = defineStore('agents', () => {
     approvalMode,
     setApprovalMode,
     setRemoteShared,
+    lastRemoteAction,
+    addRemotePrompt,
+    clearRemoteAnswer,
     profilesByProvider,
     activeProfileByProvider,
     getActiveProfileId,

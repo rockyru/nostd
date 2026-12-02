@@ -1,4 +1,19 @@
 /** Formatting helpers for the Remote control settings card (ADR 0004). */
+import type { RemoteAuditEntry } from '../ipc/types';
+
+/** One line for an audit row, e.g. `Sent "run the tests"` or `Allowed shell.exec: …`. */
+export function formatRemoteAction(a: Pick<RemoteAuditEntry, 'action' | 'detail'>): string {
+  switch (a.action) {
+    case 'prompt':
+      return a.detail ? `Sent “${a.detail}”` : 'Sent a message';
+    case 'stop':
+      return 'Stopped a turn';
+    case 'allow':
+      return a.detail ? `Allowed ${a.detail}` : 'Allowed a tool call';
+    case 'deny':
+      return a.detail ? `Denied ${a.detail}` : 'Denied a tool call';
+  }
+}
 
 /** `1:05` style minutes and seconds, rounded up. */
 export function formatCountdown(ms: number): string {

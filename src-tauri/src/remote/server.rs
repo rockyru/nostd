@@ -1,6 +1,7 @@
 //! HTTP routes for the phone (ADR 0004). Every `/api` route except pairing
-//! needs a device token; each maps onto one read-only `AgentManager` call.
-//! RC-1 exposes nothing that changes a session.
+//! needs a device token; each maps onto one `AgentManager` call. Reading
+//! needs a shared chat; changing one (see `control.rs`) also needs a device
+//! with the `control` scope.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,7 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use super::pairing::{PairError, PairingState};
 use super::{hash_token, new_device_token};
-use crate::agents::manager::{AgentManager, PendingPermissionItem, PromptLogEntry};
+use crate::agents::manager::{
+    AgentManager, AgentSessionSummary, PendingPermissionItem, PromptLogEntry,
+};
 use crate::agents::protocol::{AgentEvent, ApprovalMode, Provider, SessionState};
 use crate::agents::redaction::{redact_json_strings, redact_secrets};
 use crate::storage::{RemoteDevice, RemoteScope, StorageService};
@@ -40,8 +43,30 @@ pub struct ServerCtx {
     pub storage: Arc<StorageService>,
     pub pairing: Arc<PairingState>,
     pub assets: Arc<dyn AssetSource>,
-    /// Called after a phone pairs (the desktop refreshes its device list).
-    pub on_paired: Arc<dyn Fn(&RemoteDevice) + Send + Sync>,
+    /// Tells the desktop what a phone did, so its UI follows along.
+    pub on_event: Arc<dyn Fn(RemoteNotice) + Send + Sync>,
+}
+
+/// Something a phone did that the desktop should reflect.
+#[derive(Debug, Clone)]
+pub enum RemoteNotice {
+    Paired(RemoteDevice),
+    /// A prompt from a phone started a turn.
+    PromptStarted {
+        device: RemoteDevice,
+        entry: PromptLogEntry,
+        summary: AgentSessionSummary,
+    },
+    /// The session's state changed because of a phone (turn ended, stopped).
+    State(AgentSessionSummary),
+    PermissionAnswered {
+        device: RemoteDevice,
+        session_id: String,
+        request_id: serde_json::Value,
+        allowed: bool,
+    },
+    /// A phone action changed the audit log.
+    Audited,
 }
 
 pub fn router(ctx: ServerCtx) -> Router {
@@ -55,6 +80,12 @@ pub fn router(ctx: ServerCtx) -> Router {
         .route("/api/me", get(me))
         .route("/api/sessions", get(list_sessions))
         .route("/api/sessions/{id}", get(session_detail))
+        .route("/api/sessions/{id}/prompt", post(super::control::prompt))
+        .route("/api/sessions/{id}/stop", post(super::control::stop))
+        .route(
+            "/api/sessions/{id}/permissions",
+            post(super::control::answer_permission),
+        )
         .fallback(not_found)
         .layer(axum::middleware::map_response(security_headers))
         .with_state(ctx)
@@ -78,7 +109,7 @@ struct ApiError {
     error: String,
 }
 
-fn api_error(status: StatusCode, msg: &str) -> Response {
+pub(super) fn api_error(status: StatusCode, msg: &str) -> Response {
     (
         status,
         Json(ApiError {
@@ -158,7 +189,7 @@ async fn asset(State(ctx): State<ServerCtx>, UrlPath(file): UrlPath<String>) -> 
 // ---------------------------------------------------------------- auth
 
 #[derive(Debug, Clone, Copy)]
-enum AuthError {
+pub(super) enum AuthError {
     Unauthorized,
     Lookup,
 }
@@ -172,7 +203,10 @@ impl IntoResponse for AuthError {
     }
 }
 
-fn authenticate(ctx: &ServerCtx, headers: &HeaderMap) -> Result<RemoteDevice, AuthError> {
+pub(super) fn authenticate(
+    ctx: &ServerCtx,
+    headers: &HeaderMap,
+) -> Result<RemoteDevice, AuthError> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -228,7 +262,7 @@ async fn pair(State(ctx): State<ServerCtx>, Json(body): Json<PairBody>) -> Respo
         .insert_remote_device(&id, name, &hash_token(&token), RemoteScope::View)
     {
         Ok(device) => {
-            (ctx.on_paired)(&device);
+            (ctx.on_event)(RemoteNotice::Paired(device.clone()));
             Json(PairResponse { token, device }).into_response()
         }
         Err(e) => api_error(StatusCode::CONFLICT, &e.to_string()),
@@ -278,7 +312,7 @@ fn folder_name(workdir: &str) -> String {
         .unwrap_or_default()
 }
 
-fn preview(text: &str) -> String {
+pub(super) fn preview(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out: String = flat.chars().take(LAST_PROMPT_PREVIEW_CHARS).collect();
     if flat.chars().count() > LAST_PROMPT_PREVIEW_CHARS {
@@ -436,8 +470,10 @@ mod tests {
             storage,
             pairing: Arc::new(PairingState::default()),
             assets: Arc::new(FakeAssets),
-            on_paired: Arc::new(move |_| {
-                p2.fetch_add(1, Ordering::SeqCst);
+            on_event: Arc::new(move |n| {
+                if matches!(n, RemoteNotice::Paired(_)) {
+                    p2.fetch_add(1, Ordering::SeqCst);
+                }
             }),
         };
         (dir, ctx, paired)

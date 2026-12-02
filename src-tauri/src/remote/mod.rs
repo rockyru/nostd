@@ -4,6 +4,7 @@
 //!
 //! RC-1 is read-only: session list, transcript, pending approvals.
 
+mod control;
 mod pairing;
 mod server;
 pub mod tailscale;
@@ -15,7 +16,7 @@ use base64::Engine;
 use sha2::{Digest, Sha256};
 
 pub use pairing::{PairError, PairingState, PAIRING_TTL};
-pub use server::{router, AssetSource, ServerCtx};
+pub use server::{router, AssetSource, RemoteNotice, ServerCtx};
 
 use crate::error::AppError;
 
@@ -186,7 +187,7 @@ mod tests {
             storage: Arc::clone(&storage),
             pairing: Arc::clone(service.pairing()),
             assets: Arc::new(NoAssets),
-            on_paired: Arc::new(|_| {}),
+            on_event: Arc::new(|_| {}),
         };
         let port = free_port();
         service.start(port, ctx()).unwrap();
