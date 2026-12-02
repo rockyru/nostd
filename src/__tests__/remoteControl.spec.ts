@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildTranscript,
   mergeEvents,
@@ -6,8 +6,74 @@ import {
   type RemoteEvent,
   type RemotePrompt,
 } from '../remote/transcript';
-import { pairingCodeFromHash, sortSessions, stateLabel, type RemoteSessionSummary } from '../remote/api';
-import { formatCountdown, formatLastSeen } from '../utils/remoteControl';
+import {
+  answerPermission,
+  canSend,
+  canStop,
+  pairingCodeFromHash,
+  sendPrompt,
+  sortSessions,
+  stateLabel,
+  stopTurn,
+  type RemoteSessionSummary,
+} from '../remote/api';
+import { formatCountdown, formatLastSeen, formatRemoteAction } from '../utils/remoteControl';
+
+describe('phone control calls (RC-2)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it('posts prompts, stops and answers with the device token', async () => {
+    localStorage.setItem('nostd-remote-token', 'tok');
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        return url.endsWith('/prompt')
+          ? new Response(JSON.stringify({ promptId: 3 }), { status: 202 })
+          : new Response(null, { status: 204 });
+      }),
+    );
+    expect(await sendPrompt('s/1', 'hi')).toEqual({ promptId: 3 });
+    await stopTurn('s/1');
+    await answerPermission('s/1', 7, 'deny');
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/sessions/s%2F1/prompt',
+      '/api/sessions/s%2F1/stop',
+      '/api/sessions/s%2F1/permissions',
+    ]);
+    expect(new Headers(calls[0].init.headers).get('Authorization')).toBe('Bearer tok');
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ text: 'hi' });
+    expect(JSON.parse(String(calls[2].init.body))).toEqual({ requestId: 7, decision: 'deny' });
+  });
+
+  it('surfaces the server message for view-only and busy errors', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: 'This phone can only view.' }), { status: 403 })),
+    );
+    await expect(sendPrompt('s', 'hi')).rejects.toMatchObject({ status: 403, message: 'This phone can only view.' });
+  });
+
+  it('knows when the chat takes a message or can be stopped', () => {
+    expect(canSend('ready')).toBe(true);
+    expect(canSend('failed')).toBe(true);
+    expect(canSend('running')).toBe(false);
+    expect(canStop('running')).toBe(true);
+    expect(canStop('awaiting-approval')).toBe(true);
+    expect(canStop('ready')).toBe(false);
+  });
+
+  it('describes audit rows', () => {
+    expect(formatRemoteAction({ action: 'prompt', detail: 'run tests' })).toBe('Sent “run tests”');
+    expect(formatRemoteAction({ action: 'stop', detail: '' })).toBe('Stopped a turn');
+    expect(formatRemoteAction({ action: 'allow', detail: 'shell.exec: ls' })).toBe('Allowed shell.exec: ls');
+    expect(formatRemoteAction({ action: 'deny', detail: '' })).toBe('Denied a tool call');
+  });
+});
 
 function ev(sequence: number, update: Record<string, unknown>, method = 'session/update'): RemoteEvent {
   return { sequence, method, payload: { update } };

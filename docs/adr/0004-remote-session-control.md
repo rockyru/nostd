@@ -28,7 +28,9 @@ The owner wants to keep working with agent sessions from an iPhone while away fr
 
 8. **User prompts recorded in the backend.** Prompts are not in the agent event log (the desktop store tracks them). `AgentManager` keeps a bounded per-session prompt log (text plus the sequence it followed), seeded from the saved conversation on resume, so the phone can show both sides of the chat.
 
-9. **Approvals: first answer wins (RC-2).** Desktop and phone both see a pending approval; whichever answers first resolves it and the other side clears it. Every remote action is audited with the device id. While a `control` device is connected the permission wait grows from 5 to 30 minutes.
+9. **Approvals: first answer wins (RC-2).** Desktop and phone both see a pending approval; whichever answers first resolves it and the other side clears it (a late answer gets `409 Already answered`). The phone can only *allow once* or *deny*; "always allow" stays on the Mac. Every remote action is written to `remote_audit` (migration v24: device, chat, action, 140-character redacted preview, 500 rows kept) and listed under Settings → Remote control. A shared chat waits 30 minutes instead of 5 for an approval while the server runs and at least one `control` device is paired.
+
+9a. **Phone prompts (RC-2).** `POST /api/sessions/{id}/prompt` starts a turn only on an idle chat (the busy check runs under the same lock that marks the turn running; a second prompt gets `409`) and answers `202` once it runs; the reply streams through normal polling. It reuses the chat's last model and effort so it runs like the desktop's, is capped at 20,000 characters, and has no attachments. The desktop receives `remote:prompt` and `agent:state-changed`, adds the prompt to its chat, follows the turn and saves the chat when it ends. `POST …/stop` cancels the running turn.
 
 10. **Notifications through Web Push from the Mac (RC-3).** The desktop signs VAPID pushes and sends them straight to Apple's push service: no nostd server. Push subscriptions are stored per device and removed on revoke.
 
@@ -39,7 +41,7 @@ The owner wants to keep working with agent sessions from an iPhone while away fr
 | Slice | Scope |
 |---|---|
 | RC-1 | Server (loopback), pairing, `remote_devices`, per-chat Share to Phone, prompt log, read-only PWA (shared sessions, transcript, pending approvals shown), Settings card with `tailscale serve` instructions |
-| RC-2 | `control` scope: prompt, stop, approve/deny, first-answer-wins, audit, longer permission wait |
+| RC-2 | `control` scope (per device, set on the Mac): prompt, stop, allow-once/deny in shared chats, first-answer-wins, audit log, longer permission wait |
 | RC-3 | Web Push (approval needed, turn finished), sleep assertion |
 | RC-4 (optional, needs its own ADR) | End-to-end encrypted relay for use without Tailscale |
 

@@ -2035,12 +2035,42 @@ export interface RemoteSettings {
   publicUrl: string | null;
 }
 
+export type RemoteAction = 'prompt' | 'stop' | 'allow' | 'deny';
+
+/** Something a paired phone did (ADR 0004, RC-2). */
+export interface RemoteAuditEntry {
+  id: number;
+  createdMs: number;
+  deviceId: string;
+  deviceName: string;
+  sessionId: string;
+  action: RemoteAction;
+  detail: string;
+}
+
 export interface RemoteStatus {
   settings: RemoteSettings;
   listeningPort: number | null;
   serveCommand: string;
   devices: RemoteDevice[];
   pairingActive: boolean;
+  recentActions: RemoteAuditEntry[];
+}
+
+/** A prompt a phone sent; the desktop adds it to the chat. */
+export interface RemotePromptEvent {
+  sessionId: string;
+  promptId: number;
+  afterSequence: number;
+  text: string;
+  deviceName: string;
+}
+
+export interface RemotePermissionAnsweredEvent {
+  sessionId: string;
+  requestId: unknown;
+  allowed: boolean;
+  deviceName: string;
 }
 
 export interface RemotePairingTicket {

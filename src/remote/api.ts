@@ -84,6 +84,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   } catch {
     throw new RemoteApiError(0, 'Cannot reach your Mac. Is it awake and on Tailscale?');
   }
+  if (res.status === 204) return undefined as T;
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {
@@ -123,6 +124,38 @@ export function sessionDetail(
   if (promptsAfter !== undefined) q.set('promptsAfter', String(promptsAfter));
   const qs = q.toString();
   return request(`/api/sessions/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
+}
+
+/** Starts a turn in a shared chat (needs a `control` device). */
+export function sendPrompt(id: string, text: string): Promise<{ promptId: number }> {
+  return request(`/api/sessions/${encodeURIComponent(id)}/prompt`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+}
+
+export function stopTurn(id: string): Promise<void> {
+  return request(`/api/sessions/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+}
+
+/** Allow once or deny; "always allow" is only offered on the Mac. */
+export function answerPermission(id: string, requestId: unknown, decision: 'allow' | 'deny'): Promise<void> {
+  return request(`/api/sessions/${encodeURIComponent(id)}/permissions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId, decision }),
+  });
+}
+
+/** The chat can take a new message (not mid-turn). */
+export function canSend(state: RemoteSessionState): boolean {
+  return state === 'ready' || state === 'failed';
+}
+
+/** A turn is in progress and can be stopped. */
+export function canStop(state: RemoteSessionState): boolean {
+  return state === 'running' || state === 'awaiting-approval';
 }
 
 /** Reads `#pair=123456` from the pairing QR link. */

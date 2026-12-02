@@ -4,6 +4,9 @@ import { open } from '@tauri-apps/plugin-dialog';
 import type {
   RemoteDevice,
   RemotePairingTicket,
+  RemotePermissionAnsweredEvent,
+  RemotePromptEvent,
+  RemoteScope,
   RemoteStatus,
   ApprovalRecord,
   PlanView,
@@ -2015,6 +2018,24 @@ export async function remoteCancelPairing(): Promise<void> {
 
 export async function remoteRevokeDevice(deviceId: string): Promise<RemoteStatus> {
   return invoke<RemoteStatus>('remote_revoke_device', { deviceId });
+}
+
+export async function remoteSetDeviceScope(deviceId: string, scope: RemoteScope): Promise<RemoteStatus> {
+  return invoke<RemoteStatus>('remote_set_device_scope', { deviceId, scope });
+}
+
+export async function onRemotePrompt(handler: (ev: RemotePromptEvent) => void): Promise<UnlistenFn> {
+  return listen<RemotePromptEvent>('remote:prompt', (event) => handler(event.payload));
+}
+
+export async function onRemotePermissionAnswered(
+  handler: (ev: RemotePermissionAnsweredEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<RemotePermissionAnsweredEvent>('remote:permission-answered', (event) => handler(event.payload));
+}
+
+export async function onRemoteAudit(handler: () => void): Promise<UnlistenFn> {
+  return listen('remote:audit', () => handler());
 }
 
 export async function remoteDetectTailscale(): Promise<string | null> {

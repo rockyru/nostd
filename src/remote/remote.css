@@ -419,6 +419,68 @@ button {
   font-size: 12px;
 }
 
+.secondary {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-weight: 600;
+}
+
+.approval-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.approval-actions button {
+  flex: 1;
+}
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.composer textarea {
+  flex: 1;
+  min-height: 42px;
+  max-height: 140px;
+  resize: none;
+  field-sizing: content;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  color: var(--text);
+  padding: 10px 14px;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.35;
+}
+
+.composer textarea:disabled {
+  opacity: 0.55;
+}
+
+.composer .send,
+.composer .stop {
+  height: 42px;
+  border-radius: 21px;
+  padding: 0 16px;
+}
+
+.composer .stop {
+  background: rgba(255, 107, 107, 0.16);
+  color: var(--danger);
+  border: 1px solid rgba(255, 107, 107, 0.4);
+  font-weight: 650;
+}
+
 @keyframes pulse {
   50% {
     opacity: 0.35;

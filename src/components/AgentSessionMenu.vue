@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useAgentsStore } from '../stores/agents';
 import { remoteGetStatus } from '../ipc/client';
 
@@ -140,6 +140,14 @@ function flashNotice(text: string): void {
     if (exportNotice.value === text) exportNotice.value = null;
   }, 3200);
 }
+
+// RC-2: say so when a paired phone sent a message or answered an approval.
+watch(
+  () => agents.lastRemoteAction,
+  (action) => {
+    if (action && action.sessionId === agents.activeSession?.id) flashNotice(action.text);
+  },
+);
 
 // ADR 0004: a chat reaches paired phones only after the user shares it.
 async function toggleShareToPhone(): Promise<void> {

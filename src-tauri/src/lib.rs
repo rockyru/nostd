@@ -275,6 +275,7 @@ pub fn run() {
             commands::remote::remote_start_pairing,
             commands::remote::remote_cancel_pairing,
             commands::remote::remote_revoke_device,
+            commands::remote::remote_set_device_scope,
             commands::remote::remote_detect_tailscale,
             commands::extensions_set_enabled,
             // SC-07 context index

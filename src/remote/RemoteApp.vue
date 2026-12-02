@@ -2,6 +2,9 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import {
   RemoteApiError,
+  answerPermission,
+  canSend,
+  canStop,
   getToken,
   listSessions,
   me,
@@ -9,8 +12,10 @@ import {
   pairingCodeFromHash,
   sessionDetail,
   setToken,
+  sendPrompt,
   sortSessions,
   stateLabel,
+  stopTurn,
   type RemoteDevice,
   type RemotePendingPermission,
   type RemoteSessionSummary,
@@ -50,6 +55,14 @@ const prompts = ref<RemotePrompt[]>([]);
 const pending = ref<RemotePendingPermission[]>([]);
 const truncated = ref(false);
 const scroller = ref<HTMLElement | null>(null);
+
+// Control (RC-2)
+const draft = ref('');
+const sending = ref(false);
+const stopping = ref(false);
+const answering = ref<string | null>(null);
+const actionError = ref<string | null>(null);
+const canControl = computed(() => device.value?.scope === 'control');
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 let polling = false;
@@ -125,7 +138,10 @@ async function tick(): Promise<void> {
   polling = true;
   try {
     if (view.value === 'list') {
-      sessions.value = sortSessions(await listSessions());
+      // The Mac can allow or remove control at any time; keep the scope fresh.
+      const [list, self] = await Promise.all([listSessions(), me()]);
+      sessions.value = sortSessions(list);
+      device.value = self;
       offline.value = false;
       schedule(LIST_POLL_MS);
     } else if (view.value === 'session' && openId.value) {
@@ -181,6 +197,72 @@ async function pollSession(): Promise<void> {
   if (grew && stick) await scrollToBottom();
 }
 
+/** Re-reads this phone's scope (the Mac can allow or remove control). */
+async function refreshDevice(): Promise<void> {
+  try {
+    device.value = await me();
+  } catch (err) {
+    handleError(err);
+  }
+}
+
+async function runAction(action: () => Promise<void>): Promise<void> {
+  actionError.value = null;
+  try {
+    await action();
+  } catch (err) {
+    if (err instanceof RemoteApiError && err.status === 403) void refreshDevice();
+    if (err instanceof RemoteApiError && err.status === 401) {
+      handleError(err);
+      return;
+    }
+    actionError.value = err instanceof Error ? err.message : String(err);
+  }
+  stopTimer();
+  void tick();
+}
+
+async function send(): Promise<void> {
+  const id = openId.value;
+  const text = draft.value.trim();
+  if (!id || !text || sending.value) return;
+  sending.value = true;
+  await runAction(async () => {
+    await sendPrompt(id, text);
+    draft.value = '';
+    if (summary.value) summary.value = { ...summary.value, state: 'running' };
+    await scrollToBottom();
+  });
+  sending.value = false;
+}
+
+function onComposerKey(ev: KeyboardEvent): void {
+  // The keyboard's Send key sends; Shift+Enter (hardware keyboards) adds a line.
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+    ev.preventDefault();
+    void send();
+  }
+}
+
+async function stop(): Promise<void> {
+  const id = openId.value;
+  if (!id || stopping.value) return;
+  stopping.value = true;
+  await runAction(() => stopTurn(id));
+  stopping.value = false;
+}
+
+async function answer(p: RemotePendingPermission, decision: 'allow' | 'deny'): Promise<void> {
+  const id = openId.value;
+  if (!id || answering.value) return;
+  answering.value = String(p.requestId);
+  await runAction(async () => {
+    await answerPermission(id, p.requestId, decision);
+    pending.value = pending.value.filter((x) => x !== p);
+  });
+  answering.value = null;
+}
+
 function openSession(s: RemoteSessionSummary): void {
   openId.value = s.id;
   summary.value = s;
@@ -189,9 +271,12 @@ function openSession(s: RemoteSessionSummary): void {
   pending.value = [];
   truncated.value = false;
   error.value = null;
+  actionError.value = null;
+  draft.value = '';
   view.value = 'session';
   stopTimer();
   void tick();
+  void refreshDevice();
 }
 
 function backToList(): void {
@@ -343,7 +428,7 @@ onUnmounted(() => {
         </button>
       </main>
       <footer v-if="device" class="foot muted">
-        Paired as {{ device.name }} · view only
+        Paired as {{ device.name }} · {{ canControl ? 'can send and approve' : 'view only' }}
       </footer>
     </template>
 
@@ -384,9 +469,59 @@ onUnmounted(() => {
         <div v-for="p in pending" :key="String(p.requestId)" class="approval">
           <strong>{{ p.toolName }}</strong>
           <span>{{ p.title }}</span>
-          <span class="muted">Approve or deny on your Mac (phone approvals come next).</span>
+          <div v-if="canControl" class="approval-actions">
+            <button
+              type="button"
+              class="secondary"
+              :disabled="answering !== null"
+              @click="answer(p, 'deny')"
+            >
+              Deny
+            </button>
+            <button
+              type="button"
+              class="primary"
+              :disabled="answering !== null"
+              @click="answer(p, 'allow')"
+            >
+              {{ answering === String(p.requestId) ? 'Sending…' : 'Allow once' }}
+            </button>
+          </div>
+          <span v-else class="muted">This phone can only view. Answer on your Mac.</span>
         </div>
       </section>
+      <p v-if="actionError" class="banner err" role="alert">{{ actionError }}</p>
+      <form v-if="canControl && summary" class="composer" @submit.prevent="send">
+        <textarea
+          v-model="draft"
+          rows="1"
+          maxlength="20000"
+          placeholder="Message the agent"
+          aria-label="Message"
+          enterkeyhint="send"
+          :disabled="!canSend(summary.state)"
+          @keydown="onComposerKey"
+        />
+        <button
+          v-if="canStop(summary.state)"
+          type="button"
+          class="stop"
+          :disabled="stopping"
+          aria-label="Stop the agent"
+          @click="stop"
+        >
+          {{ stopping ? '…' : 'Stop' }}
+        </button>
+        <button
+          v-else
+          type="submit"
+          class="primary send"
+          :disabled="sending || !draft.trim() || !canSend(summary.state)"
+        >
+          {{ sending ? '…' : 'Send' }}
+        </button>
+      </form>
+      <p v-else-if="summary" class="foot muted">View only. Allow control for this phone on your Mac.</p>
     </template>
 
     <main v-else class="pair"><p class="muted">Connecting…</p></main>

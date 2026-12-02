@@ -4,17 +4,19 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import {
   formatIpcError,
+  onRemoteAudit,
   onRemotePaired,
   remoteCancelPairing,
   remoteDetectTailscale,
   remoteGetStatus,
   remoteRevokeDevice,
+  remoteSetDeviceScope,
   remoteSetEnabled,
   remoteStartPairing,
   remoteUpdateSettings,
 } from '../../ipc/client';
 import type { RemotePairingTicket, RemoteStatus } from '../../ipc/types';
-import { formatCountdown, formatLastSeen } from '../../utils/remoteControl';
+import { formatCountdown, formatLastSeen, formatRemoteAction } from '../../utils/remoteControl';
 
 const status = ref<RemoteStatus | null>(null);
 const error = ref<string | null>(null);
@@ -32,6 +34,7 @@ const now = ref(Date.now());
 
 let countdown: ReturnType<typeof setInterval> | null = null;
 let unlisten: UnlistenFn | null = null;
+let unlistenAudit: UnlistenFn | null = null;
 
 const running = computed(() => status.value?.listeningPort != null);
 const dirty = computed(() => {
@@ -144,6 +147,10 @@ async function revoke(id: string): Promise<void> {
   await run(async () => apply(await remoteRevokeDevice(id)));
 }
 
+async function setControl(id: string, control: boolean): Promise<void> {
+  await run(async () => apply(await remoteSetDeviceScope(id, control ? 'control' : 'view')));
+}
+
 onMounted(async () => {
   await refresh();
   unlisten = await onRemotePaired((device) => {
@@ -151,11 +158,15 @@ onMounted(async () => {
     notice.value = `${device.name} is paired (view only).`;
     void refresh();
   });
+  unlistenAudit = await onRemoteAudit(() => {
+    if (!busy.value) void refresh();
+  });
 });
 
 onUnmounted(() => {
   stopPairingView();
   unlisten?.();
+  unlistenAudit?.();
   if (ticket.value) void remoteCancelPairing();
 });
 </script>
@@ -263,6 +274,16 @@ onUnmounted(() => {
             <span class="state">{{ d.scope === 'control' ? 'control' : 'view only' }}</span>
           </div>
           <div class="repo-meta">Last seen {{ formatLastSeen(d.lastSeenMs, now) }}</div>
+          <label class="toggle small">
+            <input
+              type="checkbox"
+              :data-testid="`remote-control-${d.id}`"
+              :checked="d.scope === 'control'"
+              :disabled="busy"
+              @change="setControl(d.id, ($event.target as HTMLInputElement).checked)"
+            />
+            <span>Can send messages, stop turns and approve tool calls in shared chats</span>
+          </label>
           <div class="repo-actions">
             <button
               v-if="confirmRemove !== d.id"
@@ -278,6 +299,14 @@ onUnmounted(() => {
               <button type="button" class="mini-btn" @click="confirmRemove = null">Keep</button>
             </template>
           </div>
+        </div>
+      </div>
+
+      <div v-if="status.recentActions.length > 0" class="repo-row" data-testid="remote-actions">
+        <span class="repo-name">Recent phone actions</span>
+        <div v-for="a in status.recentActions" :key="a.id" class="action-row">
+          <span class="action-what">{{ formatRemoteAction(a) }}</span>
+          <span class="repo-meta">{{ a.deviceName }} · {{ formatLastSeen(a.createdMs, now) }}</span>
         </div>
       </div>
     </template>
@@ -331,6 +360,26 @@ onUnmounted(() => {
   gap: 6px;
   font-size: 12px;
   color: var(--text-primary);
+}
+
+.toggle.small {
+  align-items: flex-start;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.action-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0;
+  min-width: 0;
+}
+
+.action-what {
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .field-row {
