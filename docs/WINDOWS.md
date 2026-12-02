@@ -44,6 +44,31 @@ rustc --version
 
 The toolchain **must** end in `-msvc`, not `-gnu`.
 
+Without `winget`, download and run `rustup-init.exe` from <https://rustup.rs>. At its prompt, choose **1) Proceed with standard installation**. The default host is `x86_64-pc-windows-msvc`.
+
+Check that everything works in a **new** PowerShell window:
+
+```powershell
+rustup show             # "Default host" and the active toolchain should end in -msvc
+cargo --version
+rustc --version
+where.exe cargo         # should print only %USERPROFILE%\.cargo\bin\cargo.exe
+```
+
+rustup puts `cargo`, `rustc` and `rustup` in `%USERPROFILE%\.cargo\bin` and adds that folder to your user `Path`. Toolchains go in `%USERPROFILE%\.rustup`.
+
+#### Already have Rust
+
+- **Installed with rustup:** update to the latest stable with `rustup update stable`, then run the `rustup default` and `rustup component add` commands above.
+- **Installed some other way** (Chocolatey, Scoop, MSYS2, or a standalone `.msi`): these often install the `-gnu` toolchain or leave out `rustup`. Uninstall it and install rustup as above. If `where.exe cargo` prints more than one path, the first one is what runs.
+- **Rust is only in WSL:** WSL's `cargo` can't be used from Windows PowerShell, and building inside WSL makes a Linux app, not a Windows one. Install Rust on Windows as above.
+
+To check that the Rust side builds on its own (without the frontend), run from the repo root:
+
+```powershell
+cargo check --manifest-path src-tauri\Cargo.toml
+```
+
 ### 1.4 Node.js 22+ and pnpm
 
 ```powershell
@@ -204,6 +229,22 @@ rustup default stable-x86_64-pc-windows-msvc
    - **It exists:** add it to `PATH` for this session with `$env:Path += ";$env:USERPROFILE\.cargo\bin"`, then run `pnpm tauri dev`. To fix it permanently, add `%USERPROFILE%\.cargo\bin` to your user `Path` under **Settings → System → About → Advanced system settings → Environment Variables**.
 
 If it's `pnpm` that isn't recognized and you only have npm, see [Already have Node.js and npm, but not pnpm](#already-have-nodejs-and-npm-but-not-pnpm).
+
+### `rustup could not choose a version of cargo to run` / `no default is configured`
+
+rustup is installed but has no default toolchain. Run:
+
+```powershell
+rustup default stable-x86_64-pc-windows-msvc
+```
+
+### `requires rustc 1.xx or newer` / `feature ... is required` / `edition2024`
+
+Your Rust is older than a dependency needs. Run `rustup update stable` and try again. If Rust wasn't installed with rustup, see [Already have Rust](#already-have-rust).
+
+### `failed to download` / `failed to get ... as a dependency` / `spurious network error`
+
+cargo couldn't reach crates.io. Check your internet connection, VPN or proxy and run the command again; downloads resume where they stopped. Behind a corporate proxy, set it for cargo in PowerShell first: `$env:HTTPS_PROXY = "http://proxy-host:port"`.
 
 ### `running scripts is disabled on this system`
 
