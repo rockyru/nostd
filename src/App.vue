@@ -576,6 +576,17 @@ watch(
   },
 );
 
+// Closing the last file in the panel beside the agent chat closes the panel,
+// instead of leaving an empty welcome screen next to the chat.
+watch(
+  () => store.openTabs.length,
+  (count) => {
+    if (count === 0 && agentsStore.splitEditor) {
+      agentsStore.splitEditor = false;
+    }
+  },
+);
+
 watch(
   () => serversStore.showDashboard,
   (open) => {
@@ -906,6 +917,48 @@ onBeforeUnmount(() => {
                   : undefined
               "
             >
+              <div
+                v-if="currentMode === 'agents' && agentsStore.splitEditor"
+                class="tabstrip split-agent-tabstrip"
+                data-testid="split-agent-tabstrip"
+              >
+                <div class="tabs-scroll">
+                  <div
+                    v-for="tab in store.openTabs"
+                    :key="tab.relativePath"
+                    class="tab"
+                    :class="{ active: tab.relativePath === store.activeTabPath }"
+                    :title="tab.relativePath"
+                    @click="store.setActiveTab(tab.relativePath)"
+                  >
+                    <span class="tab-name">{{ tab.name }}</span>
+                    <span v-if="tab.dirty" class="dirty-dot" title="Unsaved changes">●</span>
+                    <button
+                      type="button"
+                      class="close-tab"
+                      :aria-label="`Close ${tab.name}`"
+                      @click.stop="closeTabWithConfirm(tab.relativePath, tab.dirty)"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                <div class="editor-actions">
+                  <button
+                    type="button"
+                    class="tab-action split-panel-close"
+                    title="Close panel (files stay open)"
+                    aria-label="Close file panel"
+                    data-testid="split-agent-close"
+                    @click="agentsStore.splitEditor = false"
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                      <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
               <div
                 v-if="store.activeTab && (store.activeTab.externalChangeDetected || store.activeTab.recoveredFromBackup || (store.diffMode && store.activeTab.diffLabel) || activeReviewFindings.length)"
                 class="editor-notices"
@@ -1695,6 +1748,13 @@ onBeforeUnmount(() => {
 
 .close-tab:hover {
   color: var(--text-primary);
+}
+
+.split-panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px;
 }
 
 .editor-notices {
