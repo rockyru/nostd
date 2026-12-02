@@ -54,6 +54,9 @@ pub struct AgentSessionSummary {
     pub agent_name: Option<String>,
     pub agent_version: Option<String>,
     pub last_error: Option<String>,
+    /// The user shared this chat with paired phones (ADR 0004). Off until
+    /// they opt in, and not kept across restarts.
+    pub remote_shared: bool,
     /// Directory the agent process runs in (workspace root or an isolated worktree).
     pub workdir: String,
 }
@@ -166,6 +169,8 @@ struct ManagedSessionInner {
     /// The user's prompts (not part of the agent event log), so clients other
     /// than the desktop UI, e.g. a paired phone (ADR 0004), can show them.
     prompt_log: PromptLog,
+    /// Visible to paired phones (ADR 0004); per chat, opt-in.
+    remote_shared: bool,
 }
 
 /// Prompts kept per session for remote clients; older ones are dropped.
@@ -231,6 +236,7 @@ impl ManagedAcpSession {
             agent_name: inner.agent_name.clone(),
             agent_version: inner.agent_version.clone(),
             last_error: inner.last_error.clone(),
+            remote_shared: inner.remote_shared,
             workdir: self.workdir.clone(),
         }
     }
@@ -248,6 +254,7 @@ impl ManagedAcpSession {
             agent_name: inner.agent_name.clone(),
             agent_version: inner.agent_version.clone(),
             last_error: inner.last_error.clone(),
+            remote_shared: inner.remote_shared,
             workdir: self.workdir.clone(),
         }
     }
@@ -270,6 +277,7 @@ impl ManagedAcpSession {
                 agent_name: inner.agent_name.clone(),
                 agent_version: inner.agent_version.clone(),
                 last_error: inner.last_error.clone(),
+                remote_shared: inner.remote_shared,
                 workdir: self.workdir.clone(),
             },
             events,
@@ -630,6 +638,7 @@ impl AgentManager {
                 pending_permissions: Vec::new(),
                 prompt_in_flight: false,
                 prompt_log: PromptLog::default(),
+                remote_shared: false,
             }),
         });
         let summary = session.summary();
@@ -689,6 +698,7 @@ impl AgentManager {
                 pending_permissions: Vec::new(),
                 prompt_in_flight: false,
                 prompt_log: PromptLog::default(),
+                remote_shared: false,
             }),
         });
         // Turns Claude starts by itself (a background agent reporting back)
@@ -819,6 +829,7 @@ impl AgentManager {
                 pending_permissions: Vec::new(),
                 prompt_in_flight: false,
                 prompt_log: PromptLog::default(),
+                remote_shared: false,
             }),
         });
 
@@ -992,6 +1003,7 @@ impl AgentManager {
                 pending_permissions: Vec::new(),
                 prompt_in_flight: false,
                 prompt_log: PromptLog::default(),
+                remote_shared: false,
             }),
         });
         let on_state = Arc::new(on_state);
@@ -1423,6 +1435,21 @@ impl AgentManager {
         Ok(inner.prompt_log.entries.iter().cloned().collect())
     }
 
+    /// Shares the chat with paired phones, or stops sharing it.
+    pub fn set_remote_shared(
+        &self,
+        session_id: &str,
+        shared: bool,
+    ) -> Result<AgentSessionSummary, AppError> {
+        let session = self.get_arc(session_id)?;
+        let mut inner = session
+            .inner
+            .lock()
+            .map_err(|_| AppError::AgentError("Session lock poisoned".into()))?;
+        inner.remote_shared = shared;
+        Ok(session.summary_locked(&inner))
+    }
+
     /// Seeds the prompt log of a resumed session from its saved prompts.
     pub fn seed_prompt_log(
         &self,
@@ -1612,6 +1639,17 @@ mod tests {
         assert_eq!(log[0].after_sequence, before);
         assert!(log[1].after_sequence > log[0].after_sequence);
         assert_eq!(log[1].id, 2);
+
+        assert!(!manager.list_summaries()[0].remote_shared, "opt-in");
+        assert!(manager.set_remote_shared(&sid, true).unwrap().remote_shared);
+        assert!(
+            manager
+                .get_session_detail(&sid)
+                .unwrap()
+                .summary
+                .remote_shared
+        );
+        assert!(manager.set_remote_shared("missing", true).is_err());
 
         manager
             .seed_prompt_log(&sid, &[(3, "saved".to_string())])

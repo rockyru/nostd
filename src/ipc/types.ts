@@ -799,6 +799,8 @@ export interface AgentSessionSummary {
   agentName: string | null;
   agentVersion: string | null;
   lastError: string | null;
+  /** Shared with paired phones (ADR 0004); per chat, opt-in. */
+  remoteShared?: boolean;
   /** Directory the agent runs in: the workspace root or an isolated worktree. */
   workdir?: string;
 }

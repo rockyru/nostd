@@ -2024,3 +2024,8 @@ export async function remoteDetectTailscale(): Promise<string | null> {
 export async function onRemotePaired(handler: (device: RemoteDevice) => void): Promise<UnlistenFn> {
   return listen<RemoteDevice>('remote:paired', (event) => handler(event.payload));
 }
+
+/** Shares one chat with paired phones, or stops sharing it (ADR 0004). */
+export async function agentSetRemoteShared(sessionId: string, shared: boolean): Promise<AgentSessionSummary> {
+  return invoke<AgentSessionSummary>('agent_set_remote_shared', { sessionId, shared });
+}

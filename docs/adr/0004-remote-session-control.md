@@ -20,6 +20,8 @@ The owner wants to keep working with agent sessions from an iPhone while away fr
 
 5. **Two scopes.** `view` reads session lists and transcripts. `control` (RC-2) adds prompt, stop and approve/deny. A device is paired as `view`; the owner upgrades it to `control` on the desktop.
 
+5a. **Chats are shared one by one (opt-in).** A chat is invisible to every phone until the user chooses **Share to Phone** in its menu on the Mac; **Stop Sharing to Phone** hides it again on the next request. An unshared chat answers `404`, the same as a missing one. The flag lives on the live session and is not saved, so after a restart or resume a chat is private again. Pairing decides *which devices* may connect; sharing decides *which chats* they see.
+
 6. **Typed allowlist, not a pipe.** The HTTP API maps one-to-one onto `AgentManager` methods. Never exposed remotely: terminals, file reads or writes, git, starting sessions in arbitrary folders, `set_approval_mode(Auto)`, provider keys or settings. Event payloads pass through `redact_json_strings`; `stderr_preview` is not sent.
 
 7. **Polling, not WebSockets.** In line with ADR 0003 decision 8 the phone polls `GET /api/sessions/{id}?since=N` (about 1.5 s while visible, paused when hidden). Polling survives iOS suspending background tabs without reconnect logic.
@@ -36,7 +38,7 @@ The owner wants to keep working with agent sessions from an iPhone while away fr
 
 | Slice | Scope |
 |---|---|
-| RC-1 | Server (loopback), pairing, `remote_devices`, prompt log, read-only PWA (sessions, transcript, pending approvals shown), Settings card with `tailscale serve` instructions |
+| RC-1 | Server (loopback), pairing, `remote_devices`, per-chat Share to Phone, prompt log, read-only PWA (shared sessions, transcript, pending approvals shown), Settings card with `tailscale serve` instructions |
 | RC-2 | `control` scope: prompt, stop, approve/deny, first-answer-wins, audit, longer permission wait |
 | RC-3 | Web Push (approval needed, turn finished), sleep assertion |
 | RC-4 (optional, needs its own ADR) | End-to-end encrypted relay for use without Tailscale |
@@ -44,11 +46,14 @@ The owner wants to keep working with agent sessions from an iPhone while away fr
 ## Consequences
 
 - No new hosted service, no new account, and no inbound port on any network interface other than loopback.
-- Remote access is only as strong as the user's tailnet plus the device token. A stolen unlocked phone can read transcripts (and, with `control`, approve tool calls) until the device is revoked.
+- Remote access is only as strong as the user's tailnet plus the device token. A stolen unlocked phone can read the shared transcripts (and, with `control`, approve tool calls in them) until the device is revoked.
+- Per-chat sharing means planning ahead: a chat not shared before leaving the Mac cannot be reached from the phone.
 - New dependencies: `axum` (HTTP server) and `qrcode` (SVG QR codes); tokio gains the `net` feature.
 - The phone UI duplicates a small part of the desktop transcript rendering; shared logic should move into `src/utils/` when it is touched.
 
 ## Rejected alternatives
+
+- *Every open chat visible to a paired phone:* more convenient away from the desk, but the owner chose per-chat opt-in so only deliberately shared work leaves the Mac.
 
 - *Self-signed TLS with certificate pinning:* iOS will not install a PWA or run a service worker on it.
 - *LAN binding:* the owner's use case is away from home; LAN exposure adds risk without serving it.

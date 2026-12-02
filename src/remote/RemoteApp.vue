@@ -323,7 +323,8 @@ onUnmounted(() => {
       </p>
       <main class="list">
         <p v-if="sessions.length === 0" class="empty muted">
-          No open chats on your Mac. Start one in nostd and it shows up here.
+          No chats shared yet. On your Mac, open a chat's ⋯ menu and choose
+          <strong>Share to Phone</strong>.
         </p>
         <button
           v-for="s in sessions"

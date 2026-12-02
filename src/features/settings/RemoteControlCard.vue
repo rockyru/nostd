@@ -167,8 +167,9 @@ onUnmounted(() => {
       <span class="state" :class="{ on: running }">{{ running ? 'on' : 'off' }}</span>
     </div>
     <p class="muted">
-      Follow your chats from your phone. nostd listens only on this Mac; you publish it to your own
-      devices with Tailscale. Works while this Mac is awake.
+      Follow chats from your phone. Each chat stays hidden until you choose
+      <strong>Share to Phone</strong> in its ⋯ menu. nostd listens only on this Mac; you publish it
+      to your own devices with Tailscale. Works while this Mac is awake.
     </p>
 
     <label class="toggle">
@@ -179,7 +180,7 @@ onUnmounted(() => {
         :disabled="busy || !status"
         @change="toggle"
       />
-      <span>Allow paired phones to follow chats</span>
+      <span>Allow paired phones to follow shared chats</span>
     </label>
     <div v-if="status?.settings.enabled && running" class="repo-meta">
       Listening on 127.0.0.1:{{ status.listeningPort }}

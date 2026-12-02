@@ -218,6 +218,7 @@ pub fn run() {
             commands::agent_send_prompt,
             commands::agent_cancel_prompt,
             commands::agent_respond_permission,
+            commands::agent_set_remote_shared,
             commands::agent_set_approval_mode,
             commands::agent_get_session,
             commands::agent_close_session,

@@ -315,7 +315,7 @@ async fn list_sessions(State(ctx): State<ServerCtx>, headers: HeaderMap) -> Resp
         agents
             .list_summaries()
             .iter()
-            .filter(|s| s.state != SessionState::Closed)
+            .filter(|s| s.state != SessionState::Closed && s.remote_shared)
             .filter_map(|s| summarize(&agents, &s.id))
             .collect::<Vec<_>>()
     })
@@ -342,6 +342,10 @@ pub(crate) fn build_detail(
     prompts_after: Option<u64>,
 ) -> Option<RemoteSessionDetail> {
     let detail = agents.get_session_detail_since(session_id, since).ok()?;
+    // Chats the user has not shared look the same as missing ones.
+    if !detail.summary.remote_shared {
+        return None;
+    }
     let summary = summarize(agents, session_id)?;
     let mut events = detail.events;
     let truncated = events.len() > MAX_EVENTS_PER_RESPONSE;
@@ -546,6 +550,66 @@ mod tests {
             let (status, _, _) = send(&ctx, get_req(uri, None)).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_shared_chats_reach_the_phone() {
+        let (_d, ctx, _) = ctx();
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let args = vec![
+            repo.join("fixtures/fake-agents/fake_acp_agent.mjs")
+                .to_string_lossy()
+                .to_string(),
+            "--mode".to_string(),
+            "streaming-keepalive".to_string(),
+        ];
+        let agents = Arc::clone(&ctx.agents);
+        let sid = tokio::task::spawn_blocking(move || {
+            let s = agents
+                .start_acp_with_program(
+                    Provider::Antigravity,
+                    &crate::platform::resolve_node_binary(),
+                    &args,
+                    &repo,
+                    |_| {},
+                    |_| {},
+                )
+                .unwrap();
+            agents.send_prompt(&s.id, "hello").unwrap();
+            s.id
+        })
+        .await
+        .unwrap();
+
+        let code = ctx.pairing.start().unwrap();
+        let (_, _, body) = send(&ctx, pair_req(&code)).await;
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let token = v["token"].as_str().unwrap().to_string();
+        let detail_uri = format!("/api/sessions/{sid}");
+
+        let (_, _, body) = send(&ctx, get_req("/api/sessions", Some(&token))).await;
+        assert_eq!(body, b"[]", "not shared yet");
+        let (status, _, _) = send(&ctx, get_req(&detail_uri, Some(&token))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        ctx.agents.set_remote_shared(&sid, true).unwrap();
+        let (_, _, body) = send(&ctx, get_req("/api/sessions", Some(&token))).await;
+        let list: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(list[0]["id"], sid.as_str());
+        assert_eq!(list[0]["lastPrompt"], "hello");
+        let (status, _, body) = send(&ctx, get_req(&detail_uri, Some(&token))).await;
+        assert_eq!(status, StatusCode::OK);
+        let d: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(d["prompts"][0]["text"], "hello");
+        assert!(!d["events"].as_array().unwrap().is_empty());
+
+        ctx.agents.set_remote_shared(&sid, false).unwrap();
+        let (status, _, _) = send(&ctx, get_req(&detail_uri, Some(&token))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "unsharing hides it at once");
+        ctx.agents.close_session(&sid).unwrap();
     }
 
     #[test]
