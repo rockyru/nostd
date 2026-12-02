@@ -56,6 +56,11 @@ const props = defineProps<{
    * open there, and each folder keeps its own tabs. Null → workspace root.
    */
   workdir?: string | null;
+  /**
+   * Folders of the chats that still exist. Shells for a session folder no
+   * chat uses any more are closed. Omit to keep every shell.
+   */
+  sessionWorkdirs?: readonly (string | null | undefined)[];
   visible: boolean;
   theme: ThemeMode;
   fontSize: number;
@@ -451,6 +456,27 @@ watch(
     } else {
       activeTabId.value = visibleTabs.value[0]?.id ?? null;
       if (nextPath && props.visible) await createTerminalTab();
+    }
+  },
+);
+
+// Closing a chat closes the shells that were opened for its folder (unless
+// another chat still uses it). The workspace root's shells always stay.
+watch(
+  () => props.sessionWorkdirs,
+  async (dirs) => {
+    if (!dirs) return;
+    const live = new Set(dirs.filter((d): d is string => !!d));
+    const stale = tabs.value.filter(
+      (t) =>
+        t.contextKey !== null &&
+        t.workdir !== null &&
+        !live.has(t.workdir) &&
+        t.contextKey !== currentContextKey.value,
+    );
+    for (const tab of stale) {
+      lastActiveByContext.delete(tab.contextKey!);
+      await closeTerminalTab(tab.id);
     }
   },
 );

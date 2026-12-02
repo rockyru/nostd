@@ -369,6 +369,9 @@ const terminalWorkdir = computed(() =>
   currentMode.value === 'agents' ? (agentsStore.activeSession?.workdir ?? null) : null,
 );
 
+/** Folders of the open chats; the terminal closes shells of chats that are gone. */
+const sessionWorkdirs = computed(() => agentsStore.sessions.map((s) => s.workdir));
+
 const availableEditors = computed(() =>
   store.externalEditors.filter((editor) => editor.available),
 );
@@ -1233,6 +1236,7 @@ onBeforeUnmount(() => {
         <TerminalPanel
           :workspace-path="store.workspace?.canonicalPath ?? null"
           :workdir="terminalWorkdir"
+          :session-workdirs="sessionWorkdirs"
           :visible="store.settings.showTerminal"
           :theme="resolveTerminalTheme(store.settings.terminalTheme, store.settings.theme)"
           :font-size="store.settings.terminalFontSize"
