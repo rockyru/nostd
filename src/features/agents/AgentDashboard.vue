@@ -3813,6 +3813,7 @@ const orchestrationRunning = computed(
             v-else
             :workspace-path="workspace.workspace.canonicalPath"
             :workdir="agents.activeSession?.workdir ?? null"
+            :session-workdirs="agents.sessions.map((s) => s.workdir)"
             :visible="inspectorTab === 'terminal'"
             :theme="resolveTerminalTheme(workspace.settings.terminalTheme, workspace.settings.theme)"
             :font-size="workspace.settings.terminalFontSize"

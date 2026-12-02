@@ -1852,7 +1852,7 @@ export async function installTauriMock(
           case 'agent_set_approval_mode':
             return sessions.get(String(args.sessionId ?? ''))?.summary ?? null;
           case 'pty_spawn':
-            return 'pty-e2e-1';
+            return `pty-e2e-${invokedCommands.filter((c) => c.cmd === 'pty_spawn').length}`;
           case 'pty_write':
           case 'pty_resize':
           case 'pty_interrupt':

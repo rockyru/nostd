@@ -566,6 +566,14 @@ test.describe('session-aware terminal and changes', () => {
     await expect.poll(async () => (await calls('agent_git_file_diff')).map((a) => a.workdir)).toEqual([worktree]);
     await expect(page.getByTestId('split-agent-tabstrip')).toContainText('worktree-only.ts · sess-e2e-1');
 
+    // Ending the chat closes the shell opened for its worktree; the root shell stays.
+    const row = page.locator('.session-row').first();
+    await row.hover();
+    await row.getByRole('button', { name: 'End session' }).click();
+    await expect(folder).toBeHidden();
+    await expect.poll(async () => (await calls('pty_close')).map((a) => a.sessionId)).toEqual(['pty-e2e-1']);
+    await expect(drawer.locator('.term-tab')).toHaveCount(1);
+
     tracker.assertClean();
   });
 });
