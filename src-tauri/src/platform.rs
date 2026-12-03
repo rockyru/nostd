@@ -366,6 +366,199 @@ pub fn terminate_process_group(pid: u32, force: bool) {
     }
 }
 
+/// Sends SIGTERM to this user's processes whose environment has `name=value`
+/// for one of `values`, and to their process groups, and returns their pids. A
+/// variable set on an agent is inherited by everything it starts, so this
+/// reaches dev servers and test runs it detached (`nohup`, `&`, `setsid`) that
+/// left its process group and would otherwise keep running after it ends.
+/// No-op off macOS and Linux.
+pub fn terminate_processes_with_env(name: &str, values: &[&str]) -> Vec<u32> {
+    let pids = pids_with_env(name, values);
+    #[cfg(unix)]
+    for &pid in &pids {
+        signal_with_group(pid, libc::SIGTERM);
+    }
+    pids
+}
+
+/// Signals `pid` and its process group. The group matters on macOS, which
+/// hides the environment of Apple's own binaries (`/bin/sh`, `/bin/bash`): a
+/// detached script would otherwise lose only its current child and go on to
+/// the next step. This app's own group is never signalled.
+#[cfg(unix)]
+fn signal_with_group(pid: u32, sig: libc::c_int) {
+    // SAFETY: plain signals to a process of this user found by its
+    // environment, and to the group it is in.
+    unsafe {
+        let pgid = libc::getpgid(pid as libc::pid_t);
+        if pgid > 1 && pgid != libc::getpgrp() {
+            libc::kill(-pgid, sig);
+        }
+        libc::kill(pid as libc::pid_t, sig);
+    }
+}
+
+/// Waits up to `grace` for `pids` (from [`terminate_processes_with_env`]) to
+/// exit, then SIGKILLs the ones still carrying the variable. Checking the
+/// variable again means a pid the system reused in the meantime is never hit.
+pub fn kill_processes_with_env_after(
+    name: &str,
+    values: &[&str],
+    pids: &[u32],
+    grace: std::time::Duration,
+) {
+    #[cfg(unix)]
+    {
+        let alive = |pid: u32| unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+        let deadline = std::time::Instant::now() + grace;
+        while pids.iter().any(|&p| alive(p)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if !pids.iter().any(|&p| alive(p)) {
+            return;
+        }
+        for pid in pids_with_env(name, values) {
+            if pids.contains(&pid) {
+                signal_with_group(pid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (name, values, pids, grace);
+}
+
+/// Pids (other than this process) whose environment has `name=value` for one
+/// of `values`. Only this user's processes can be read, so only they match.
+pub fn pids_with_env(name: &str, values: &[&str]) -> Vec<u32> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let wanted: Vec<Vec<u8>> = values
+        .iter()
+        .map(|v| format!("{name}={v}").into_bytes())
+        .collect();
+    let me = std::process::id();
+    let mut found = Vec::new();
+    for_each_process_env(|pid, env| {
+        if pid != me && env.iter().any(|e| wanted.iter().any(|w| w == e)) {
+            found.push(pid);
+        }
+    });
+    found
+}
+
+/// Calls `f(pid, environment entries)` for every process whose environment can
+/// be read.
+#[cfg(target_os = "macos")]
+fn for_each_process_env(mut f: impl FnMut(u32, &[&[u8]])) {
+    use std::mem::size_of;
+    // SAFETY: proc_listallpids with a null buffer returns the pid count; the
+    // second call fills at most `buf.len()` pids.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return;
+    }
+    let mut pids = vec![0 as libc::pid_t; count as usize + 64];
+    let got = unsafe {
+        libc::proc_listallpids(
+            pids.as_mut_ptr().cast(),
+            (pids.len() * size_of::<libc::pid_t>()) as libc::c_int,
+        )
+    };
+    if got <= 0 {
+        return;
+    }
+    pids.truncate((got as usize).min(pids.len()));
+
+    let mut argmax: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: reads one c_int into `argmax`.
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&mut argmax as *mut libc::c_int).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    if !ok || argmax <= 0 {
+        return;
+    }
+    let mut buf = vec![0u8; argmax as usize];
+    for pid in pids.into_iter().filter(|&p| p > 0) {
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut size = buf.len();
+        // SAFETY: the kernel writes at most `size` bytes into `buf`.
+        let ok = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0;
+        if ok {
+            f(pid as u32, &procargs_env(&buf[..size.min(buf.len())]));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn for_each_process_env(mut f: impl FnMut(u32, &[&[u8]])) {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if let Ok(raw) = std::fs::read(entry.path().join("environ")) {
+            let env: Vec<&[u8]> = raw.split(|&b| b == 0).filter(|e| !e.is_empty()).collect();
+            f(pid, &env);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn for_each_process_env(_f: impl FnMut(u32, &[&[u8]])) {}
+
+/// The environment entries in a `KERN_PROCARGS2` buffer: an `argc` int, the
+/// executable path, NUL padding, `argc` arguments, then the environment, each
+/// NUL-terminated, ending at an empty string.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn procargs_env(buf: &[u8]) -> Vec<&[u8]> {
+    let Some(argc) = buf
+        .get(..4)
+        .map(|b| i32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+    else {
+        return Vec::new();
+    };
+    let mut rest = &buf[4..];
+    // Executable path, then the padding after it.
+    let Some(end) = rest.iter().position(|&b| b == 0) else {
+        return Vec::new();
+    };
+    rest = &rest[end..];
+    let start = rest.iter().position(|&b| b != 0).unwrap_or(rest.len());
+    rest = &rest[start..];
+    let mut strings = rest.split(|&b| b == 0);
+    for _ in 0..argc.max(0) {
+        if strings.next().is_none() {
+            return Vec::new();
+        }
+    }
+    strings.take_while(|s| !s.is_empty()).collect()
+}
+
 /// Resolves a Node.js binary for test suites across PATH, NVM, Homebrew, and Windows.
 pub fn resolve_node_binary() -> PathBuf {
     if let Ok(env_bin) = env::var("NODE_BIN") {
@@ -426,6 +619,76 @@ pub fn resolve_node_binary() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn procargs_env_skips_path_padding_and_args() {
+        let mut buf = 2i32.to_ne_bytes().to_vec();
+        buf.extend_from_slice(b"/bin/sleep\0\0\0\0sleep\x0030\0A=1\0TAG=x\0\0junk\0");
+        let env = procargs_env(&buf);
+        assert_eq!(env, vec![&b"A=1"[..], &b"TAG=x"[..]]);
+        assert!(procargs_env(b"").is_empty());
+        assert!(procargs_env(&5i32.to_ne_bytes()).is_empty());
+    }
+
+    /// Starts, with `NOSTD_TEST_TAG=tag`, a detached script in its own session
+    /// that runs node over and over, like a dev server or test script an agent
+    /// left behind. Returns the script's pid (its env is hidden on macOS).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn spawn_detached_script(tag: &str) -> u32 {
+        let node = resolve_node_binary();
+        let js = "const c=require('child_process').spawn('/bin/sh',['-c',\
+                  'while :; do \"$0\" -e \"setTimeout(()=>{},2000)\"; done',process.execPath],\
+                  {detached:true,stdio:'ignore'});console.log(c.pid);c.unref()";
+        let out = Command::new(node)
+            .args(["-e", js])
+            .env("NOSTD_TEST_TAG", tag)
+            .output()
+            .expect("spawn detached script");
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("script pid")
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: u32) -> bool {
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn tagged_detached_script_is_ended_untagged_process_is_not() {
+        use std::time::{Duration, Instant};
+        let tag = uuid::Uuid::new_v4().to_string();
+        let script = spawn_detached_script(&tag);
+        let mut untagged = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn untagged");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pids_with_env("NOSTD_TEST_TAG", &[&tag]).is_empty() {
+            assert!(Instant::now() < deadline, "tagged node not found");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(pids_with_env("NOSTD_TEST_TAG", &["other"]).is_empty());
+
+        let pids = terminate_processes_with_env("NOSTD_TEST_TAG", &[&tag]);
+        assert!(!pids.is_empty());
+        kill_processes_with_env_after("NOSTD_TEST_TAG", &[&tag], &pids, Duration::from_secs(2));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(script) || !pids_with_env("NOSTD_TEST_TAG", &[&tag]).is_empty() {
+            assert!(Instant::now() < deadline, "the script or its node survived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(
+            untagged.try_wait().unwrap().is_none(),
+            "untagged process was ended"
+        );
+        let _ = untagged.kill();
+        let _ = untagged.wait();
+    }
 
     #[test]
     fn null_config_path_matches_os() {
