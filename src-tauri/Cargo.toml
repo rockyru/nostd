@@ -38,7 +38,7 @@ base64 = "0.23"
 libc = "0.2"
 rusqlite = { version = "0.43", features = ["bundled"] }
 notify = "9"
-ureq = { version = "2.12", default-features = false, features = ["native-tls", "json"] }
+ureq = { version = "3.5", default-features = false, features = ["native-tls", "json"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 # Already in Cargo.lock transitively (0.10.9); direct use for context-index content hashes (SC-07).
 sha2 = "0.11.1"

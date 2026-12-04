@@ -166,14 +166,14 @@ mod tests {
     }
 
     fn http_status(port: u16, path: &str) -> Option<u16> {
-        match ureq::get(&format!("http://127.0.0.1:{port}{path}"))
-            .timeout(std::time::Duration::from_secs(2))
+        ureq::get(&format!("http://127.0.0.1:{port}{path}"))
+            .config()
+            .timeout_global(Some(std::time::Duration::from_secs(2)))
+            .http_status_as_error(false)
+            .build()
             .call()
-        {
-            Ok(r) => Some(r.status()),
-            Err(ureq::Error::Status(code, _)) => Some(code),
-            Err(_) => None,
-        }
+            .ok()
+            .map(|r| r.status().as_u16())
     }
 
     #[test]
