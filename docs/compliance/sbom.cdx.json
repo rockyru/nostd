@@ -181,10 +181,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/base64@0.22.1",
+      "bom-ref": "pkg:cargo/base64@0.23.1",
       "name": "base64",
-      "version": "0.22.1",
-      "purl": "pkg:cargo/base64@0.22.1",
+      "version": "0.23.1",
+      "purl": "pkg:cargo/base64@0.23.1",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -193,13 +193,13 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/base64@0.23.1",
-      "name": "base64",
-      "version": "0.23.1",
-      "purl": "pkg:cargo/base64@0.23.1",
+      "bom-ref": "pkg:cargo/base64ct@1.8.3",
+      "name": "base64ct",
+      "version": "1.8.3",
+      "purl": "pkg:cargo/base64ct@1.8.3",
       "licenses": [
         {
-          "expression": "MIT OR Apache-2.0"
+          "expression": "Apache-2.0 OR MIT"
         }
       ]
     },
@@ -589,6 +589,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/cookie_store@0.22.1",
+      "name": "cookie_store",
+      "version": "0.22.1",
+      "purl": "pkg:cargo/cookie_store@0.22.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/core-foundation@0.10.1",
       "name": "core-foundation",
       "version": "0.10.1",
@@ -829,6 +841,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/der@0.8.3",
+      "name": "der",
+      "version": "0.8.3",
+      "purl": "pkg:cargo/der@0.8.3",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/deranged@0.5.9",
       "name": "deranged",
       "version": "0.5.9",
@@ -956,6 +980,18 @@
       "licenses": [
         {
           "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/document-features@0.2.12",
+      "name": "document-features",
+      "version": "0.2.12",
+      "purl": "pkg:cargo/document-features@0.2.12",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
         }
       ]
     },
@@ -2497,6 +2533,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/litrs@1.1.0",
+      "name": "litrs",
+      "version": "1.1.0",
+      "purl": "pkg:cargo/litrs@1.1.0",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/lock_api@0.4.14",
       "name": "lock_api",
       "version": "0.4.14",
@@ -3121,6 +3169,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/pem-rfc7468@1.0.0",
+      "name": "pem-rfc7468",
+      "version": "1.0.0",
+      "purl": "pkg:cargo/pem-rfc7468@1.0.0",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/percent-encoding@2.3.2",
       "name": "percent-encoding",
       "version": "2.3.2",
@@ -3445,10 +3505,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/qrcode@0.14.1",
+      "bom-ref": "pkg:cargo/qrcode@0.15.0",
       "name": "qrcode",
-      "version": "0.14.1",
-      "purl": "pkg:cargo/qrcode@0.14.1",
+      "version": "0.15.0",
+      "purl": "pkg:cargo/qrcode@0.15.0",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -3680,6 +3740,18 @@
       "licenses": [
         {
           "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/rustls-pki-types@1.16.0",
+      "name": "rustls-pki-types",
+      "version": "1.16.0",
+      "purl": "pkg:cargo/rustls-pki-types@1.16.0",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
         }
       ]
     },
@@ -5005,10 +5077,22 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/ureq@2.12.1",
+      "bom-ref": "pkg:cargo/ureq@3.5.2",
       "name": "ureq",
-      "version": "2.12.1",
-      "purl": "pkg:cargo/ureq@2.12.1",
+      "version": "3.5.2",
+      "purl": "pkg:cargo/ureq@3.5.2",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/ureq-proto@0.7.1",
+      "name": "ureq-proto",
+      "version": "0.7.1",
+      "purl": "pkg:cargo/ureq-proto@0.7.1",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5036,6 +5120,18 @@
       "licenses": [
         {
           "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/utf8-zero@0.8.1",
+      "name": "utf8-zero",
+      "version": "0.8.1",
+      "purl": "pkg:cargo/utf8-zero@0.8.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
         }
       ]
     },
@@ -5324,6 +5420,18 @@
       "licenses": [
         {
           "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/webpki-root-certs@1.0.12",
+      "name": "webpki-root-certs",
+      "version": "1.0.12",
+      "purl": "pkg:cargo/webpki-root-certs@1.0.12",
+      "licenses": [
+        {
+          "expression": "CDLA-Permissive-2.0"
         }
       ]
     },
@@ -6075,11 +6183,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/@tauri-apps/api@2.12.5",
+      "bom-ref": "pkg:npm/@tauri-apps/api@2.13.0",
       "name": "@tauri-apps/api",
-      "version": "2.12.5",
+      "version": "2.13.0",
       "scope": "required",
-      "purl": "pkg:npm/@tauri-apps/api@2.12.5",
+      "purl": "pkg:npm/@tauri-apps/api@2.13.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -6088,11 +6196,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/@tauri-apps/cli@2.12.6",
+      "bom-ref": "pkg:npm/@tauri-apps/cli@2.13.0",
       "name": "@tauri-apps/cli",
-      "version": "2.12.6",
+      "version": "2.13.0",
       "scope": "optional",
-      "purl": "pkg:npm/@tauri-apps/cli@2.12.6",
+      "purl": "pkg:npm/@tauri-apps/cli@2.13.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -6114,11 +6222,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/@vitejs/plugin-vue@5.2.4",
+      "bom-ref": "pkg:npm/@vitejs/plugin-vue@6.0.11",
       "name": "@vitejs/plugin-vue",
-      "version": "5.2.4",
+      "version": "6.0.11",
       "scope": "optional",
-      "purl": "pkg:npm/@vitejs/plugin-vue@5.2.4",
+      "purl": "pkg:npm/@vitejs/plugin-vue@6.0.11",
       "licenses": [
         {
           "expression": "MIT"
@@ -6166,11 +6274,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/eslint@9.39.5",
+      "bom-ref": "pkg:npm/eslint@10.16.0",
       "name": "eslint",
-      "version": "9.39.5",
+      "version": "10.16.0",
       "scope": "optional",
-      "purl": "pkg:npm/eslint@9.39.5",
+      "purl": "pkg:npm/eslint@10.16.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -6231,11 +6339,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/monaco-editor@0.52.2",
+      "bom-ref": "pkg:npm/monaco-editor@0.58.0",
       "name": "monaco-editor",
-      "version": "0.52.2",
+      "version": "0.58.0",
       "scope": "required",
-      "purl": "pkg:npm/monaco-editor@0.52.2",
+      "purl": "pkg:npm/monaco-editor@0.58.0",
       "licenses": [
         {
           "expression": "MIT"
