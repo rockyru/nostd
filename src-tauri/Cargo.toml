@@ -41,7 +41,7 @@ notify = "9"
 ureq = { version = "2.12", default-features = false, features = ["native-tls", "json"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 # Already in Cargo.lock transitively (0.10.9); direct use for context-index content hashes (SC-07).
-sha2 = "0.10.9"
+sha2 = "0.11.1"
 # Remote session control (ADR 0004): loopback HTTP server, pairing QR codes,
 # device tokens. getrandom is already in Cargo.lock transitively.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }

@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use super::*;
@@ -77,9 +76,7 @@ fn tree_hash(root: &Path) -> String {
     }
     let mut out = Vec::new();
     walk(root, root, &mut out);
-    let mut h = Sha256::new();
-    h.update(out.join("\n"));
-    format!("{:x}", h.finalize())
+    files::sha256_hex(out.join("\n").as_bytes())
 }
 
 fn no_cli() -> SpeckitCli {
