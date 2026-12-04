@@ -97,10 +97,22 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/atk@0.18.2",
+      "bom-ref": "pkg:cargo/async-channel@2.5.0",
+      "name": "async-channel",
+      "version": "2.5.0",
+      "purl": "pkg:cargo/async-channel@2.5.0",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/atk@0.19.0",
       "name": "atk",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/atk@0.18.2",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/atk@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -109,10 +121,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/atk-sys@0.18.2",
+      "bom-ref": "pkg:cargo/atk-sys@0.19.0",
       "name": "atk-sys",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/atk-sys@0.18.2",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/atk-sys@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -217,34 +229,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/bit-set@0.8.0",
-      "name": "bit-set",
-      "version": "0.8.0",
-      "purl": "pkg:cargo/bit-set@0.8.0",
-      "licenses": [
-        {
-          "expression": "Apache-2.0 OR MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/bit-vec@0.10.2",
       "name": "bit-vec",
       "version": "0.10.2",
       "purl": "pkg:cargo/bit-vec@0.10.2",
-      "licenses": [
-        {
-          "expression": "Apache-2.0 OR MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/bit-vec@0.8.0",
-      "name": "bit-vec",
-      "version": "0.8.0",
-      "purl": "pkg:cargo/bit-vec@0.8.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -269,18 +257,6 @@
       "name": "bitflags",
       "version": "2.13.2",
       "purl": "pkg:cargo/bitflags@2.13.2",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/block-buffer@0.10.4",
-      "name": "block-buffer",
-      "version": "0.10.4",
-      "purl": "pkg:cargo/block-buffer@0.10.4",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -397,10 +373,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/cairo-rs@0.18.5",
+      "bom-ref": "pkg:cargo/cairo-rs@0.22.11",
       "name": "cairo-rs",
-      "version": "0.18.5",
-      "purl": "pkg:cargo/cairo-rs@0.18.5",
+      "version": "0.22.11",
+      "purl": "pkg:cargo/cairo-rs@0.22.11",
       "licenses": [
         {
           "expression": "MIT"
@@ -409,10 +385,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/cairo-sys-rs@0.18.2",
+      "bom-ref": "pkg:cargo/cairo-sys-rs@0.22.9",
       "name": "cairo-sys-rs",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/cairo-sys-rs@0.18.2",
+      "version": "0.22.9",
+      "purl": "pkg:cargo/cairo-sys-rs@0.22.9",
       "licenses": [
         {
           "expression": "MIT"
@@ -433,10 +409,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/cargo-platform@0.1.9",
+      "bom-ref": "pkg:cargo/cargo-platform@0.3.3",
       "name": "cargo-platform",
-      "version": "0.1.9",
-      "purl": "pkg:cargo/cargo-platform@0.1.9",
+      "version": "0.3.3",
+      "purl": "pkg:cargo/cargo-platform@0.3.3",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -445,10 +421,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/cargo_metadata@0.19.2",
+      "bom-ref": "pkg:cargo/cargo_metadata@0.23.1",
       "name": "cargo_metadata",
-      "version": "0.19.2",
-      "purl": "pkg:cargo/cargo_metadata@0.19.2",
+      "version": "0.23.1",
+      "purl": "pkg:cargo/cargo_metadata@0.23.1",
       "licenses": [
         {
           "expression": "MIT"
@@ -505,10 +481,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/cfg-expr@0.15.8",
+      "bom-ref": "pkg:cargo/cfg-expr@0.20.11",
       "name": "cfg-expr",
-      "version": "0.15.8",
-      "purl": "pkg:cargo/cfg-expr@0.15.8",
+      "version": "0.20.11",
+      "purl": "pkg:cargo/cfg-expr@0.20.11",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -560,6 +536,18 @@
       "licenses": [
         {
           "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/concurrent-queue@2.5.0",
+      "name": "concurrent-queue",
+      "version": "2.5.0",
+      "purl": "pkg:cargo/concurrent-queue@2.5.0",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
         }
       ]
     },
@@ -661,18 +649,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/cpufeatures@0.2.17",
-      "name": "cpufeatures",
-      "version": "0.2.17",
-      "purl": "pkg:cargo/cpufeatures@0.2.17",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/cpufeatures@0.3.1",
       "name": "cpufeatures",
       "version": "0.3.1",
@@ -721,18 +697,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/crypto-common@0.1.7",
-      "name": "crypto-common",
-      "version": "0.1.7",
-      "purl": "pkg:cargo/crypto-common@0.1.7",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/crypto-common@0.2.2",
       "name": "crypto-common",
       "version": "0.2.2",
@@ -740,18 +704,6 @@
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/cssparser@0.37.0",
-      "name": "cssparser",
-      "version": "0.37.0",
-      "purl": "pkg:cargo/cssparser@0.37.0",
-      "licenses": [
-        {
-          "expression": "MPL-2.0"
         }
       ]
     },
@@ -889,18 +841,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/digest@0.10.7",
-      "name": "digest",
-      "version": "0.10.7",
-      "purl": "pkg:cargo/digest@0.10.7",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/digest@0.11.3",
       "name": "digest",
       "version": "0.11.3",
@@ -992,18 +932,6 @@
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/dom_query@0.28.0",
-      "name": "dom_query",
-      "version": "0.28.0",
-      "purl": "pkg:cargo/dom_query@0.28.0",
-      "licenses": [
-        {
-          "expression": "MIT"
         }
       ]
     },
@@ -1148,6 +1076,30 @@
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/event-listener@5.4.2",
+      "name": "event-listener",
+      "version": "5.4.2",
+      "purl": "pkg:cargo/event-listener@5.4.2",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/event-listener-strategy@0.5.4",
+      "name": "event-listener-strategy",
+      "version": "0.5.4",
+      "purl": "pkg:cargo/event-listener-strategy@0.5.4",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
         }
       ]
     },
@@ -1441,10 +1393,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gdk@0.18.2",
+      "bom-ref": "pkg:cargo/gdk@0.19.0",
       "name": "gdk",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/gdk@0.18.2",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/gdk@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -1453,10 +1405,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gdk-pixbuf@0.18.5",
+      "bom-ref": "pkg:cargo/gdk-pixbuf@0.22.11",
       "name": "gdk-pixbuf",
-      "version": "0.18.5",
-      "purl": "pkg:cargo/gdk-pixbuf@0.18.5",
+      "version": "0.22.11",
+      "purl": "pkg:cargo/gdk-pixbuf@0.22.11",
       "licenses": [
         {
           "expression": "MIT"
@@ -1465,10 +1417,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gdk-pixbuf-sys@0.18.0",
+      "bom-ref": "pkg:cargo/gdk-pixbuf-sys@0.22.9",
       "name": "gdk-pixbuf-sys",
-      "version": "0.18.0",
-      "purl": "pkg:cargo/gdk-pixbuf-sys@0.18.0",
+      "version": "0.22.9",
+      "purl": "pkg:cargo/gdk-pixbuf-sys@0.22.9",
       "licenses": [
         {
           "expression": "MIT"
@@ -1477,10 +1429,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gdk-sys@0.18.2",
+      "bom-ref": "pkg:cargo/gdk-sys@0.19.0",
       "name": "gdk-sys",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/gdk-sys@0.18.2",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/gdk-sys@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -1489,10 +1441,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gdkwayland-sys@0.18.2",
+      "bom-ref": "pkg:cargo/gdkwayland-sys@0.19.0",
       "name": "gdkwayland-sys",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/gdkwayland-sys@0.18.2",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/gdkwayland-sys@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -1501,10 +1453,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gdkx11@0.18.2",
+      "bom-ref": "pkg:cargo/gdkx11@0.19.0",
       "name": "gdkx11",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/gdkx11@0.18.2",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/gdkx11@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -1513,22 +1465,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gdkx11-sys@0.18.2",
+      "bom-ref": "pkg:cargo/gdkx11-sys@0.19.0",
       "name": "gdkx11-sys",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/gdkx11-sys@0.18.2",
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/generic-array@0.14.7",
-      "name": "generic-array",
-      "version": "0.14.7",
-      "purl": "pkg:cargo/generic-array@0.14.7",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/gdkx11-sys@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -1561,10 +1501,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gio@0.18.4",
+      "bom-ref": "pkg:cargo/gio@0.22.11",
       "name": "gio",
-      "version": "0.18.4",
-      "purl": "pkg:cargo/gio@0.18.4",
+      "version": "0.22.11",
+      "purl": "pkg:cargo/gio@0.22.11",
       "licenses": [
         {
           "expression": "MIT"
@@ -1573,10 +1513,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gio-sys@0.18.1",
+      "bom-ref": "pkg:cargo/gio-sys@0.22.11",
       "name": "gio-sys",
-      "version": "0.18.1",
-      "purl": "pkg:cargo/gio-sys@0.18.1",
+      "version": "0.22.11",
+      "purl": "pkg:cargo/gio-sys@0.22.11",
       "licenses": [
         {
           "expression": "MIT"
@@ -1585,10 +1525,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/glib@0.18.5",
+      "bom-ref": "pkg:cargo/glib@0.22.11",
       "name": "glib",
-      "version": "0.18.5",
-      "purl": "pkg:cargo/glib@0.18.5",
+      "version": "0.22.11",
+      "purl": "pkg:cargo/glib@0.22.11",
       "licenses": [
         {
           "expression": "MIT"
@@ -1597,10 +1537,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/glib-macros@0.18.5",
+      "bom-ref": "pkg:cargo/glib-macros@0.22.11",
       "name": "glib-macros",
-      "version": "0.18.5",
-      "purl": "pkg:cargo/glib-macros@0.18.5",
+      "version": "0.22.11",
+      "purl": "pkg:cargo/glib-macros@0.22.11",
       "licenses": [
         {
           "expression": "MIT"
@@ -1609,10 +1549,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/glib-sys@0.18.1",
+      "bom-ref": "pkg:cargo/glib-sys@0.22.11",
       "name": "glib-sys",
-      "version": "0.18.1",
-      "purl": "pkg:cargo/glib-sys@0.18.1",
+      "version": "0.22.11",
+      "purl": "pkg:cargo/glib-sys@0.22.11",
       "licenses": [
         {
           "expression": "MIT"
@@ -1633,10 +1573,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gobject-sys@0.18.0",
+      "bom-ref": "pkg:cargo/gobject-sys@0.22.9",
       "name": "gobject-sys",
-      "version": "0.18.0",
-      "purl": "pkg:cargo/gobject-sys@0.18.0",
+      "version": "0.22.9",
+      "purl": "pkg:cargo/gobject-sys@0.22.9",
       "licenses": [
         {
           "expression": "MIT"
@@ -1645,10 +1585,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gtk@0.18.2",
+      "bom-ref": "pkg:cargo/gtk@0.19.0",
       "name": "gtk",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/gtk@0.18.2",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/gtk@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -1657,10 +1597,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gtk-sys@0.18.2",
+      "bom-ref": "pkg:cargo/gtk-sys@0.19.0",
       "name": "gtk-sys",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/gtk-sys@0.18.2",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/gtk-sys@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -1669,10 +1609,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/gtk3-macros@0.18.2",
+      "bom-ref": "pkg:cargo/gtk3-macros@0.19.0",
       "name": "gtk3-macros",
-      "version": "0.18.2",
-      "purl": "pkg:cargo/gtk3-macros@0.18.2",
+      "version": "0.19.0",
+      "purl": "pkg:cargo/gtk3-macros@0.19.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -1717,18 +1657,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/heck@0.4.1",
-      "name": "heck",
-      "version": "0.4.1",
-      "purl": "pkg:cargo/heck@0.4.1",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/heck@0.5.0",
       "name": "heck",
       "version": "0.5.0",
@@ -1745,18 +1673,6 @@
       "name": "hex",
       "version": "0.4.3",
       "purl": "pkg:cargo/hex@0.4.3",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/html5ever@0.39.0",
-      "name": "html5ever",
-      "version": "0.39.0",
-      "purl": "pkg:cargo/html5ever@0.39.0",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -2113,10 +2029,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/javascriptcore-rs@1.1.2",
+      "bom-ref": "pkg:cargo/javascriptcore-rs@2.1.0",
       "name": "javascriptcore-rs",
-      "version": "1.1.2",
-      "purl": "pkg:cargo/javascriptcore-rs@1.1.2",
+      "version": "2.1.0",
+      "purl": "pkg:cargo/javascriptcore-rs@2.1.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -2125,10 +2041,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/javascriptcore-rs-sys@1.1.1",
+      "bom-ref": "pkg:cargo/javascriptcore-rs-sys@2.1.0",
       "name": "javascriptcore-rs-sys",
-      "version": "1.1.1",
-      "purl": "pkg:cargo/javascriptcore-rs-sys@1.1.1",
+      "version": "2.1.0",
+      "purl": "pkg:cargo/javascriptcore-rs-sys@2.1.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -2317,10 +2233,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/json-patch@4.2.0",
+      "bom-ref": "pkg:cargo/json-patch@5.0.0",
       "name": "json-patch",
-      "version": "4.2.0",
-      "purl": "pkg:cargo/json-patch@4.2.0",
+      "version": "5.0.0",
+      "purl": "pkg:cargo/json-patch@5.0.0",
       "licenses": [
         {
           "expression": "MIT/Apache-2.0"
@@ -2329,10 +2245,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/jsonptr@0.7.1",
+      "bom-ref": "pkg:cargo/jsonptr@0.8.2",
       "name": "jsonptr",
-      "version": "0.7.1",
-      "purl": "pkg:cargo/jsonptr@0.7.1",
+      "version": "0.8.2",
+      "purl": "pkg:cargo/jsonptr@0.8.2",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -2401,10 +2317,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/libappindicator@0.9.0",
+      "bom-ref": "pkg:cargo/libappindicator@0.10.0",
       "name": "libappindicator",
-      "version": "0.9.0",
-      "purl": "pkg:cargo/libappindicator@0.9.0",
+      "version": "0.10.0",
+      "purl": "pkg:cargo/libappindicator@0.10.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -2413,10 +2329,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/libappindicator-sys@0.9.0",
+      "bom-ref": "pkg:cargo/libappindicator-sys@0.10.0",
       "name": "libappindicator-sys",
-      "version": "0.9.0",
-      "purl": "pkg:cargo/libappindicator-sys@0.9.0",
+      "version": "0.10.0",
+      "purl": "pkg:cargo/libappindicator-sys@0.10.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -2449,10 +2365,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/libloading@0.7.4",
+      "bom-ref": "pkg:cargo/libloading@0.9.1",
       "name": "libloading",
-      "version": "0.7.4",
-      "purl": "pkg:cargo/libloading@0.7.4",
+      "version": "0.9.1",
+      "purl": "pkg:cargo/libloading@0.9.1",
       "licenses": [
         {
           "expression": "ISC"
@@ -2569,18 +2485,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/markup5ever@0.39.0",
-      "name": "markup5ever",
-      "version": "0.39.0",
-      "purl": "pkg:cargo/markup5ever@0.39.0",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/markup5ever@0.40.0",
       "name": "markup5ever",
       "version": "0.40.0",
@@ -2677,10 +2581,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/muda@0.20.0",
+      "bom-ref": "pkg:cargo/muda@0.22.1",
       "name": "muda",
-      "version": "0.20.0",
-      "purl": "pkg:cargo/muda@0.20.0",
+      "version": "0.22.1",
+      "purl": "pkg:cargo/muda@0.22.1",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -3025,6 +2929,18 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/objc2-uniform-type-identifiers@0.3.2",
+      "name": "objc2-uniform-type-identifiers",
+      "version": "0.3.2",
+      "purl": "pkg:cargo/objc2-uniform-type-identifiers@0.3.2",
+      "licenses": [
+        {
+          "expression": "Zlib OR Apache-2.0 OR MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/objc2-user-notifications@0.3.2",
       "name": "objc2-user-notifications",
       "version": "0.3.2",
@@ -3121,10 +3037,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/pango@0.18.3",
+      "bom-ref": "pkg:cargo/pango@0.22.9",
       "name": "pango",
-      "version": "0.18.3",
-      "purl": "pkg:cargo/pango@0.18.3",
+      "version": "0.22.9",
+      "purl": "pkg:cargo/pango@0.22.9",
       "licenses": [
         {
           "expression": "MIT"
@@ -3133,13 +3049,25 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/pango-sys@0.18.0",
+      "bom-ref": "pkg:cargo/pango-sys@0.22.11",
       "name": "pango-sys",
-      "version": "0.18.0",
-      "purl": "pkg:cargo/pango-sys@0.18.0",
+      "version": "0.22.11",
+      "purl": "pkg:cargo/pango-sys@0.22.11",
       "licenses": [
         {
           "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/parking@2.2.1",
+      "name": "parking",
+      "version": "2.2.1",
+      "purl": "pkg:cargo/parking@2.2.1",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
         }
       ]
     },
@@ -3193,34 +3121,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/phf@0.13.1",
-      "name": "phf",
-      "version": "0.13.1",
-      "purl": "pkg:cargo/phf@0.13.1",
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/phf@0.14.0",
       "name": "phf",
       "version": "0.14.0",
       "purl": "pkg:cargo/phf@0.14.0",
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/phf_codegen@0.13.1",
-      "name": "phf_codegen",
-      "version": "0.13.1",
-      "purl": "pkg:cargo/phf_codegen@0.13.1",
       "licenses": [
         {
           "expression": "MIT"
@@ -3241,18 +3145,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/phf_generator@0.13.1",
-      "name": "phf_generator",
-      "version": "0.13.1",
-      "purl": "pkg:cargo/phf_generator@0.13.1",
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/phf_generator@0.14.0",
       "name": "phf_generator",
       "version": "0.14.0",
@@ -3265,34 +3157,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/phf_macros@0.13.1",
-      "name": "phf_macros",
-      "version": "0.13.1",
-      "purl": "pkg:cargo/phf_macros@0.13.1",
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/phf_macros@0.14.0",
       "name": "phf_macros",
       "version": "0.14.0",
       "purl": "pkg:cargo/phf_macros@0.14.0",
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/phf_shared@0.13.1",
-      "name": "phf_shared",
-      "version": "0.13.1",
-      "purl": "pkg:cargo/phf_shared@0.13.1",
       "licenses": [
         {
           "expression": "MIT"
@@ -3433,58 +3301,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/proc-macro-crate@1.3.1",
-      "name": "proc-macro-crate",
-      "version": "1.3.1",
-      "purl": "pkg:cargo/proc-macro-crate@1.3.1",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/proc-macro-crate@2.0.2",
-      "name": "proc-macro-crate",
-      "version": "2.0.2",
-      "purl": "pkg:cargo/proc-macro-crate@2.0.2",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/proc-macro-crate@3.5.0",
       "name": "proc-macro-crate",
       "version": "3.5.0",
       "purl": "pkg:cargo/proc-macro-crate@3.5.0",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/proc-macro-error@1.0.4",
-      "name": "proc-macro-error",
-      "version": "1.0.4",
-      "purl": "pkg:cargo/proc-macro-error@1.0.4",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/proc-macro-error-attr@1.0.4",
-      "name": "proc-macro-error-attr",
-      "version": "1.0.4",
-      "purl": "pkg:cargo/proc-macro-error-attr@1.0.4",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -3673,10 +3493,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/rfd@0.17.2",
+      "bom-ref": "pkg:cargo/rfd@0.18.0",
       "name": "rfd",
-      "version": "0.17.2",
-      "purl": "pkg:cargo/rfd@0.17.2",
+      "version": "0.18.0",
+      "purl": "pkg:cargo/rfd@0.18.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -3901,18 +3721,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/selectors@0.38.0",
-      "name": "selectors",
-      "version": "0.38.0",
-      "purl": "pkg:cargo/selectors@0.38.0",
-      "licenses": [
-        {
-          "expression": "MPL-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/selectors@0.41.0",
       "name": "selectors",
       "version": "0.41.0",
@@ -4033,18 +3841,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/serde_spanned@0.6.9",
-      "name": "serde_spanned",
-      "version": "0.6.9",
-      "purl": "pkg:cargo/serde_spanned@0.6.9",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/serde_spanned@1.1.3",
       "name": "serde_spanned",
       "version": "1.1.3",
@@ -4129,34 +3925,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/servo_arc@0.4.3",
-      "name": "servo_arc",
-      "version": "0.4.3",
-      "purl": "pkg:cargo/servo_arc@0.4.3",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/servo_arc@0.5.0",
       "name": "servo_arc",
       "version": "0.5.0",
       "purl": "pkg:cargo/servo_arc@0.5.0",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/sha2@0.10.9",
-      "name": "sha2",
-      "version": "0.10.9",
-      "purl": "pkg:cargo/sha2@0.10.9",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -4285,10 +4057,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/soup3@0.5.0",
+      "bom-ref": "pkg:cargo/soup3@0.9.0",
       "name": "soup3",
-      "version": "0.5.0",
-      "purl": "pkg:cargo/soup3@0.5.0",
+      "version": "0.9.0",
+      "purl": "pkg:cargo/soup3@0.9.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -4297,10 +4069,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/soup3-sys@0.5.0",
+      "bom-ref": "pkg:cargo/soup3-sys@0.9.0",
       "name": "soup3-sys",
-      "version": "0.5.0",
-      "purl": "pkg:cargo/soup3-sys@0.5.0",
+      "version": "0.9.0",
+      "purl": "pkg:cargo/soup3-sys@0.9.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -4357,34 +4129,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/string_cache@0.9.0",
-      "name": "string_cache",
-      "version": "0.9.0",
-      "purl": "pkg:cargo/string_cache@0.9.0",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/string_cache_codegen@0.11.2",
       "name": "string_cache_codegen",
       "version": "0.11.2",
       "purl": "pkg:cargo/string_cache_codegen@0.11.2",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/string_cache_codegen@0.6.1",
-      "name": "string_cache_codegen",
-      "version": "0.6.1",
-      "purl": "pkg:cargo/string_cache_codegen@0.6.1",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -4409,18 +4157,6 @@
       "name": "swift-rs",
       "version": "1.0.9",
       "purl": "pkg:cargo/swift-rs@1.0.9",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/syn@1.0.109",
-      "name": "syn",
-      "version": "1.0.109",
-      "purl": "pkg:cargo/syn@1.0.109",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -4477,10 +4213,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/system-deps@6.2.2",
+      "bom-ref": "pkg:cargo/system-deps@7.0.8",
       "name": "system-deps",
-      "version": "6.2.2",
-      "purl": "pkg:cargo/system-deps@6.2.2",
+      "version": "7.0.8",
+      "purl": "pkg:cargo/system-deps@7.0.8",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -4489,10 +4225,22 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tao@0.37.3",
+      "bom-ref": "pkg:cargo/system-deps@9.0.1",
+      "name": "system-deps",
+      "version": "9.0.1",
+      "purl": "pkg:cargo/system-deps@9.0.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/tao@0.38.0",
       "name": "tao",
-      "version": "0.37.3",
-      "purl": "pkg:cargo/tao@0.37.3",
+      "version": "0.38.0",
+      "purl": "pkg:cargo/tao@0.38.0",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -4513,10 +4261,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/target-lexicon@0.12.16",
+      "bom-ref": "pkg:cargo/target-lexicon@0.13.5",
       "name": "target-lexicon",
-      "version": "0.12.16",
-      "purl": "pkg:cargo/target-lexicon@0.12.16",
+      "version": "0.13.5",
+      "purl": "pkg:cargo/target-lexicon@0.13.5",
       "licenses": [
         {
           "expression": "Apache-2.0 WITH LLVM-exception"
@@ -4525,10 +4273,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri@2.12.7",
+      "bom-ref": "pkg:cargo/tauri@2.13.0",
       "name": "tauri",
-      "version": "2.12.7",
-      "purl": "pkg:cargo/tauri@2.12.7",
+      "version": "2.13.0",
+      "purl": "pkg:cargo/tauri@2.13.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4537,10 +4285,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri-build@2.7.6",
+      "bom-ref": "pkg:cargo/tauri-build@2.8.0",
       "name": "tauri-build",
-      "version": "2.7.6",
-      "purl": "pkg:cargo/tauri-build@2.7.6",
+      "version": "2.8.0",
+      "purl": "pkg:cargo/tauri-build@2.8.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4549,10 +4297,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri-codegen@2.7.6",
+      "bom-ref": "pkg:cargo/tauri-codegen@2.8.0",
       "name": "tauri-codegen",
-      "version": "2.7.6",
-      "purl": "pkg:cargo/tauri-codegen@2.7.6",
+      "version": "2.8.0",
+      "purl": "pkg:cargo/tauri-codegen@2.8.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4561,10 +4309,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri-macros@2.7.6",
+      "bom-ref": "pkg:cargo/tauri-macros@2.8.0",
       "name": "tauri-macros",
-      "version": "2.7.6",
-      "purl": "pkg:cargo/tauri-macros@2.7.6",
+      "version": "2.8.0",
+      "purl": "pkg:cargo/tauri-macros@2.8.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4573,10 +4321,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri-plugin@2.7.4",
+      "bom-ref": "pkg:cargo/tauri-plugin@2.8.0",
       "name": "tauri-plugin",
-      "version": "2.7.4",
-      "purl": "pkg:cargo/tauri-plugin@2.7.4",
+      "version": "2.8.0",
+      "purl": "pkg:cargo/tauri-plugin@2.8.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4585,10 +4333,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri-plugin-dialog@2.8.4",
+      "bom-ref": "pkg:cargo/tauri-plugin-dialog@2.9.0",
       "name": "tauri-plugin-dialog",
-      "version": "2.8.4",
-      "purl": "pkg:cargo/tauri-plugin-dialog@2.8.4",
+      "version": "2.9.0",
+      "purl": "pkg:cargo/tauri-plugin-dialog@2.9.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4597,10 +4345,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri-plugin-fs@2.7.1",
+      "bom-ref": "pkg:cargo/tauri-plugin-fs@2.8.0",
       "name": "tauri-plugin-fs",
-      "version": "2.7.1",
-      "purl": "pkg:cargo/tauri-plugin-fs@2.7.1",
+      "version": "2.8.0",
+      "purl": "pkg:cargo/tauri-plugin-fs@2.8.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4609,10 +4357,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri-runtime@2.12.4",
+      "bom-ref": "pkg:cargo/tauri-runtime@2.13.0",
       "name": "tauri-runtime",
-      "version": "2.12.4",
-      "purl": "pkg:cargo/tauri-runtime@2.12.4",
+      "version": "2.13.0",
+      "purl": "pkg:cargo/tauri-runtime@2.13.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4621,10 +4369,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri-runtime-wry@2.12.5",
+      "bom-ref": "pkg:cargo/tauri-runtime-wry@2.13.0",
       "name": "tauri-runtime-wry",
-      "version": "2.12.5",
-      "purl": "pkg:cargo/tauri-runtime-wry@2.12.5",
+      "version": "2.13.0",
+      "purl": "pkg:cargo/tauri-runtime-wry@2.13.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4633,10 +4381,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tauri-utils@2.10.4",
+      "bom-ref": "pkg:cargo/tauri-utils@2.11.0",
       "name": "tauri-utils",
-      "version": "2.10.4",
-      "purl": "pkg:cargo/tauri-utils@2.10.4",
+      "version": "2.11.0",
+      "purl": "pkg:cargo/tauri-utils@2.11.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -4825,18 +4573,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/toml@0.8.2",
-      "name": "toml",
-      "version": "0.8.2",
-      "purl": "pkg:cargo/toml@0.8.2",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/toml@1.2.3+spec-1.1.0",
       "name": "toml",
       "version": "1.2.3+spec-1.1.0",
@@ -4849,46 +4585,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/toml_datetime@0.6.3",
-      "name": "toml_datetime",
-      "version": "0.6.3",
-      "purl": "pkg:cargo/toml_datetime@0.6.3",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/toml_datetime@1.1.3+spec-1.1.0",
       "name": "toml_datetime",
       "version": "1.1.3+spec-1.1.0",
       "purl": "pkg:cargo/toml_datetime@1.1.3+spec-1.1.0",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/toml_edit@0.19.15",
-      "name": "toml_edit",
-      "version": "0.19.15",
-      "purl": "pkg:cargo/toml_edit@0.19.15",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:cargo/toml_edit@0.20.2",
-      "name": "toml_edit",
-      "version": "0.20.2",
-      "purl": "pkg:cargo/toml_edit@0.20.2",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5005,10 +4705,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/tray-icon@0.25.1",
+      "bom-ref": "pkg:cargo/tray-icon@0.27.0",
       "name": "tray-icon",
-      "version": "0.25.1",
-      "purl": "pkg:cargo/tray-icon@0.25.1",
+      "version": "0.27.0",
+      "purl": "pkg:cargo/tray-icon@0.27.0",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -5377,18 +5077,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/web_atoms@0.2.6",
-      "name": "web_atoms",
-      "version": "0.2.6",
-      "purl": "pkg:cargo/web_atoms@0.2.6",
-      "licenses": [
-        {
-          "expression": "MIT OR Apache-2.0"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/web_atoms@0.3.0",
       "name": "web_atoms",
       "version": "0.3.0",
@@ -5401,10 +5089,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/webkit2gtk@2.0.2",
+      "bom-ref": "pkg:cargo/webkit2gtk@3.1.0",
       "name": "webkit2gtk",
-      "version": "2.0.2",
-      "purl": "pkg:cargo/webkit2gtk@2.0.2",
+      "version": "3.1.0",
+      "purl": "pkg:cargo/webkit2gtk@3.1.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -5413,10 +5101,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/webkit2gtk-sys@2.0.2",
+      "bom-ref": "pkg:cargo/webkit2gtk-sys@3.1.0",
       "name": "webkit2gtk-sys",
-      "version": "2.0.2",
-      "purl": "pkg:cargo/webkit2gtk-sys@2.0.2",
+      "version": "3.1.0",
+      "purl": "pkg:cargo/webkit2gtk-sys@3.1.0",
       "licenses": [
         {
           "expression": "MIT"
@@ -5917,18 +5605,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/winnow@0.5.40",
-      "name": "winnow",
-      "version": "0.5.40",
-      "purl": "pkg:cargo/winnow@0.5.40",
-      "licenses": [
-        {
-          "expression": "MIT"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:cargo/winnow@1.0.5",
       "name": "winnow",
       "version": "1.0.5",
@@ -5989,10 +5665,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/wry@0.57.4",
+      "bom-ref": "pkg:cargo/wry@0.58.2",
       "name": "wry",
-      "version": "0.57.4",
-      "purl": "pkg:cargo/wry@0.57.4",
+      "version": "0.58.2",
+      "purl": "pkg:cargo/wry@0.58.2",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"
@@ -6209,11 +5885,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/@tauri-apps/plugin-dialog@2.8.4",
+      "bom-ref": "pkg:npm/@tauri-apps/plugin-dialog@2.9.0",
       "name": "@tauri-apps/plugin-dialog",
-      "version": "2.8.4",
+      "version": "2.9.0",
       "scope": "required",
-      "purl": "pkg:npm/@tauri-apps/plugin-dialog@2.8.4",
+      "purl": "pkg:npm/@tauri-apps/plugin-dialog@2.9.0",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
