@@ -26,6 +26,13 @@ use crate::agents::workflow::{
 };
 use crate::error::AppError;
 
+/// Set on every agent process to its chat id, and so inherited by everything
+/// the agent starts. Ending the chat ends those processes too, including dev
+/// servers it detached from its process group.
+pub(crate) const SESSION_ENV_VAR: &str = "NOSTD_AGENT_SESSION";
+/// How long processes an ended chat left running get to exit before SIGKILL.
+const SESSION_PROCESS_GRACE: Duration = Duration::from_secs(2);
+
 const ACP_INIT_TIMEOUT: Duration = Duration::from_secs(15);
 const ACP_PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 /// Claude Code prints nothing while a tool runs, and its Bash tool allows
@@ -520,7 +527,7 @@ impl AgentManager {
         // Make sure the target account exists before ending the current process.
         super::profiles::profile_env(Provider::ClaudeTerminal, to_profile)?;
         let workdir = PathBuf::from(&session.workdir);
-        self.close_session(session_id)?;
+        self.end_backend(session_id)?;
         // A chat with no saved turn yet resumes nothing; the CLI client falls
         // back to `--session-id` when Claude reports the conversation missing.
         self.open_session(
@@ -694,16 +701,23 @@ impl AgentManager {
                 ClaudeCliClient::new_resumed(
                     &binary,
                     cwd,
-                    extra_env,
+                    tagged_env(&extra_env, &spec.session_id),
                     &spec.remote_session_id,
                     spec.events,
                 )?,
                 spec.session_id,
             ),
-            None => (
-                ClaudeCliClient::new_with_env(&binary, cwd, extra_env)?,
-                Uuid::new_v4().to_string(),
-            ),
+            None => {
+                let session_id = Uuid::new_v4().to_string();
+                (
+                    ClaudeCliClient::new_with_env(
+                        &binary,
+                        cwd,
+                        tagged_env(&extra_env, &session_id),
+                    )?,
+                    session_id,
+                )
+            }
         };
         let client = Arc::new(client);
         let remote_id = client.claude_session_id().to_string();
@@ -869,7 +883,7 @@ impl AgentManager {
             program,
             args,
             cwd,
-            extra_env,
+            &tagged_env(extra_env, &session_id),
             permission_handler(
                 &session,
                 on_permission,
@@ -1049,7 +1063,7 @@ impl AgentManager {
             program,
             args,
             cwd,
-            extra_env,
+            &tagged_env(extra_env, &session_id),
             permission_handler(
                 &session,
                 on_permission,
@@ -1505,7 +1519,29 @@ impl AgentManager {
         Ok(detail)
     }
 
+    /// Ends a chat: its agent, and the processes the agent left running
+    /// (dev servers, watchers, test runs), found by [`SESSION_ENV_VAR`].
     pub fn close_session(&self, session_id: &str) -> Result<(), AppError> {
+        self.end_backend(session_id)?;
+        let id = session_id.to_string();
+        let pids = crate::platform::terminate_processes_with_env(SESSION_ENV_VAR, &[&id]);
+        if !pids.is_empty() {
+            // SIGTERM is sent; escalating off the calling (UI) thread.
+            std::thread::spawn(move || {
+                crate::platform::kill_processes_with_env_after(
+                    SESSION_ENV_VAR,
+                    &[&id],
+                    &pids,
+                    SESSION_PROCESS_GRACE,
+                );
+            });
+        }
+        Ok(())
+    }
+
+    /// Removes the session and stops its agent, leaving what the agent
+    /// started running (a chat moving to another account keeps them).
+    fn end_backend(&self, session_id: &str) -> Result<(), AppError> {
         let session = {
             let mut map = self
                 .sessions
@@ -1600,12 +1636,14 @@ impl AgentManager {
         self.sessions.lock().map(|m| m.len()).unwrap_or(0)
     }
 
+    /// App exit: ends every chat, and what their agents left running.
     pub fn shutdown_all(&self) {
         let sessions: Vec<Arc<ManagedAcpSession>> = if let Ok(mut map) = self.sessions.lock() {
             map.drain().map(|(_, s)| s).collect()
         } else {
             Vec::new()
         };
+        let ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
         for session in sessions {
             if let Ok(mut inner) = session.inner.lock() {
                 for entry in inner.pending_permissions.drain(..) {
@@ -1617,7 +1655,24 @@ impl AgentManager {
                 inner.state = SessionState::Closed;
             }
         }
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let pids = crate::platform::terminate_processes_with_env(SESSION_ENV_VAR, &id_refs);
+        if !pids.is_empty() {
+            crate::platform::kill_processes_with_env_after(
+                SESSION_ENV_VAR,
+                &id_refs,
+                &pids,
+                Duration::from_secs(1),
+            );
+        }
     }
+}
+
+/// `extra_env` plus [`SESSION_ENV_VAR`] set to the chat id.
+fn tagged_env(extra_env: &[(String, String)], session_id: &str) -> Vec<(String, String)> {
+    let mut env = extra_env.to_vec();
+    env.push((SESSION_ENV_VAR.to_string(), session_id.to_string()));
+    env
 }
 
 #[cfg(test)]
@@ -1651,6 +1706,64 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("session never reached {want:?}");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn closing_a_chat_ends_processes_its_agent_left_running() {
+        use crate::platform::pids_with_env;
+        let manager = AgentManager::new();
+        let args = vec![fake_agent_script().to_string_lossy().to_string()];
+        let s = manager
+            .start_acp_with_program(
+                Provider::Antigravity,
+                &resolve_node(),
+                &args,
+                &repo_root(),
+                |_| {},
+                |_| {},
+            )
+            .expect("acp session");
+        // The agent carries the chat id.
+        assert!(!pids_with_env(SESSION_ENV_VAR, &[&s.id]).is_empty());
+
+        // A dev server the agent detached: its own session, reparented.
+        let spawn_detached = |id: &str| -> u32 {
+            let js = "const c=require('child_process').spawn(process.execPath,\
+                      ['-e','setTimeout(()=>{},30000)'],{detached:true,stdio:'ignore'});\
+                      console.log(c.pid);c.unref()";
+            let out = std::process::Command::new(resolve_node())
+                .args(["-e", js])
+                .env(SESSION_ENV_VAR, id)
+                .output()
+                .expect("spawn detached");
+            String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+        };
+        let server = spawn_detached(&s.id);
+        let other_chat = uuid::Uuid::new_v4().to_string();
+        let other = spawn_detached(&other_chat);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !pids_with_env(SESSION_ENV_VAR, &[&s.id]).contains(&server) {
+            assert!(std::time::Instant::now() < deadline, "server not started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        manager.close_session(&s.id).expect("close");
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        while !pids_with_env(SESSION_ENV_VAR, &[&s.id]).is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "server {server} survived the chat"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            pids_with_env(SESSION_ENV_VAR, &[&other_chat]).contains(&other),
+            "another chat's process was ended"
+        );
+        unsafe {
+            libc::kill(other as libc::pid_t, libc::SIGKILL);
+        }
     }
 
     #[test]
