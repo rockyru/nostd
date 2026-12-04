@@ -45,7 +45,7 @@ sha2 = "0.10.9"
 # Remote session control (ADR 0004): loopback HTTP server, pairing QR codes,
 # device tokens. getrandom is already in Cargo.lock transitively.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 getrandom = "0.4"
 
 [dev-dependencies]
