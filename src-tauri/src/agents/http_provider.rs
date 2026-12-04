@@ -84,22 +84,62 @@ pub fn curated_models_for(provider: Provider) -> Vec<HttpModelInfo> {
     }
 }
 
+/// Timeouts and error handling for [`http_agent`].
+struct Timeouts {
+    connect: Option<Duration>,
+    /// The whole request, body included.
+    global: Option<Duration>,
+    /// Each read of the response: a stream may run as long as data keeps coming.
+    per_read: Option<Duration>,
+    /// An HTTP 4xx/5xx is an `Err`. When false it comes back as a response, so its body can be read.
+    status_as_error: bool,
+}
+
+impl Timeouts {
+    const STATUS_AS_ERROR: Timeouts = Timeouts {
+        connect: None,
+        global: None,
+        per_read: None,
+        status_as_error: true,
+    };
+}
+
+/// An HTTP agent on native TLS with the operating system's trusted roots, as with ureq 2's
+/// `native-tls` feature. ureq 3 defaults to rustls, which is not compiled in here, so without
+/// this every HTTPS call would fail.
+fn http_agent(t: Timeouts) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .http_status_as_error(t.status_as_error)
+        .timeout_connect(t.connect)
+        .timeout_global(t.global)
+        .timeout_per_read(t.per_read)
+        .build()
+        .into()
+}
+
 pub fn probe_ollama_models(
     endpoint: &str,
     timeout: Duration,
 ) -> Result<Vec<HttpModelInfo>, AppError> {
     let valid = validate_ollama_endpoint(endpoint)?;
     let url = format!("{valid}/api/tags");
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(timeout.min(Duration::from_millis(800)))
-        .timeout(timeout)
-        .build();
-    let resp = agent
+    let agent = http_agent(Timeouts {
+        connect: Some(timeout.min(Duration::from_millis(800))),
+        global: Some(timeout),
+        ..Timeouts::STATUS_AS_ERROR
+    });
+    let mut resp = agent
         .get(&url)
         .call()
         .map_err(|e| AppError::AgentError(format!("Ollama unreachable at {valid}: {e}")))?;
     let val: Value = resp
-        .into_json()
+        .body_mut()
+        .read_json()
         .map_err(|e| AppError::AgentError(format!("Invalid Ollama /api/tags JSON: {e}")))?;
     let mut out = Vec::new();
     if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
@@ -355,17 +395,18 @@ impl HttpProviderClient {
                     || self.endpoint.starts_with("http://[::1]")
                 {
                     let url = format!("{}/api/tags", self.endpoint);
-                    let agent = ureq::AgentBuilder::new()
-                        .timeout(Duration::from_secs(3))
-                        .build();
-                    let resp = agent.get(&url).call().map_err(|e| {
+                    let agent = http_agent(Timeouts {
+                        global: Some(Duration::from_secs(3)),
+                        ..Timeouts::STATUS_AS_ERROR
+                    });
+                    let mut resp = agent.get(&url).call().map_err(|e| {
                         AppError::AgentError(format!(
                             "Ollama unreachable at {}: {}",
                             self.endpoint,
                             self.scrub_secret(&e.to_string())
                         ))
                     })?;
-                    let val: Value = resp.into_json().map_err(|e| {
+                    let val: Value = resp.body_mut().read_json().map_err(|e| {
                         AppError::AgentError(format!("Invalid Ollama /api/tags JSON: {e}"))
                     })?;
                     parse_ollama_tags(&val)
@@ -407,19 +448,20 @@ impl HttpProviderClient {
     fn fetch_openai_like_models(&self) -> Option<Vec<HttpModelInfo>> {
         let key = self.api_key.as_deref()?;
         let url = format!("{}/models", self.endpoint);
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(4))
-            .build();
+        let agent = http_agent(Timeouts {
+            global: Some(Duration::from_secs(4)),
+            ..Timeouts::STATUS_AS_ERROR
+        });
         let mut req = agent
             .get(&url)
-            .set("Authorization", &format!("Bearer {key}"));
+            .header("Authorization", &format!("Bearer {key}"));
         if self.provider == Provider::OpenRouter {
             req = req
-                .set("HTTP-Referer", "https://github.com/rockyru/nostd")
-                .set("X-Title", "nostd");
+                .header("HTTP-Referer", "https://github.com/rockyru/nostd")
+                .header("X-Title", "nostd");
         }
-        let resp = req.call().ok()?;
-        let val: Value = resp.into_json().ok()?;
+        let mut resp = req.call().ok()?;
+        let val: Value = resp.body_mut().read_json().ok()?;
         let data = val.get("data").and_then(|v| v.as_array())?;
         let mut out = Vec::new();
         for item in data.iter().take(60) {
@@ -519,10 +561,12 @@ impl HttpProviderClient {
             .then_some(CONCISE_HTTP_SYSTEM_PROMPT);
 
         let min_coalesce_seq = self.next_seq.load(Ordering::SeqCst);
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(timeout)
-            .build();
+        let agent = http_agent(Timeouts {
+            connect: Some(Duration::from_secs(10)),
+            per_read: Some(timeout),
+            status_as_error: false,
+            ..Timeouts::STATUS_AS_ERROR
+        });
 
         let resp = match self.provider {
             Provider::Local => {
@@ -538,7 +582,7 @@ impl HttpProviderClient {
                 });
                 agent
                     .post(&url)
-                    .set("Content-Type", "application/json")
+                    .header("Content-Type", "application/json")
                     .send_json(body)
             }
             Provider::OpenRouter | Provider::OpenAiApi => {
@@ -563,12 +607,12 @@ impl HttpProviderClient {
                 }
                 let mut req = agent
                     .post(&url)
-                    .set("Content-Type", "application/json")
-                    .set("Authorization", &format!("Bearer {key}"));
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", &format!("Bearer {key}"));
                 if self.provider == Provider::OpenRouter {
                     req = req
-                        .set("HTTP-Referer", "https://github.com/rockyru/nostd")
-                        .set("X-Title", "nostd");
+                        .header("HTTP-Referer", "https://github.com/rockyru/nostd")
+                        .header("X-Title", "nostd");
                 }
                 req.send_json(body)
             }
@@ -590,9 +634,9 @@ impl HttpProviderClient {
                 }
                 agent
                     .post(&url)
-                    .set("Content-Type", "application/json")
-                    .set("x-api-key", key)
-                    .set("anthropic-version", "2023-06-01")
+                    .header("Content-Type", "application/json")
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01")
                     .send_json(body)
             }
             _ => {
@@ -604,10 +648,12 @@ impl HttpProviderClient {
         };
 
         let response = match resp {
-            Ok(r) => r,
-            Err(ureq::Error::Status(code, err_resp)) => {
+            Ok(r) if !r.status().is_client_error() && !r.status().is_server_error() => r,
+            Ok(err_resp) => {
+                let code = err_resp.status().as_u16();
                 let mut raw_body = String::new();
                 let _ = err_resp
+                    .into_body()
                     .into_reader()
                     .take(MAX_ERROR_BODY_BYTES as u64)
                     .read_to_string(&mut raw_body);
@@ -641,7 +687,7 @@ impl HttpProviderClient {
                     }
                 )));
             }
-            Err(ureq::Error::Transport(t)) => {
+            Err(t) => {
                 let msg = self.scrub_secret(&t.to_string());
                 self.push_stderr(&msg);
                 return Err(AppError::AgentError(format!(
@@ -651,7 +697,7 @@ impl HttpProviderClient {
             }
         };
 
-        let mut reader = BufReader::new(response.into_reader());
+        let mut reader = BufReader::new(response.into_body().into_reader());
         let mut assistant_reply = String::new();
         let mut line = String::new();
         let mut input_tokens: u64 = 0;
@@ -1149,8 +1195,10 @@ mod tests {
     fn openrouter_and_openai_stream_sse_and_map_auth_and_rate_limit_without_leaking_keys() {
         let secret = "custom-non-prefixed-test-secret-xyz987";
         let (sse_url, sse_join) = spawn_mock_http(|req, mut stream| {
-            assert!(req.contains("Authorization: Bearer custom-non-prefixed-test-secret-xyz987"));
-            assert!(req.contains("HTTP-Referer:"));
+            // Header names are case-insensitive; ureq 3 sends them in lowercase.
+            let req = req.to_ascii_lowercase();
+            assert!(req.contains("authorization: bearer custom-non-prefixed-test-secret-xyz987"));
+            assert!(req.contains("http-referer:"));
             let body = concat!(
                 "data: {\"choices\":[{\"delta\":{\"content\":\"Hi \"}}]}\n\n",
                 "data: {\"choices\":[{\"delta\":{\"content\":\"there\"}}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4}}\n\n",
