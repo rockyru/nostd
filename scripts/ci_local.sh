@@ -65,8 +65,8 @@ if [ "$SCOPE" != frontend ]; then
   step "Run Rust tests" cargo test --manifest-path "$MANIFEST" --locked
 fi
 
-# CI runs this in the Rust job, but the SBOM covers npm packages too, so a
-# frontend-only dependency bump can make it stale. Always check it.
+# CI runs this in the frontend job (and the manual Rust job): the SBOM covers
+# npm and cargo packages, so any dependency bump can make it stale.
 step "Verify SBOM and license compliance" python3 scripts/generate_sbom.py --check
 
 CURRENT=""
